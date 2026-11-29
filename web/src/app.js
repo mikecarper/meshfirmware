@@ -448,6 +448,15 @@ function openLinkedPanel() {
 function installModeLocked(){
   return !!(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.verification||state.plan?.written||(state.handoff&&!state.esp));
 }
+function missingCatalogErase() {
+  if (state.installMode !== 'install' || continuingDeviceFlow() || state.plan || $('erase-file').files[0]) return null;
+  const item = state.pkg ? state.item : $('artifact').value !== '' ? state.items[Number($('artifact').value)] : null;
+  if (state.pkg && (state.pkg.architecture !== 'nrf52' || state.pkg.kind !== 'application' || state.pkg.erase || state.pkg.expert)) return null;
+  return item?.architecture === 'nrf52' && Array.isArray(item.erase) && !item.erase.length ? item : null;
+}
+function muziBaseModel(name) {
+  return /^muzi\s*(?:works\s*)?(?:super\s*)?base(?:\s+(uno|duo))?$/i.exec(name?.trim() || '');
+}
 function syncInstallMode(){
   $('install-mode-update').checked=state.installMode==='update';$('install-mode-install').checked=state.installMode==='install';
   $('flash-action').value=state.installMode==='install'?'wipe':'update';
@@ -460,6 +469,11 @@ function syncInstallMode(){
   $('install-mode-hint').textContent=locked?(canStartNewRadio()?'Use Flash a new device to begin another update, or optionally verify the previous device.':'Finish the pending USB handoff, reset, recovery or migration before changing the installation mode. The original image and recovery checks are retained.'):component?'Advanced component/recovery file loaded. Its own board, offset and destructive-write checks still apply; this switch filters application builds.':state.installMode==='install'?'Erase & new install deletes node identity and settings. ESP32 uses a merged image; nRF52 validates an erase ZIP first, then writes the application after you reselect the same radio.':'Update writes the application without a whole-chip erase. Required partition migration is checked separately.';
   if(!locked&&!component&&wadameshSelected())$('install-mode-hint').textContent=state.installMode==='install'?'Wadamesh first install writes its merged image after whole-chip erase. Identity, contacts, channels and settings are deleted.':'Update requires an existing matching Wadamesh layout. App offsets and slot sizes are checked; no Keymind expansion bridge runs.';
   $('install-mode-hint').classList.toggle('mode-warning',state.installMode==='install'||!!component);
+  const missing = missingCatalogErase();
+  $('missing-erase').hidden = !missing;
+  $('muzi-erase-help').hidden = !muziBaseModel(missing?.hardware);
+  $('muzi-erase-usb').disabled = state.busy || !state.port || dfuIds.has(portId(state.port)) || $('already-bootloader').checked;
+  if (missing) $('install-mode-hint').textContent = 'This build has no published erase ZIP. See the recovery options under Installation.';
 }
 function applyWadameshInstallDefault({explicitMode=false,port=state.port}={}){
   if(!isWadamesh($('provider').value)||explicitMode||installModeLocked())return;
@@ -656,6 +670,7 @@ function nextFlasherControl(){
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
+  if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
   if(state.recovery?.phase==='reselect-dfu')return 'select-port';
   if(isBootloaderInfo()&&!dfuIds.has(portId(state.port))&&!$('already-bootloader').checked)return 'select-port';
@@ -684,6 +699,10 @@ function updateNextAction(){
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
   if(id==='transport-mode')revealPanel('connection-options');
+  if(id==='choose-erase-file'||id==='muzi-erase-usb') {
+    $('firmware-choices').open=true;
+    $('step-guidance').textContent='Choose a recovery option under Installation before preparing an erase.';
+  }
   if(id==='radio-defaults-apply'){$('radio-defaults').open=true;$('step-guidance').textContent='Apply the edited radio defaults, then continue with backup or flashing.';}
   if(id==='load-bootloader')revealPanel('bootloader-options');
   if(id==='load-entry'||id==='archive-entry')revealPanel('archive-picker');
@@ -726,6 +745,7 @@ function controls() {
   $('prepare').disabled ||= !!completedFirmwareSelection() || !!state.plan?.written || directFlashSelected() || (!state.pkg&&!$('artifact').value) || (!state.port && state.pkg?.architecture !== 'uf2');
   $('prepare').disabled ||= state.pkg?.architecture==='nrf52'&&state.plan?.sha256===state.pkg.sha256&&state.plan.port===state.port&&state.plan.generation===state.generation;
   $('flash').disabled ||= !!completedFirmwareSelection() || (!state.plan&&!canPrepareWithoutBackup()) || state.recovery?.phase==='reselect-dfu'||!!state.plan?.written;
+  if(missingCatalogErase())for(const id of ['prepare','flash'])$(id).disabled=true;
   if(state.nrfPrepareResume)for(const id of ['prepare','flash'])$(id).disabled=true;
   if(state.backupApplicationRequest)for(const id of ['prepare','flash','touch'])$(id).disabled=true;
   $('skip-backup').disabled ||= isMeshtasticMigration()||!!completedFirmwareSelection()||!!state.verification||!!state.plan?.written||!!state.migrationApproval;
@@ -865,6 +885,7 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
   }
   const labels={
     'SAME DEVICE':'Yes, this is the same radio',
+    'ERASE COMPANION':'Erase identity, contacts and settings',
     'USE NRF DFU PORT':'Use this DFU port',
     'FLASH':'Flash firmware',
     'WIPE WITHOUT BACKUP':'Erase & flash without backup',
@@ -1471,6 +1492,49 @@ async function erasePackage() {
   const pkg=inspectFirmware(name,bytes);if(pkg.architecture!=='nrf52'||pkg.kind!=='application'||!pkg.erase)fail('Guided erase requires an application erase ZIP, never a bootloader/SoftDevice component. Load component replacements separately.');
   if(!/^official (?:SoftDevice v[67] erase payload|QSPI formatter payload\b)/.test(pkg.eraseEvidence||'')&&!await confirm('Custom erase application',`${pkg.name}\nPayload SHA-256 ${pkg.payloadHash}`,'Only the name marks this as an erase application. It is not one of the known official utilities. This permission does not waive board checks or the separate wipe acknowledgement.','CUSTOM ERASE'))fail('Custom erase cancelled.');assertCurrent();return pkg;
 }
+$('choose-erase-file').onclick = () => {
+  if (!$('erase-source').options.length) showEraseSources([]);
+  revealPanel('nrf-actions');
+  $('erase-file').focus?.();
+};
+$('muzi-erase-usb').onclick = () => operation(async () => {
+  const selected = muziBaseModel(missingCatalogErase()?.hardware);
+  if (!selected) fail('Choose the Muzi build under Erase & new install first.');
+  const port = state.port, generation = state.generation;
+  const current = () => state.port === port && state.generation === generation && !continuingDeviceFlow();
+  const erased = await linkOperation(async link => {
+    const device = await readApplication(link);
+    const model = muziBaseModel(device.model);
+    if (!model || (selected[1] && model[1] && selected[1].toLowerCase() !== model[1].toLowerCase()) ||
+        device.role !== 'companion' || !(device.protocol >= 14)) {
+      fail('Select the running application USB port of the matching Muzi Keymind Full Companion.');
+    }
+    const core = new MeshCore(link);
+    const version = /keymind/i.test(device.version) ? device.version : cleanCliReply(await core.cli('ver'), 'ver');
+    if (!/keymind/i.test(version)) fail('USB settings erase requires a running Keymind Companion. Use the Muzi USB erase guide for bootloader recovery.');
+    if (!current()) fail('The selected radio changed. Choose the intended Companion again.');
+    if (!await confirm('Erase this Muzi Companion?', [device.model, device.name, version, device.publicKey].filter(Boolean).join('\n'),
+      'This immediately erases the node identity, contacts, channels and settings on the connected radio. Cancel to back up first.', 'ERASE COMPANION', {detailLines:true})) return false;
+    if (!current()) fail('The selected radio changed before erase.');
+    let reply;
+    try {
+      notice('Erasing storage. Keep the radio powered while it formats.');
+      reply = cleanCliReply(await new MeshCore(link, {timeoutMs:60000}).cli('erase'), 'erase');
+    } catch (error) {
+      fail(`Erase completion is unknown. The command was sent once. Keep the radio powered. USB reported: ${error.message}`);
+    } finally {
+      invalidateApplicationEvidence();
+      state.portLabelEvidence = null;
+    }
+    if (reply !== 'File system erase: OK') fail(`The Companion did not confirm a complete erase. Radio reply: ${reply || '(empty)'}`);
+    log(reply);
+    return true;
+  });
+  if (erased && current()) {
+    await setInstallMode('update');
+    notice('Companion confirmed the storage erase. Restart the radio, reconnect its application USB port, then use Update if you want to reinstall firmware.');
+  }
+});
 function payloadFirmwareIdentity(pkg) {
   let identity=pkg.architecture==='nrf52'?pkg.firmwareIdentity:endfIdentity(pkg.payload);
   if(!identity&&pkg.merged){const fileOffset=pkg.flashOffset??0;for(const part of state.esp?.plan?.parts||[]){const start=part.offset-fileOffset;if(part.type!==0||start<0||start>=pkg.payload.length)continue;let end=Math.min(start+part.size,pkg.payload.length);while(end>start&&pkg.payload[end-1]===255)end--;identity=endfIdentity(pkg.payload.subarray(start,end));if(identity)break;}}
@@ -2019,11 +2083,20 @@ async function loadFirmware(name, bytes, item = null,{allowModeSync=true}={}) {
     state.installMode=pkg.merged?'install':'update';installModeSource={kind:'manual',port:state.port};syncInstallMode();filterCatalog();
     customModeNotice=pkg.merged?'Merged install loaded. Erase & new install selected; identity and settings are erased only after confirmation. No device data has been written.':'Application-only update loaded. Update selected; no whole-chip erase will be performed. No device data has been written.';
   }
-  $('nrf-actions').hidden=pkg.architecture!=='nrf52';$('erase-source').replaceChildren(...(item?.erase||state.recovery?.eraseUrls||[]).map(url=>new Option(new URL(url).pathname.split('/').pop(),url)));
+  $('nrf-actions').hidden=pkg.architecture!=='nrf52';
+  if(pkg.architecture==='nrf52') showEraseSources(item?.erase||state.recovery?.eraseUrls||[]);
   if(pkg.architecture==='nrf52'&&$('transport-mode').value!=='auto')$('transport-mode').value='nrf52';
   $('expert-fields').hidden = !pkg.expert;
   updateFirmwareSelectionSummary({item});
   progress(0,'Image validated locally. Inspect the device before confirmation.'); notice(customModeNotice||'Firmware loaded. No device data has been written.');
+}
+function showEraseSources(urls) {
+  const choices=urls.map(url=>new Option(new URL(url).pathname.split('/').pop(),url));
+  if(!choices.length){
+    const unavailable=new Option('No published erase ZIP for this build','');
+    unavailable.disabled=true;choices.push(unavailable);
+  }
+  $('erase-source').replaceChildren(...choices);
 }
 function options(id, values, placeholder) {
   const select = $(id), prior = select.value;
@@ -2551,6 +2624,7 @@ async function resolveNrfPortMode(pkg){
 async function prepareSelectedFirmware({waitForRom=false}={}) {
   assertRadioDefaultsReady();
   assertFirmwareNotCompleted();
+  if (missingCatalogErase()) fail('This build has no published serial erase ZIP. Choose a recovery option under Installation.');
   if(!state.pkg&&$('artifact').value)await fetchSelectedFirmware();
   const pkg = state.pkg; if (!pkg) fail('Select an exact firmware build first.'); await closeEsp();
   if(state.recovery&&state.recovery.sha256!==pkg.sha256)fail('nRF52 recovery is pending. Select its original final firmware; another image will not be substituted.');
@@ -2569,6 +2643,7 @@ async function prepareSelectedFirmware({waitForRom=false}={}) {
     state.directory=directory; state.plan={installMode:state.installMode,generation:state.generation,sha256:pkg.sha256,port:state.port,uf2Info:info.slice(0,2048)}; $('device-name').textContent=directory.name; $('device-meta').textContent=info.slice(0,250); notice('UF2 drive identity read. Confirm board compatibility before copying.'); return;
   }
   if (pkg.architecture === 'nrf52') {
+    if (missingCatalogErase()) fail('This build has no published serial erase ZIP. Choose a recovery option under Installation.');
     if (connectionMode() !== 'nrf52') fail('Select nRF52 DFU mode and its bootloader port.');
     await resolveNrfPortMode(pkg);
     await ensureBackup();

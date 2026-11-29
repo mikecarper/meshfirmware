@@ -2475,6 +2475,59 @@ test('nRF52 mode never opens a mounted-drive picker even for a non-Nordic UF2',a
 const fakePackage=(extra={})=>({name:'final.zip',architecture:'nrf52',kind:'application',sha256:'a'.repeat(64),payloadHash:'b'.repeat(64),payload:new Uint8Array(64),warnings:[],destructive:false,...extra});
 function serialMock(ui){ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){ui.calls.push('close');}async command(command){ui.calls.push(command);return '';}};}
 
+async function muziEraseWorkbench() {
+  const ui=workbench();
+  await new Promise(resolve=>setImmediate(resolve));
+  ui.context.selectedPort={getInfo:()=>({})};
+  ui.context.muzi={architecture:'nrf52',hardware:'Muzi Works Base Duo',project:'MeshCore',provider:'Keymind Cascade',
+    role:'companionFull',version:'v1.18.0.2',action:'flash',name:'muzi_base_companion_radio_full.zip',url:'https://example.org/muzi.zip',erase:[]};
+  ui.evaluate("state.items=[muzi];state.port=selectedPort;state.installMode='install';filterCatalog();$('artifact').value='0';controls();");
+  return ui;
+}
+
+test('missing Muzi erase ZIP is shown before downloading or entering DFU and keeps the local ZIP and update paths available',async()=>{
+  const ui=await muziEraseWorkbench();
+  assert.equal(ui.elements.get('missing-erase').hidden,false);
+  assert.equal(ui.elements.get('muzi-erase-help').hidden,false);
+  assert.equal(ui.elements.get('prepare').disabled,true);
+  await assert.rejects(ui.evaluate('prepareSelectedFirmware()'),/no published serial erase ZIP/i);
+  assert.deepEqual(ui.calls,[]);
+  ui.elements.get('choose-erase-file').onclick();
+  assert.equal(ui.elements.get('nrf-actions').open,true);
+  ui.elements.get('erase-file').files=[{name:'local.zip'}];
+  assert.equal(ui.evaluate('missingCatalogErase()'),null);
+  ui.elements.get('erase-file').files=[];
+  ui.evaluate("muzi.erase=['https://example.org/muzi-erase.zip'];controls()");
+  assert.equal(ui.elements.get('missing-erase').hidden,true);
+  ui.evaluate("muzi.erase=[];state.installMode='update';controls()");
+  assert.equal(ui.elements.get('missing-erase').hidden,true);
+  assert.equal(ui.elements.get('prepare').disabled,false);
+});
+
+test('Muzi USB erase requires the matching running Companion and confirmation, and only a positive reply advances to Update',async()=>{
+  for(const outcome of ['wrong board','other firmware','cancel','failure','disconnect','success']){
+    const ui=await muziEraseWorkbench();serialMock(ui);
+    const version=outcome==='other firmware'?'v1.18.0':'v1.18.0.2-halo-keymind-cascade';
+    ui.context.detectMeshCore=async()=>({model:outcome==='wrong board'?'Muzi Base Uno':'Muzi Base Duo',name:'test radio',role:'companion',protocol:14,version});
+    ui.context.MeshCore=class{async cli(command){
+      ui.calls.push(command);
+      if(command==='ver')return version;
+      if(outcome==='disconnect')throw Error('USB disconnected');
+      return outcome==='failure'?'File system erase: Err':'File system erase: OK';
+    }};
+    ui.context.accept=async()=>{ui.calls.push('confirm');return outcome!=='cancel';};
+    ui.evaluate('confirm=accept;');
+    await ui.elements.get('muzi-erase-usb').onclick();
+    const submitted=['success','failure','disconnect'].includes(outcome);
+    assert.equal(ui.calls.filter(v=>v==='erase').length,submitted?1:0,outcome+' '+ui.elements.get('notice').textContent);
+    if(submitted)assert(ui.calls.indexOf('confirm')<ui.calls.indexOf('erase'));
+    assert.equal(ui.evaluate('state.installMode'),outcome==='success'?'update':'install',outcome);
+    if(outcome==='failure')assert.match(ui.elements.get('notice').textContent,/File system erase: Err/);
+    if(outcome==='disconnect')assert.match(ui.elements.get('notice').textContent,/completion is unknown/);
+    if(outcome==='success')assert.match(ui.elements.get('notice').textContent,/confirmed the storage erase/);
+  }
+});
+
 function softDeviceDat(...ids){
   const init=new Uint8Array(12+ids.length*2),view=new DataView(init.buffer);
   view.setUint16(8,ids.length,true);ids.forEach((id,index)=>view.setUint16(10+2*index,id,true));return init;
