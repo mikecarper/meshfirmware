@@ -2,6 +2,7 @@ import {gzipSync,gunzipSync,strToU8,strFromU8} from 'fflate';
 import {validateBootloaderSnapshot,applyBootloaderCatalog} from './bootloader-catalog.js';
 import {validateRecoveryCatalog} from './bootloader-recovery.js';
 import {canonicalHardware} from './hardware-aliases.js';
+import {reviewedEraseUrl} from './catalog-erase.js';
 
 export function httpsUrl(value, base) {
   const url = new URL(value, base);
@@ -94,6 +95,10 @@ export function inheritOfficialUtilities(items) {
         const urls=[...new Set(source[field])].sort();choices.set(JSON.stringify(urls),urls);
       }
       if(choices.size===1){enriched={...enriched,[field]:[...choices.values()][0]};changed=true;}
+    }
+    if(!enriched.erase?.length && !matches.some(source => source.erase?.length)) {
+      const eraseUrl = reviewedEraseUrl(enriched);
+      if (eraseUrl) { enriched = {...enriched, erase:[eraseUrl]}; changed = true; }
     }
     return enriched;
   });

@@ -53,3 +53,34 @@ test('fully cached provider firmware also gains the official utility fallback at
   const result=await buildCatalog({previous:async()=>snapshot([official,provider]),readJson:async()=>{throw Error('offline');}});
   const item=result.items.find(item=>item.provider==='Keymind Cascade');assert.deepEqual(item.erase,[erase]);assert.deepEqual(item.bootloader,[]);assert.ok(item.bootloaderUnavailable);
 });
+
+test('reviewed Keymind builds gain matching erase ZIPs only for their exact released profiles',()=>{
+  const version='v1.18.0.2-halo-keymind-cascade-dev-a723af94';
+  const name='radio-'+version+'.zip';
+  const released={...provider,version,name,action:'flash',url:`https://github.com/mikecarper/MeshCore/releases/download/lora-ota-${version}/${name}`};
+  const examples=[
+    ['GAT-IoT GAT562 EVB Pro','FLASH_ERASE_nrf52_softdevice_v6.zip'],
+    ['Minewsemi ME25LS01','FLASH_ERASE_nrf52_softdevice_v7.zip'],
+    ['SolarXiao','Xiao_nrf52_QSPIFlash_Format-v1.2.zip'],
+    ['Seeed WioTracker L1 1W','WioTrackerL1_QSPIFlash_Format-v1.2.zip'],
+  ];
+  for(const [hardware,filename] of examples){
+    const item={...released,hardware};
+    const url='https://flasher.meshcore.io/firmware/'+filename;
+    assert.deepEqual(inheritOfficialUtilities([item])[0].erase,[url]);
+    assert.deepEqual(validateCatalog(snapshot([item])).items[0].erase,[url]);
+  }
+  const item={...released,hardware:'SolarXiao'};
+  for(const variant of [
+    {...item,hardware:'Muzi Works Base Duo'}, {...item,name:'another.zip'},
+    {...item,url:provider.url}, {...item,version:'v1.18.0.3'}, {...item,architecture:'esp32'},
+    {...item,erase:[erase]},
+  ]) assert.deepEqual(inheritOfficialUtilities([variant])[0].erase,variant.erase);
+  const stock={...item,provider:'MeshCore'};
+  assert.deepEqual(inheritOfficialUtilities([{...stock,erase:[erase]},{...stock,erase:[boot]},item])[2].erase,[]);
+  const archivedVersion='v1.18.0.1-halo-keymind-cascade-dev-03214a16';
+  const archivedName='solarxiao_30S_repeater-with-bootloader-2.4.12-full-ota-v1.18.0.1-halo-keymind-cascade-dev-40dd42de.zip';
+  const archived={...item,version:archivedVersion,name:archivedName,
+    url:`https://github.com/mikecarper/MeshCore/releases/download/lora-ota-2-${archivedVersion}/${archivedName}`};
+  assert.match(inheritOfficialUtilities([archived])[0].erase[0],/Xiao_nrf52_QSPIFlash_Format/);
+});
