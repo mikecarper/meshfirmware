@@ -472,6 +472,9 @@ function syncInstallMode(){
   const missing = missingCatalogErase();
   $('missing-erase').hidden = !missing;
   $('muzi-erase-help').hidden = !muziBaseModel(missing?.hardware);
+  const hardware = $('hardware').value || state.item?.hardware || state.device?.model;
+  const role = $('role').value || state.item?.role;
+  $('muzi-model-downloads').hidden = !muziBaseModel(hardware) || (!!role && role !== 'companionFull');
   $('muzi-erase-usb').disabled = state.busy || !state.port || dfuIds.has(portId(state.port)) || $('already-bootloader').checked;
   if (missing) $('install-mode-hint').textContent = 'This build has no published erase ZIP. See the recovery options under Installation.';
 }
@@ -1532,7 +1535,7 @@ $('muzi-erase-usb').onclick = () => operation(async () => {
   });
   if (erased && current()) {
     await setInstallMode('update');
-    notice('Companion confirmed the storage erase. Restart the radio, reconnect its application USB port, then use Update if you want to reinstall firmware.');
+    notice('Companion confirmed the storage erase. Restart the radio. For Bluetooth, forget the old pairing on your phone and add the radio again in the app. Use Muzi Base and SuperBase USB firmware if you need to reinstall.');
   }
 });
 function payloadFirmwareIdentity(pkg) {
