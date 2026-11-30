@@ -8,6 +8,7 @@ const unique=values=>[...new Set(values)].sort();
 // Exact getManufacturerName() strings reviewed in MeshCore variants. Values
 // are catalog hardware display names, NOT a fuzzy name-search vocabulary.
 const modelAliases=[
+  ['Heltec T096',['Heltec Mesh Node T096']],
   ['Heltec V4 OLED',['Heltec v4']],
   ['Heltec V4.2 OLED',['Heltec v4']],
   ['Heltec V4.3 OLED',['Heltec v4']],

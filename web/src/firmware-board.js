@@ -60,6 +60,7 @@ const embeddedModels=new Map([
   ['WisCore RAK4631 Board',['RAK WisBlock / WisMesh (RAK 4631)']],
   ['RAK 3401',['RAK WisMesh 1W Booster (3401 + 13302)']],
   ['WisCore RAK3401 Board',['RAK WisMesh 1W Booster (3401 + 13302)']],
+  ['Heltec T096',['Heltec Mesh Node T096']],
   ['Heltec V4 OLED',['Heltec v4']],['Heltec V4.2 OLED',['Heltec v4']],['Heltec V4.3 OLED',['Heltec v4']],
   ['Heltec V4.2 none detected',['Heltec v4']],['Heltec V4.3 none detected',['Heltec v4']],
   ['Station G2',['UnitEng Station G2']],['Station G3 ESP32',['UnitEng/BQ Voyage Station G3']],

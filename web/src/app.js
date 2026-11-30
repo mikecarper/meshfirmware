@@ -677,12 +677,12 @@ function nextFlasherControl(){
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
-  if(state.bluetooth?.device.role==='companion'&&state.bluetooth.link.connected&&!state.bluetooth.backup&&(!state.port||nrfApplicationUsbIds.includes(portId(state.port))&&state.applicationProbeFailed))return 'backup-bluetooth';
+  if(!directFlashSelected()&&state.bluetooth?.device.role==='companion'&&state.bluetooth.link.connected&&!state.bluetooth.backup&&(!state.port||nrfApplicationUsbIds.includes(portId(state.port))&&state.applicationProbeFailed))return 'backup-bluetooth';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
   if(state.recovery?.phase==='reselect-dfu')return 'select-port';
-  if(state.port&&state.nrfDfuPortRequired===state.port&&!(state.installMode==='update'&&!directFlashSelected()&&matchingBluetoothBackup()))return 'select-port';
+  if(state.port&&state.nrfDfuPortRequired===state.port&&!canRestartTEchoWithoutBackup()&&!(state.installMode==='update'&&!directFlashSelected()&&matchingBluetoothBackup()))return 'select-port';
   if(isBootloaderInfo()&&!dfuIds.has(portId(state.port))&&!$('already-bootloader').checked)return 'select-port';
   if(state.migration?.uart&&!state.migration.settled&&!['writing','written'].includes(state.migration.phase))return 'wait-migration';
   if(state.archive&&!state.pkg)return $('archive-entry').value?'load-entry':'archive-entry';
@@ -710,7 +710,7 @@ function updateNextAction(){
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
   if(id==='transport-mode')revealPanel('connection-options');
   if(id==='backup-bluetooth')$('step-guidance').textContent='Back up settings over Bluetooth before connecting the same radio in USB DFU.';
-  if(id==='select-port'&&state.port&&state.nrfDfuPortRequired===state.port)$('step-guidance').textContent=nrfDfuPortGuidance();
+  if(id==='select-port'&&state.port&&state.nrfDfuPortRequired===state.port)$('step-guidance').textContent=tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance();
   if(id==='choose-erase-file'||id==='muzi-erase-usb') {
     $('firmware-choices').open=true;
     $('step-guidance').textContent='Choose a recovery option under Installation before preparing an erase.';
@@ -864,8 +864,8 @@ async function operation(callback,{scrollNextStep=true}={}) {
       const fresh=retry.attempts>=3||(retry.merged&&!retry.eraseComplete);
       notice(`${error.message} `+(fresh?'Chunked retry cannot continue: use Discard ESP retry record, then explicitly inspect and authorize a fresh write/wipe. Any partition migration remains pending.':"Select the SAME physical radio's waiting ROM port without resetting, inspect the original image, then acknowledge a bounded chunked retry."),true);
     }else if(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true&&nrfApplicationUsbIds.includes(portId(state.port))){
-      const bluetooth=navigator.bluetooth?.requestDevice?' For a Bluetooth-only Companion, use Connect via Bluetooth to back up the running radio first.':'';
-      notice(nrfDfuPortGuidance()+bluetooth);
+      const bluetooth=navigator.bluetooth?.requestDevice?' Use Connect via Bluetooth to identify or back up a Bluetooth Companion.':'';
+      notice((tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance())+bluetooth);
     }else notice(error.message || String(error),!error.backupApplicationRequired&&!(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true));
     if(nrfDfuDetail)$('nrf-dfu-help').scrollIntoView?.({behavior:'smooth',block:'start'});
     log(`${error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true?'USB open; application unidentified':error.backupApplicationRequired?'Backup waiting':'Stopped'}: ${error.message || error}`);
@@ -1327,8 +1327,11 @@ async function detectSelectedBoard() {
       state.applicationProbeFailed=error?.code==='APPLICATION_UNIDENTIFIED';
       if(error?.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true){
         $('device-name').textContent=`USB connected · ${portId(port)}`;$('port-status').textContent='Application unknown';
-        $('device-meta').textContent='The USB serial port opened, but the running firmware was not identified. Standalone firmware such as Ripple Ultra may not expose the supported USB API. Choose the exact hardware manually; no board or firmware was guessed.';
-        if(nrfApplicationUsbIds.includes(portId(port)))state.nrfDfuPortRequired=port;
+        const nrfApplication=nrfApplicationUsbIds.includes(portId(port));
+        $('device-meta').textContent=nrfApplication&&navigator.bluetooth?.requestDevice
+          ?'USB is connected. If the radio is running Bluetooth Companion, use Connect via Bluetooth to identify it, then keep USB connected for flashing. You can also choose the exact hardware manually.'
+          :'The USB serial port opened, but the running firmware was not identified. Standalone firmware such as Ripple Ultra may not expose the supported USB API. Choose the exact hardware manually; no board or firmware was guessed.';
+        if(nrfApplication)state.nrfDfuPortRequired=port;
       }
       if($('auto-detect-board').checked)resetAutomaticBoardSelection(error?.usbSerialAvailable===true?'USB serial is available, but the application is unidentified. Choose the exact hardware manually; no previous board or firmware selection was reused.':'The selected USB device could not be identified. Choose hardware manually or detect again; no previous board selection was reused.');
       else updateFirmwareSelectionSummary({reason:'The selected USB device could not be identified. Review the manual firmware target before writing.'});
@@ -1582,9 +1585,24 @@ function bluetoothBackupForUpdate(){
 function canUseBluetoothHandoff(){
   return !state.handoff&&!directFlashSelected()&&!state.skipBackupForOperation&&nrfApplicationUsbIds.includes(portId(state.port))&&!!bluetoothBackupForUpdate();
 }
+function canRestartTEchoWithoutBackup(){
+  // Stock T-Echo's USB interface handles the Arduino DFU reset even when
+  // Companion is running over Bluetooth. This shared ID is only a mode hint.
+  if(!$('skip-backup').checked||$('already-bootloader').checked||state.installMode!=='update'||continuingDeviceFlow()||state.device||currentNrfLastAttempt()||portId(state.port)!=='239a:8029'||canonicalHardware(selectedHardware())!=='LilyGo T-Echo')return false;
+  const pkg=state.pkg;
+  if(!pkg)return selectedNrfFirmware();
+  return pkg.architecture==='nrf52'&&pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.destructive&&!pkg.expert;
+}
+function tEchoSoftwareDfuAdvice(){
+  return state.applicationProbeFailed&&portId(state.port)==='239a:8029'
+    ?'For a standard LilyGo T-Echo, select that hardware and an Update build. With Skip backup checked, Review & flash can restart it into USB DFU.'
+    :'';
+}
 function nrfDfuPortGuidance(){
   const hardware=canonicalHardware(selectedHardware()||bluetoothBoard()?.hardware);
-  const entry=hardware==='LilyGo T-Echo'?'Quickly double-tap the T-Echo\'s upper-left Reset button.':'Enter USB DFU using the radio\'s bootloader controls.';
+  const entry=hardware==='LilyGo T-Echo'?'Quickly double-tap the T-Echo\'s upper-left Reset button.'
+    :hardware==='Heltec Mesh Node T096'?'Quickly press the T096 RESET button twice.'
+    :'Enter USB DFU using the radio\'s bootloader controls.';
   return `USB ${portId(state.port)} is the running application's USB interface. ${entry} Then choose the same radio's newly appeared DFU port.`;
 }
 function requireNrfDfuPort(){
@@ -2706,20 +2724,28 @@ function nrfPreparationMatches(pending,approval){
   return !!pending&&state.nrfPrepareResume===pending&&state.handoff&&pending.pkg===state.pkg&&pending.sha256===state.pkg?.sha256&&pending.installMode===state.installMode&&pending.approval===approval&&approval?.sha256===pending.sha256&&approval?.port===pending.port&&(approval.publicKey||null)===pending.publicKey&&(approval.skipped===true)===pending.skipped&&(approval.sourceFirmware||null)===pending.sourceFirmware&&state.backupApproved===null&&!state.migrationApproval&&!state.migration&&!state.recovery&&!state.espRecovery&&!state.verification&&!state.backupApplicationRequest&&!state.esp&&!state.plan?.written;
 }
 async function requestNrf52Handoff({resumePreparation=false}={}){
-  const port=state.port,pkg=state.pkg,approval=state.backupApproved,installMode=state.installMode;
+  const port=state.port,generation=state.generation,pkg=state.pkg,approval=state.backupApproved,installMode=state.installMode;
+  const nativeApplication=nrfApplicationUsbIds.includes(portId(port));
+  let disconnectedDuringOpen=false;
   state.nrfPrepareResume=null;
   state.handoff=true;
   try{await touch1200(port,'nrf52');}
   catch(error){
-    if(!error.nrf52HandoffPending){state.handoff=false;throw error;}
-    log('The radio disconnected during the final USB reset request. DFU entry is not yet verified; no second reset was sent.');
+    // Windows can report a network error before the 1200-baud open resolves.
+    // Keep the workflow only if Web Serial saw this selected native port leave.
+    // The returning DFU port still requires explicit same-device selection.
+    disconnectedDuringOpen=!error.nrf52HandoffPending&&error.name==='NetworkError'&&nativeApplication
+      &&state.port===null&&state.generation===generation+1&&state.handoff;
+    if(!error.nrf52HandoffPending&&!disconnectedDuringOpen){state.handoff=false;throw error;}
+    log((disconnectedDuringOpen?'The selected application port disconnected during the USB bootloader request.':'The radio disconnected during the final USB reset request.')+' DFU entry is not yet verified; no second reset was sent.');
   }
   if(resumePreparation&&pkg?.architecture==='nrf52'&&state.pkg===pkg&&state.installMode===installMode&&state.backupApproved===approval&&approval?.sha256===pkg.sha256&&approval?.port===port){
     state.nrfPrepareResume=Object.freeze({pkg,sha256:pkg.sha256,installMode,approval,port,publicKey:approval.publicKey||null,skipped:approval.skipped===true,sourceFirmware:approval.sourceFirmware||null});
   }
   state.port=null;state.plan=null;state.generation++;$('port-status').textContent='Select DFU port';
   progress(0,'USB handoff requested. Step 1: select the same radio’s DFU port. No firmware has been written.');
-  notice('The radio is restarting into its USB bootloader. Keep the cable connected. Use step 1 to select the SAME radio’s DFU serial port. '+(state.nrfPrepareResume?'Preparation then finishes automatically and highlights step 4; no second backup is needed. ':'Then continue with the highlighted action. ')+'No button presses on the radio are needed. No firmware has been written yet.');
+  const handoffNotice=disconnectedDuringOpen?'The application port disconnected during the bootloader request.':'The radio is restarting into its USB bootloader.';
+  notice(handoffNotice+' Keep the cable connected. Use step 1 to select the SAME radio’s DFU serial port. '+(state.nrfPrepareResume?'Preparation then finishes automatically and highlights step 4; no second backup is needed. ':'Then continue with the highlighted action. ')+(disconnectedDuringOpen?'':'No button presses on the radio are needed. ')+'No firmware has been written yet.');
 }
 $('touch').onclick = () => operation(async () => {
   if(state.migration) fail('A migration is pending. Do not reset the bridge. Complete or recover its verified migration first.');
@@ -2770,6 +2796,14 @@ async function resolveNrfPortMode(pkg){
     }
   }
   if(!currentNrfLastAttempt()&&currentNrfApplication())return;
+  if(state.skipBackupForOperation&&canRestartTEchoWithoutBackup()){
+    const answer=await choose('Restart the T-Echo into USB DFU?',
+      'Confirm that the selected USB port belongs to your T-Echo. Keep it plugged in while it restarts, then select its new DFU port. You’ll review the firmware before it’s written.',
+      [['stop','Cancel'],['continue','Restart into USB DFU']]);
+    assertCurrent();
+    if(answer!=='continue'||!canRestartTEchoWithoutBackup())fail('Preparation stopped before USB restart.');
+    return;
+  }
   requireNrfDfuPort();
   const fresh=state.portLabelEvidence?.port===state.port&&state.portLabelEvidence?.device===state.device&&!isBootloaderInfo();
   if(!currentNrfLastAttempt()&&fresh&&state.device)fail('The running application did not identify this port as nRF52. Select the intended radio or its DFU port; no reset or firmware write was sent.');

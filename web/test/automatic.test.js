@@ -11,6 +11,33 @@ test('Keymind chooses 1.18.0.2 for a running 1.18.0.1 node unless an older versi
 });
 const choose=(items,more={})=>chooseFirmware({items,hardware:'Heltec v4',provider:'MeshCore',device:{catalogRole:'repeater'},...more});
 
+test('T096 stock Bluetooth and USB Companions suggest the exact Keymind Full Companion update',()=>{
+  const hardware='Heltec Mesh Node T096';
+  const t096=(target,role,provider,version)=>app({hardware,architecture:'nrf52',action:'flash',role,provider,version,
+    name:`${target}-${version}.zip`,url:`https://example.test/${target}-${version}.zip`});
+  const stockBle=t096('Heltec_t096_companion_radio_ble','companionBle','MeshCore','v1.18.0');
+  const stockUsb=t096('Heltec_t096_companion_radio_usb','companionUsb','MeshCore','v1.18.0');
+  const old=t096('Heltec_t096_companion_radio_full_femon','companionFull','Keymind Cascade','v1.18.0.1');
+  const full=t096('Heltec_t096_companion_radio_full_femon','companionFull','Keymind Cascade','v1.18.0.2-halo-keymind-cascade-dev-a723af94');
+  const items=[stockBle,stockUsb,old,full];
+  const device={role:'companion',model:'Heltec T096',version:'v1.18.0',firmwareFamily:'meshcore'};
+  const input={items,device,hardware,architecture:'nrf52'};
+  for(const source of [device,{...device,catalogRole:'companionBle',firmwareTarget:'Heltec_t096_companion_radio_ble'},
+    {...device,catalogRole:'companionUsb',firmwareTarget:'Heltec_t096_companion_radio_usb'}]){
+    const selected=chooseFirmware({...input,device:source});
+    assert.equal(selected.artifactIndex,3);
+    assert.equal(selected.selections.role,'companionFull');
+    assert.match(selected.reason,/both Bluetooth and USB Companion/);
+  }
+  const ble={...device,catalogRole:'companionBle'};
+  assert.equal(chooseFirmware({...input,device:ble,provider:'MeshCore'}).artifactIndex,0);
+  assert.equal(chooseFirmware({...input,device:ble,role:'companionBle'}).artifactIndex,null);
+  assert.equal(chooseFirmware({...input,device:ble,installMode:'install'}).artifactIndex,null);
+  assert.equal(chooseFirmware({...input,device:{...ble,model:'Heltec T114'}}).artifactIndex,null);
+  assert.equal(chooseFirmware({...input,device:{...ble,firmwareTarget:'unverified_target'}}).artifactIndex,null);
+  assert.equal(chooseFirmware({...input,device:{...ble,role:'common-cli',catalogRole:'repeater'}}).artifactIndex,null);
+});
+
 test('newest exact-board write-only application is selected, never merged install',()=>{
   const items=[app({version:'v1.9.0'}),app({action:'flash-wipe',name:'heltec_v4_repeater-v1.19.0-merged.bin',version:'v1.19.0'}),app(),app({hardware:'Heltec v4 R8',version:'v2.0.0'})];
   const result=choose(items);assert.equal(result.artifactIndex,2);assert.equal(result.selections.version,'v1.18.0');assert.equal(result.selections.provider,'MeshCore');assert.equal(result.selections.role,'repeater');

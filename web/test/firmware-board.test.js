@@ -31,6 +31,16 @@ test('different nRF52 boards require an explicit overridable warning',()=>{
   const result=assessFirmwareBoard({pkg:nrf('t1000e'),hardware:xiao,device:device('Seeed Xiao-nrf52'),items});
   assert.equal(result.status,'mismatch');assert.equal(result.requiresOverride,true);assert.match(result.reason,/firmware identifies/i);
 });
+test('a complete embedded T096 manufacturer string checks against the running T096 model',()=>{
+  const hardware='Heltec Mesh Node T096',inventory=[...items,catalog(hardware),catalog('Heltec T114')];
+  const inspect=(model,reported='Heltec T096')=>{
+    const payload=encode(`\0${model}\0`);
+    return assessFirmwareBoard({pkg:{...nrf(),payload,payloadHash:hash(payload)},hardware,device:device(reported),items:inventory});
+  };
+  assert.equal(inspect('Heltec T096').status,'match');
+  assert.equal(inspect('Heltec T096', 'Heltec T114').status,'mismatch');
+  assert.equal(inspect('Heltec T096 Preview').status,'unknown');
+});
 test('role changes on the same physical board do not become board mismatches',()=>{
   const pkg=nrf('t1000e');pkg.kind='application';pkg.name='t1000e_repeater.zip';
   assert.equal(assessFirmwareBoard({pkg,hardware:t1000,device:{...device('Seeed Tracker T1000-E'),role:'companion'},items}).status,'match');

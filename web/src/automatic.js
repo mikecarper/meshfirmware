@@ -179,6 +179,24 @@ export function chooseFirmware({items=[],device={},hardware='',provider='',role=
     if(!compatible.length)return result('Wadamesh TAK supports the Heltec V4 TFT display, not the reported OLED configuration. No TFT image was selected automatically. Choose compatible firmware, or review a manual selection with its display-mismatch warning.');
     candidates=compatible;
   }
+  // The reviewed T096 Full Companion supports the same BLE and USB interfaces
+  // as the two stock Companion variants. It is an application-only update.
+  let t096FullCompanion=false;
+  const sourceTarget=text(device?.firmwareTarget||device?.exactTarget);
+  if(installMode==='update'&&!text(role)&&selections.provider==='Keymind Cascade'
+    &&selections.hardware==='Heltec Mesh Node T096'&&/^Heltec (?:Mesh Node )?T096$/i.test(text(device?.model))
+    &&(device?.firmwareFamily==='meshcore'||device?.role==='companion')
+    &&(!selections.role&&device?.role==='companion'||['companionBle','companionUsb'].includes(selections.role))
+    &&(!sourceTarget||/^Heltec_t096_companion_radio_(?:ble|usb)$/.test(sourceTarget))){
+    const full=candidates.filter(({item})=>item.architecture==='nrf52'&&item.role==='companionFull'
+      &&/^Heltec_t096_companion_radio_full_femon-v[\w.+-]+\.zip$/.test(item.name)
+      &&(!selections.version||item.version===selections.version));
+    if(full.length){
+      t096FullCompanion=true;
+      selections.role='companionFull';
+      candidates=full;
+    }
+  }
   if(!selections.role){
     if(migrating)selections.role=['companionFull','companionBle','companionUsb'].find(role=>candidates.some(({item})=>item.role===role))||'';
   }
@@ -197,7 +215,7 @@ export function chooseFirmware({items=[],device={},hardware='',provider='',role=
   // Selecting the standalone provider chooses a different UI
   // target. Keep its exact board/display/radio variants, not the old role's
   // Keymind build environment. Physical chip checks still run before writes.
-  const exactTarget=standalone?'':text(device?.firmwareTarget||device?.exactTarget),hardwareId=standalone?'':text(device?.hardwareId)||(!exactTarget?reviewedModelHardware(device,selections):'');
+  const exactTarget=standalone||t096FullCompanion?'':sourceTarget,hardwareId=standalone?'':text(device?.hardwareId)||(!exactTarget?reviewedModelHardware(device,selections):'');
   if(exactTarget||hardwareId){
     candidates=candidates.filter(({item})=>{
       const setup=setupHardware(item),declared=item.bootloaderInfo?.hardwareId;
@@ -220,6 +238,6 @@ export function chooseFirmware({items=[],device={},hardware='',provider='',role=
   const fullDefault=candidates.length>1?migrationFullProfileDefault(candidates,selections,exactTarget,migrating):null;
   if(fullDefault)candidates=fullDefault;
   if(candidates.length!==1)return result('Multiple exact-board builds remain (for example a different display, storage or Full profile). Choose the exact artifact or supply its exact running build target; no first-match guess was made.',candidates.map(({index})=>index));
-  const migrationNote=meshtastic?'Meshtastic detected. The selected MeshCore role is a new installation choice, not a conversion of Meshtastic settings or identity. ':bootloader?'Bootloader-file identity matched. The selected Companion is a new application choice; the file does not prove physical hardware, the previous role or a configuration backup. ':'';
+  const migrationNote=meshtastic?'Meshtastic detected. The selected MeshCore role is a new installation choice, not a conversion of Meshtastic settings or identity. ':bootloader?'Bootloader-file identity matched. The selected Companion is a new application choice; the file does not prove physical hardware, the previous role or a configuration backup. ':t096FullCompanion?'Keymind Full Companion is the T096 update for both Bluetooth and USB Companion. ':'';
   return result(migrationNote+(universalDefault?`Universal ${selections.hardware.includes('3401')?'RAK3401':'RAK4631'} Full OTA profile selected. `:fullDefault?'Standard Full OTA profile selected for this exact hardware. ':'')+(installMode==='install'?'Newest matching erase/new install selected. Erasing removes application settings and identity; nRF52 requires a separately validated erase ZIP. Firmware bytes, chip identity and partition compatibility still require inspection; nothing has been loaded or written.':'Newest matching write-only application selected. Firmware bytes, chip identity and partition compatibility still require inspection; nothing has been loaded or written.'),[candidates[0].index],candidates[0].index);
 }

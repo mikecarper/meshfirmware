@@ -49,6 +49,13 @@ same-radio confirmation. If the radio is already in DFU, preparation offers to
 use the matching Bluetooth backup. Use the physical bootloader controls if the
 radio does not switch ports.
 
+For a standard LilyGo T-Echo on stock Companion, select its application USB
+port and choose **LilyGo T-Echo**, **Update**, and the matching firmware build.
+If you choose **Skip backup**, **Review & flash** offers to restart the T-Echo
+into USB DFU even if the running Companion only answers over Bluetooth. Leave
+the cable connected, select the same radio's new DFU port in the browser, and
+review the firmware write. Physical Reset is a fallback if DFU does not appear.
+
 Meshtastic Bluetooth reads the node's local hardware, firmware version and
 role. Use a Meshtastic client to export its settings. Both radio types use USB
 for firmware installation.
@@ -539,6 +546,12 @@ selections. The usual backup, device checks and flash confirmation still apply.
    Meshtastic's own firmware may temporarily pause Bluetooth while its serial
    API is connected. If USB serial access was disabled in the node's security
    settings, detection cannot override that restriction.
+
+   On a Heltec T096 running stock Companion, Automatic setup recommends the
+   Keymind Full Companion update, which supports USB and Bluetooth. If the
+   stock Bluetooth build opens a USB port but cannot identify itself there,
+   use **Connect via Bluetooth** and keep USB connected for the update.
+   After the restart, select the same radio's DFU port and review the flash.
 
    Equivalent stock/Keymind board names are unified for L1 E-Ink, MeshTracker
    X1 and Solar/P1, including saved choices and older shared links. RAK4631

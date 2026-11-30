@@ -2799,7 +2799,7 @@ test('nRF52 backup Continue enters DFU once without another typed prompt and Sto
   }
 });
 
-async function queuedNrfPreparationWorkbench({action='prepare',wipe=false,disconnect=false,interrupted=false}={}){
+async function queuedNrfPreparationWorkbench({action='prepare',wipe=false,disconnect=false,interrupted=false,openError=false}={}){
   const ui=await backupJsonWorkbench(),dfuPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0057})};
   ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});ui.context.pkg=fakePackage();
   ui.evaluate('state.pkg=pkg;state.device={role:"companion",model:"Seeed Tracker T1000-E",architecture:"nrf52",publicKey:"11".repeat(32)};state.portLabelEvidence={port:state.port,device:state.device};');
@@ -2810,6 +2810,7 @@ async function queuedNrfPreparationWorkbench({action='prepare',wipe=false,discon
   ui.context.touch1200=async(port,kind)=>{
     assert.equal(port,ui.port);assert.equal(kind,'nrf52');ui.calls.push('enter-dfu');
     if(disconnect)ui.serialEvents.disconnect({port:ui.port});
+    if(openError)throw Object.assign(Error('Failed to open serial port'),{name:'NetworkError'});
     if(interrupted)throw Object.assign(Error('Final control request interrupted'),{name:'NetworkError',nrf52HandoffPending:true});
   };
   ui.context.flashNrf=async()=>assert.fail('DFU selection/preparation cannot flash firmware');
@@ -2819,7 +2820,7 @@ async function queuedNrfPreparationWorkbench({action='prepare',wipe=false,discon
 }
 
 test('the second DFU selection finishes a queued preparation automatically without repeating backup or starting a write',async()=>{
-  for(const options of [{},{disconnect:true},{interrupted:true},{disconnect:true,interrupted:true}]){
+  for(const options of [{},{disconnect:true},{interrupted:true},{disconnect:true,interrupted:true},{disconnect:true,openError:true}]){
     const ui=await queuedNrfPreparationWorkbench(options),queued=ui.evaluate('state.nrfPrepareResume'),approval=ui.evaluate('state.backupApproved');
     assert.ok(queued);assert.ok(Object.isFrozen(queued));assert.equal(queued.pkg,ui.context.pkg);assert.equal(queued.sha256,ui.context.pkg.sha256);assert.equal(queued.approval,approval);assert.equal(queued.port,ui.port);assert.equal(queued.installMode,'update');
     assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('flash').disabled,true);assert.equal(ui.elements.get('prepare-label').textContent,'Backup & prepare update (DFU)');
@@ -3130,6 +3131,82 @@ test('a matching Bluetooth backup resumes preparation on the chosen DFU port wit
   assert.equal(ui.evaluate('state.nrfPrepareResume'),null);
   await ui.elements.get('flash').onclick();
   assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','chooser','confirm-restart','touch','choose-dfu','confirm-flash']);
+});
+
+async function tEchoWithoutBackupWorkbench(){
+  const name='LilyGo_T-Echo_companion_radio_full-v1.18.0.2.zip';
+  const item=t114MeshtasticItem({hardware:'LilyGo T-Echo',name});
+  const ui=workbench({productionDefaults:true,catalogPromise:Promise.resolve({items:[item],warnings:[],generatedAt:new Date().toISOString()})});
+  await new Promise(resolve=>setImmediate(resolve));
+  serialMock(ui);
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+  ui.context.detectApplication=async()=>{throw Object.assign(Error('Application unavailable on USB'),{code:'APPLICATION_UNIDENTIFIED',usbSerialAvailable:true});};
+  ui.context.captureBackup=async()=>assert.fail('Skip backup must bypass application backups');
+  ui.context.flashNrf=async()=>assert.fail('DFU preparation cannot write firmware');
+  await ui.elements.get('select-port').onclick();
+  assert.match(ui.elements.get('notice').textContent,/LilyGo T-Echo.*Skip backup.*restart it into USB DFU/);
+  ui.elements.get('hardware').value=item.hardware;
+  await ui.elements.get('hardware').onchange();
+  ui.elements.get('artifact').value='0';
+  await ui.elements.get('artifact').onchange();
+  ui.elements.get('skip-backup').checked=true;
+  await ui.elements.get('skip-backup').onchange();
+  ui.context.pkg=fakePackage({name,mode:4,sdSize:0,blSize:0,appSize:64});
+  ui.context.downloadFirmwareBytes=async()=>{ui.calls.push('download');return new Uint8Array(64);};
+  ui.context.checkedZip=()=>['manifest.json','application.bin','application.dat'].map(name=>({name}));
+  ui.context.inspectFirmware=()=>{ui.calls.push('validate-image');return ui.context.pkg;};
+  return ui;
+}
+
+test('a stock T-Echo USB port can restart into DFU without a backup or physical reset',async()=>{
+  const ui=await tEchoWithoutBackupWorkbench();
+  ui.evaluate('state.bluetooth={device:{role:"companion",model:"LilyGo T-Echo"},link:{connected:true},backup:null};');
+  ui.context.choose=async(title,detail)=>{
+    assert.match(title,/Restart the T-Echo into USB DFU/);
+    assert.match(detail,/USB port belongs to your T-Echo/);
+    ui.calls.push('confirm-restart');return 'continue';
+  };
+  ui.context.touch1200=async(port,mode)=>{
+    assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('touch');
+    ui.serialEvents.disconnect({port});
+  };
+  assert.equal(ui.evaluate('nextFlasherControl()'),'flash');
+  await ui.elements.get('flash').onclick();
+  assert.equal(ui.evaluate('state.port'),null);
+  assert.equal(ui.evaluate('state.plan'),null);
+  assert.equal(ui.evaluate('state.nrfPrepareResume.skipped'),true);
+  const dfuPort={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x0029})};
+  ui.context.navigator.serial.requestPort=async()=>{ui.calls.push('choose-dfu');return dfuPort;};
+  ui.context.confirm=async(_title,_detail,warning,token)=>{
+    ui.calls.push('confirm:'+token);
+    if(token==='SAME DEVICE')return true;
+    assert.equal(token,'FLASH');assert.match(warning,/chose to skip backup/i);return false;
+  };
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.evaluate('state.plan.port'),dfuPort);
+  assert.equal(ui.evaluate('state.nrfPrepareResume'),null);
+  assert.equal(ui.evaluate('nextFlasherControl()'),'flash');
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(ui.calls,['chooser','open','close','download','validate-image','confirm-restart','touch','choose-dfu','confirm:SAME DEVICE','confirm:FLASH']);
+});
+
+test('T-Echo software restart requires an application update and a current USB confirmation',async()=>{
+  for(const scenario of ['cancel','changed-port','bootloader-update','other-variant']){
+    const ui=await tEchoWithoutBackupWorkbench();
+    ui.context.touch1200=async()=>ui.calls.push('touch');
+    ui.context.choose=async()=>{
+      ui.calls.push('confirm-restart');
+      if(scenario==='changed-port')ui.serialEvents.disconnect({port:ui.port});
+      return scenario==='cancel'?'stop':'continue';
+    };
+    if(scenario==='bootloader-update')ui.context.pkg.mode=5;
+    if(scenario==='other-variant')ui.evaluate('state.items[0].hardware="LilyGo T-Echo Lite";$("hardware").value="LilyGo T-Echo Lite";');
+    await ui.elements.get('flash').onclick();
+    assert.equal(ui.calls.includes('confirm-restart'),['cancel','changed-port'].includes(scenario),scenario);
+    assert.equal(ui.calls.includes('touch'),false,scenario);
+    assert.equal(ui.evaluate('state.nrfPrepareResume'),null,scenario);
+    assert.equal(ui.evaluate('state.plan'),null,scenario);
+  }
 });
 
 test('DFU backup without an eligible exact known application asks for help without opening or enumerating USB',async()=>{

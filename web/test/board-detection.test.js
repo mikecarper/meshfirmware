@@ -15,8 +15,8 @@ test('exact complete application model selects hardware despite duplicate provid
   const result=detectBoard({items:[item('Heltec v4'),item('Heltec v4'),item('Heltec v4 R8')],deviceModel:' HELTEC_V4 '});
   assert.equal(result.hardware,'Heltec v4');assert.equal(result.source,'application-model');assert.deepEqual(result.candidates,['Heltec v4']);
 });
-test('reviewed manufacturer aliases select Station G3, T1000-E and RAK4631',()=>{
-  for(const [model,hardware] of [['Station G3 ESP32','UnitEng/BQ Voyage Station G3'],['Seeed Tracker T1000-E','Seeed Studio SenseCAP T1000-E'],['RAK 4631','RAK WisBlock / WisMesh (RAK 4631)']])assert.equal(detectBoard({items:[item(hardware)],deviceModel:model}).hardware,hardware);
+test('reviewed manufacturer aliases select Station G3, T1000-E, RAK4631 and T096',()=>{
+  for(const [model,hardware] of [['Station G3 ESP32','UnitEng/BQ Voyage Station G3'],['Seeed Tracker T1000-E','Seeed Studio SenseCAP T1000-E'],['RAK 4631','RAK WisBlock / WisMesh (RAK 4631)'],['Heltec T096','Heltec Mesh Node T096']])assert.equal(detectBoard({items:[item(hardware)],deviceModel:model}).hardware,hardware);
 });
 
 test('reviewed complete manufacturer aliases bridge Wireless Paper, Nano and distinct Wio L1 firmware names',()=>{
