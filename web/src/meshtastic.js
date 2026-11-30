@@ -1,4 +1,4 @@
-// Read-only USB identity lookup, not a Meshtastic settings backup or physical
+// Read-only USB/Bluetooth identity lookup, not a Meshtastic settings backup or physical
 // board attestation. Wire fields are the official meshtastic/mesh.proto schema:
 // https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto
 // Framing: https://meshtastic.org/docs/development/device/client-api/
@@ -12,7 +12,8 @@
 // 100 ms before asking for configuration, to wake/resynchronize its receiver:
 // https://github.com/meshtastic/python/blob/master/meshtastic/stream_interface.py
 const wakeBytes=new Uint8Array(32).fill(0xc3);
-const configRequest=Uint8Array.of(0x94,0xc3,0,4,0x18,0xac,0x9e,4);
+const identityRequest=Uint8Array.of(0x18,0xac,0x9e,4);
+const configRequest=Uint8Array.of(0x94,0xc3,0,identityRequest.length,...identityRequest);
 const maxFrame=512,maxBuffered=8192,maxReceived=128*1024,maxFrames=512;
 const decoder=new TextDecoder('utf-8',{fatal:true});
 // Config.DeviceConfig.Role, reported by DeviceMetadata.role (field 7).
@@ -106,6 +107,43 @@ function message(bytes,localNode){
   return null;
 }
 
+function identityResponses(){
+  let local=null,pioEnv=null,metadata=null,name='';
+  return bytes=>{
+    const decoded=message(bytes,local);
+    if(!decoded)return null;
+    if(decoded.kind==='local'){
+      if((local!==null&&local!==decoded.nodeNum)||(pioEnv&&decoded.pioEnv&&pioEnv!==decoded.pioEnv))throw Error('Conflicting Meshtastic local identities.');
+      local=decoded.nodeNum;
+      pioEnv=decoded.pioEnv||pioEnv;
+    }else if(decoded.kind==='metadata'){
+      if(metadata&&(metadata.hardware!==decoded.hardware||metadata.version!==decoded.version||metadata.role!==decoded.role))throw Error('Conflicting Meshtastic device metadata.');
+      metadata=decoded;
+    }else if(decoded.kind==='name'&&decoded.nodeNum===local)name=decoded.name;
+    if(local===null||!metadata)return null;
+    return {firmwareFamily:'meshtastic',role:'meshtastic',meshtasticHardware:metadata.hardware,
+      ...(pioEnv?{meshtasticPioEnv:pioEnv}:{}),
+      meshtasticRole:metadata.role,meshtasticRoleName:roleNames[metadata.role]||`Unknown role ${metadata.role}`,
+      model:'Meshtastic hardware '+metadata.hardware,nodeNum:local,name,version:metadata.version,
+      catalogRole:null,publicKey:null};
+  };
+}
+
+export async function detectMeshtasticBluetooth(link,{timeoutMs=10000,delay=wait}={}){
+  await link.writeFrame(identityRequest.slice());
+  const identity=identityResponses(),until=Date.now()+timeoutMs;
+  for(let count=0,received=0;count<maxFrames&&Date.now()<until;){
+    const frame=await link.readFrame(Math.max(1,Math.min(5000,until-Date.now())));
+    if(!frame.length){await delay(Math.max(0,Math.min(75,until-Date.now())));continue;}
+    count++;
+    received+=frame.length;
+    if(frame.length>maxFrame||received>maxReceived)return null;
+    const device=identity(frame);
+    if(device)return device;
+  }
+  return null;
+}
+
 export async function detectMeshtastic(link,{timeoutMs=25000,assertCurrent=()=>{},delay=wait,now=Date.now,onProgress=()=>{}}={}){
   if(!link||typeof link.write!=='function'||typeof link.read!=='function')throw Error('Meshtastic detection needs a serial connection.');
   if(!Number.isFinite(timeoutMs)||timeoutMs<1||timeoutMs>30000)throw Error('Invalid Meshtastic detection timeout.');
@@ -122,7 +160,8 @@ export async function detectMeshtastic(link,{timeoutMs=25000,assertCurrent=()=>{
   // while HWCDC::isPlugged() is false. A short probe misses a healthy TinyUSB
   // application; allow one bounded poll interval and return early on identity.
   const started=clock(),until=started+timeoutMs,timeoutSeconds=Math.ceil(timeoutMs/1000);
-  let elapsedSeconds=-1,buffer=[],received=0,processed=0,local=null,pioEnv=null,metadata=null,name='';
+  const identity=identityResponses();
+  let elapsedSeconds=-1,buffer=[],received=0,processed=0;
   const report=value=>{
     const seconds=Math.min(timeoutSeconds,Math.max(elapsedSeconds,0,Math.floor((value-started)/1000)));
     if(seconds===elapsedSeconds)return;
@@ -145,24 +184,8 @@ export async function detectMeshtastic(link,{timeoutMs=25000,assertCurrent=()=>{
       if(buffer.length<length+4)break;
       const payload=Uint8Array.from(buffer.splice(0,length+4).slice(4));
       if(++processed>maxFrames)return null;
-      let decoded;try{decoded=message(payload,local);}catch{return null;}
-      if(!decoded)continue;
-      if(decoded.kind==='local'){
-        if(local!==null&&local!==decoded.nodeNum)return null;
-        if(pioEnv&&decoded.pioEnv&&pioEnv!==decoded.pioEnv)return null;
-        local=decoded.nodeNum;
-        pioEnv=decoded.pioEnv||pioEnv;
-      }else if(decoded.kind==='metadata'){
-        if(metadata&&(metadata.hardware!==decoded.hardware||metadata.version!==decoded.version||metadata.role!==decoded.role))return null;
-        metadata=decoded;
-      }else if(decoded.kind==='name'&&decoded.nodeNum===local)name=decoded.name;
-      if(local!==null&&metadata){
-        return {firmwareFamily:'meshtastic',role:'meshtastic',meshtasticHardware:metadata.hardware,
-          ...(pioEnv?{meshtasticPioEnv:pioEnv}:{}),
-          meshtasticRole:metadata.role,meshtasticRoleName:roleNames[metadata.role]||`Unknown role ${metadata.role}`,
-          model:'Meshtastic hardware '+metadata.hardware,nodeNum:local,name,version:metadata.version,
-          catalogRole:null,publicKey:null};
-      }
+      let device;try{device=identity(payload);}catch{return null;}
+      if(device)return device;
     }
     if(overflow)return null;
   }

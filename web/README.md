@@ -30,6 +30,29 @@ not a remote USB-only node.
 
 ## Use
 
+### Bluetooth connection
+
+In desktop Chrome or Edge, choose **Connect via Bluetooth**, select the radio,
+and enter its PIN if prompted. Disconnect the phone app first if the radio is
+already connected there. The flasher displays the running firmware and reported
+hardware for MeshCore Companions and Meshtastic radios. **Use detected hardware**
+copies an exact catalog match into the firmware picker.
+
+For a MeshCore Companion, **Back up Bluetooth radio** downloads a verified
+settings JSON from the running firmware. Use **Backup & restore > Import JSON**
+to open the file again. For a matching nRF52 application update in the same tab,
+leave **Skip backup** unchecked. With a recognized application USB port selected,
+**Back up & prepare** can use the Bluetooth backup and request DFU entry after
+one confirmation. Select the same radio's new USB DFU port and the flasher
+resumes preparation without a second backup. The write review includes the
+same-radio confirmation. If the radio is already in DFU, preparation offers to
+use the matching Bluetooth backup. Use the physical bootloader controls if the
+radio does not switch ports.
+
+Meshtastic Bluetooth reads the node's local hardware, firmware version and
+role. Use a Meshtastic client to export its settings. Both radio types use USB
+for firmware installation.
+
 ### Nearby MeshCore scopes
 
 When the panel comes into view, the flasher estimates your location from your

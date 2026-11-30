@@ -8,7 +8,7 @@ import {detectBoard,detectRecoveryProfile} from '../src/board-detection.js';
 import {detectMeshtasticBoard} from '../src/meshtastic-boards.js';
 import {detectMeshtastic} from '../src/meshtastic.js';
 import {canonicalHardware} from '../src/hardware-aliases.js';
-import {nrfDfuUsbIds} from '../src/nrf-usb-ids.js';
+import {nrfDfuUsbIds,nrfApplicationUsbIds} from '../src/nrf-usb-ids.js';
 import {nrfBoardCandidates} from '../src/nrf-board-candidates.js';
 import {espBoardCandidates} from '../src/esp-board-candidates.js';
 import {parseBootloaderInfo,detectBootloaderBoard} from '../src/bootloader-info.js';
@@ -88,6 +88,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.parseBootloaderInfo=parseBootloaderInfo;context.detectBootloaderBoard=detectBootloaderBoard;context.xiaoInstalledStatus=xiaoInstalledStatus;context.xiaoInfoProfile=xiaoInfoProfile;context.xiaoBootloaderItem=xiaoBootloaderItem;context.chooseBootloaderInfoFile=async()=>{calls.push('file-picker');throw Error('Unexpected file chooser');};
   context.nrfSoftDeviceWarning=nrfSoftDeviceWarning;
   context.selectionLink=selectionLink;context.nrfBoardCandidates=nrfBoardCandidates;context.espBoardCandidates=espBoardCandidates;context.isWadamesh=isWadamesh;context.wadameshDisplayAssessment=wadameshDisplayAssessment;context.isWadameshProtocolProfile=isWadameshProtocolProfile;context.isWadameshTakTouchProfile=isWadameshTakTouchProfile;context.WADAMESH_STARTUP_NOTICE=WADAMESH_STARTUP_NOTICE;context.defaultFirmwareProvider=defaultFirmwareProvider;
+  context.nrfApplicationUsbIds=nrfApplicationUsbIds;
   context.petPanel=()=>({controls(){}});
   context.readerPanel=()=>({controls(){}});
   vm.runInContext(source,context);
@@ -165,6 +166,16 @@ test('nRF DFU guidance supports the legacy error without matching unrelated fail
   await ui.evaluate('operation(async()=>{throw failure;})');assert.equal(ui.elements.get('nrf-dfu-help').hidden,false);assert.match(ui.elements.get('nrf-dfu-help-detail').textContent,/cause is not yet known/i);
   assert.equal(ui.elements.get('nrf-dfu-help-settle').hidden,false);assert.match(ui.elements.get('nrf-dfu-help-settle').textContent,/at least 180 seconds.*not proof/i);assert.equal(ui.elements.get('nrf-dfu-help-reset').hidden,true);assert.equal(ui.elements.get('nrf-dfu-help-retry').hidden,true);
   ui.elements.get('nrf-dfu-help').hidden=true;ui.context.failure={message:'Unable to open serial port.'};await ui.evaluate('operation(async()=>{throw failure;})');assert.equal(ui.elements.get('nrf-dfu-help').hidden,true);assert.deepEqual(ui.calls,[]);
+});
+test('an unacknowledged DFU START shows the selected USB ID and explains the application-port possibility',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+  ui.context.selectedPort=ui.port;ui.evaluate('state.port=selectedPort;');
+  ui.context.failure={code:'NRF_DFU_ACK_TIMEOUT',message:'DFU did not acknowledge packet 1.',nrfDfu:{stage:'start',acknowledgedBytes:0,totalBytes:625044}};
+  await ui.evaluate('operation(async()=>{throw failure;})');
+  assert.match(ui.elements.get('nrf-dfu-help-detail').textContent,/0 of 625044.*USB 239a:8029.*After the waiting period.*running application/);
+  assert.equal(ui.elements.get('nrf-dfu-help-reset').hidden,true);
+  assert.deepEqual(ui.calls,[]);
 });
 test('DFU start, activation and component failures never suggest an immediate reset or retry',async()=>{
   for(const [stage,kind] of [['start','application'],['activate','application'],['data','bootloader']]){
@@ -3012,6 +3023,114 @@ async function dfuBackupApplicationWorkbench({known=true,available=true,publicKe
   ui.context.flashNrf=async()=>assert.fail('Backup reconnect must never write firmware');
   return {...ui,dfuPort,appPort};
 }
+
+async function bluetoothWorkbench(firmwareFamily){
+  const item=t114MeshtasticItem({hardware:'LilyGo T-Echo'});
+  const ui=workbench({catalogPromise:Promise.resolve({items:[item],warnings:[],generatedAt:new Date().toISOString()})});
+  await new Promise(resolve=>setImmediate(resolve));
+  const device=firmwareFamily==='meshcore'
+    ? {role:'companion',model:'LilyGo T-Echo',name:'Echo',version:'1.17.1',publicKey:'11'.repeat(32)}
+    : {firmwareFamily,role:'meshtastic',nodeNum:0x12345678,meshtasticHardware:7,model:'Meshtastic hardware 7',version:'2.7.15'};
+  ui.context.navigator.bluetooth={requestDevice(){}};
+  ui.context.chooseBluetoothRadio=async()=>{ui.calls.push('bluetooth-chooser');return {id:'echo'};};
+  ui.context.RadioBluetoothLink=class{
+    constructor(selected,onDisconnect){this.device=selected;this.protocol=firmwareFamily;this.onDisconnect=onDisconnect;}
+    async open(){ui.calls.push('bluetooth-open');this.connected=true;}
+    close(){this.connected=false;}
+  };
+  ui.context.detectMeshCoreCompanion=async()=>{assert.equal(firmwareFamily,'meshcore');return device;};
+  ui.context.detectMeshtasticBluetooth=async()=>{assert.equal(firmwareFamily,'meshtastic');return device;};
+  ui.evaluate('controls()');
+  assert.equal(ui.elements.get('connect-bluetooth').hidden,false);
+  assert.deepEqual(ui.calls,[]);
+  await ui.elements.get('connect-bluetooth').onclick();
+  return {...ui,device};
+}
+
+test('Meshtastic Bluetooth identifies its catalog board without opening USB or offering a MeshCore backup',async()=>{
+  const ui=await bluetoothWorkbench('meshtastic');
+  assert.match(ui.elements.get('bluetooth-status').textContent,/Bluetooth connected: Meshtastic \/ LilyGo T-Echo.*2\.7\.15.*!12345678/);
+  assert.equal(ui.elements.get('backup-bluetooth').hidden,true);
+  await ui.elements.get('bluetooth-hardware').onclick();
+  assert.equal(ui.elements.get('hardware').value,'LilyGo T-Echo');
+  assert.equal(ui.evaluate('state.port'),null);
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open']);
+});
+
+test('a MeshCore Bluetooth backup survives selecting USB DFU and applies only to a confirmed matching update',async()=>{
+  const ui=await bluetoothWorkbench('meshcore'),downloads=[];
+  const archive={schema:'org.meshfirmware.web-backup/v1',payload:{role:'companion',publicKey:ui.device.publicKey}};
+  ui.context.MeshCore=class{async backup(){ui.calls.push('bluetooth-backup');return archive;}};
+  ui.context.verifyBackup=value=>value.payload;
+  ui.context.download=(name,json)=>downloads.push({name,json});
+  await ui.elements.get('backup-bluetooth').onclick();
+  assert.equal(downloads.length,1);assert.match(downloads[0].name,/\.bluetooth\./);
+  assert.equal(JSON.parse(downloads[0].json).payload.publicKey,ui.device.publicKey);
+  assert.equal(ui.evaluate('state.backupApproved'),null);
+  ui.evaluate('state.bluetooth.link.close();state.bluetooth.link.onDisconnect();');
+  assert.match(ui.elements.get('bluetooth-status').textContent,/Bluetooth disconnected.*Backup ready/);
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x0029});
+  await ui.elements.get('select-port').onclick();
+  ui.context.pkg=fakePackage({mode:4});ui.evaluate('state.pkg=pkg;');
+  ui.elements.get('hardware').value='Heltec T114';
+  assert.equal(ui.evaluate('bluetoothBackupForUpdate()'),null);
+  await ui.elements.get('bluetooth-hardware').onclick();
+  ui.evaluate('state.pkg=pkg;');
+  assert.equal(ui.elements.get('hardware').value,'LilyGo T-Echo');
+  assert.ok(ui.evaluate('bluetoothBackupForUpdate()'));
+  ui.context.choose=async(title,detail)=>{assert.match(title,/Bluetooth backup/);assert.match(detail,/same physical radio/);return 'stop';};
+  await assert.rejects(ui.evaluate('ensureBackup()'),/Preparation stopped/);
+  assert.equal(ui.evaluate('state.backupApproved'),null);
+  ui.context.choose=async()=> 'continue';
+  await ui.evaluate('ensureBackup()');
+  assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);
+  assert.equal(ui.evaluate('verificationRecord(pkg).publicKey'),ui.device.publicKey);
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','bluetooth-backup','chooser']);
+});
+
+test('a recognized application USB port cannot be used as DFU through a manual override or an old plan',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+  ui.context.runtime=ui.port;ui.context.pkg=fakePackage({mode:4});
+  ui.elements.get('hardware').value='LilyGo T-Echo';
+  ui.elements.get('transport-mode').value='nrf52';
+  ui.elements.get('already-bootloader').checked=true;
+  ui.evaluate('state.port=runtime;state.pkg=pkg;state.item={hardware:"LilyGo T-Echo"};state.applicationProbeFailed=true;');
+  await ui.elements.get('prepare').onclick();
+  assert.match(ui.elements.get('notice').textContent,/USB 239a:8029.*T-Echo.*upper-left Reset.*newly appeared DFU port/);
+  assert.equal(ui.elements.get('already-bootloader').checked,false);
+  assert.equal(ui.evaluate('nextFlasherControl()'),'select-port');
+  ui.evaluate('state.plan={generation:state.generation,port:runtime,sha256:pkg.sha256};');
+  await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/running application.*USB interface/);
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('a matching Bluetooth backup resumes preparation on the chosen DFU port with one reboot and one final confirmation',async()=>{
+  const ui=await bluetoothWorkbench('meshcore');
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+  ui.context.runtime=ui.port;ui.context.pkg=fakePackage({mode:4,sdSize:0,blSize:0,appSize:64});
+  ui.elements.get('hardware').value='LilyGo T-Echo';
+  ui.elements.get('transport-mode').value='nrf52';
+  ui.elements.get('auto-detect-board').checked=true;
+  ui.evaluate('state.pkg=pkg;state.item=state.items[0];state.bluetooth.backup={filename:"echo.json",coverage:{notIncludedText:""}};');
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.evaluate('state.port'),ui.port);
+  assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);
+  ui.context.choose=async(title,detail)=>{assert.match(title,/Restart.*USB DFU/);assert.match(detail,/same physical radio.*restart/);ui.calls.push('confirm-restart');return 'continue';};
+  ui.context.touch1200=async(port,mode)=>{assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('touch');};
+  assert.equal(ui.evaluate('nextFlasherControl()'),'prepare');
+  await ui.elements.get('prepare').onclick();
+  assert.equal(ui.evaluate('state.port'),null);
+  assert.equal(ui.evaluate('state.nrfPrepareResume.pkg'),ui.context.pkg);
+  const dfuPort={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x0029})};
+  ui.context.navigator.serial.requestPort=async()=>{ui.calls.push('choose-dfu');return dfuPort;};
+  ui.context.confirm=async(_title,_detail,warning,action)=>{assert.equal(action,'FLASH');assert.match(warning,/Confirm this USB DFU port belongs to the radio backed up over Bluetooth/);ui.calls.push('confirm-flash');return false;};
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.evaluate('state.plan.port'),dfuPort);
+  assert.equal(ui.evaluate('state.nrfPrepareResume'),null);
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','chooser','confirm-restart','touch','choose-dfu','confirm-flash']);
+});
 
 test('DFU backup without an eligible exact known application asks for help without opening or enumerating USB',async()=>{
   for(const mode of ['missing','unavailable','invalid-key','dfu-port']){

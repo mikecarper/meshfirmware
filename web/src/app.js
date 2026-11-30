@@ -6,7 +6,9 @@ import { readerPanel } from './reader-panel.js';
 import { EspSession, validateEspWriteRecovery } from './esp.js';
 import {espSlotChoices} from './esp-slots.js';
 import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions } from './catalog.js';
-import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, backupSummary, cleanCliReply } from './meshcore.js';
+import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply } from './meshcore.js';
+import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
+import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
 import { ripplePayload, addRippleSdFiles, rippleSavedFilesZip, restoreRippleIdentity, wadameshIdentityImport } from './ripple-backup.js';
 import { addWadameshFiles, wadameshFilesZip, wadameshSettingsImport } from './wadamesh-backup.js';
@@ -38,7 +40,7 @@ import { firmwareFilesLinks } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
 import {firmwareChoices,firmwareChoiceLabel} from './catalog-choices.js';
 import { canonicalHardware } from './hardware-aliases.js';
-import { nrfDfuUsbIds } from './nrf-usb-ids.js';
+import { nrfDfuUsbIds, nrfApplicationUsbIds } from './nrf-usb-ids.js';
 import { nrfBoardCandidates } from './nrf-board-candidates.js';
 import { espBoardCandidates } from './esp-board-candidates.js';
 import { xiaoInstalledStatus, xiaoInfoProfile, xiaoBootloaderItem } from './xiao-bootloader.js';
@@ -59,7 +61,7 @@ import { readManagedContacts, renameManagedContact, addManagedContact, removeMan
 
 const $ = id => document.getElementById(id);
 let readerBooks, petTracking;
-const usbChooserCancelled=Symbol('usb-chooser-cancelled');
+const chooserCancelled=Symbol('chooser-cancelled');
 // A detected Meshtastic radio defaults to a fresh install. A later manual
 // choice belongs to that radio; automatic defaults never authorize a write.
 let installModeSource=null;
@@ -67,6 +69,7 @@ const state = { installMode:'update', port: null, pkg: null, esp: null, plan: nu
 // This write authorization is deliberately never saved in browser storage.
 state.migrationApproval=null;state.approvalPort=null;state.approvalResetPort=null;state.approvalResumeRequested=null;
 state.backupTextGeneration=0;
+state.bluetooth=null;
 state.skipBackupForOperation=false;
 state.nextActionElement=null;state.nextDialogAction=null;state.finishedFirmware=null;
 state.flashProgress=null;
@@ -78,6 +81,7 @@ state.backupApplicationRequest=null;
 // Resume preparation only, never a write, after this page's own nRF52 reset.
 // Keep the exact image, install mode and pre-reset backup decision in memory.
 state.nrfPrepareResume=null;
+state.nrfDfuPortRequired=null;
 // In-memory proof/confirmation applies only to one selected port, generation,
 // and exact package. It never authorizes a firmware write or another reset.
 state.nrfManualDfu=null;state.nrfDfuEvidence=null;state.nrfLastAttempt=null;
@@ -637,6 +641,7 @@ async function startNewRadio(){
   // leave the current workflow intact, and must never clear recovery records.
   localStorage.removeItem(key);if(localStorage.getItem(key))fail('The previous verification reminder could not be cleared. The current workflow was retained.');
   const provider=state.manualSelections.provider;
+  state.bluetooth?.link.close();state.bluetooth=null;$('bluetooth-status').textContent='';
   clearBootloaderInfoEvidence();state.applicationProbeFailed=false;
   state.verification=null;state.port=null;state.handoff=false;state.device=null;state.detectedHardware=null;state.boardDetected=false;state.connection=null;state.connectionTrial=null;state.espChipFilter=null;
   state.nrfPrepareResume=null;
@@ -672,10 +677,12 @@ function nextFlasherControl(){
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
+  if(state.bluetooth?.device.role==='companion'&&state.bluetooth.link.connected&&!state.bluetooth.backup&&(!state.port||nrfApplicationUsbIds.includes(portId(state.port))&&state.applicationProbeFailed))return 'backup-bluetooth';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
   if(state.recovery?.phase==='reselect-dfu')return 'select-port';
+  if(state.port&&state.nrfDfuPortRequired===state.port&&!(state.installMode==='update'&&!directFlashSelected()&&matchingBluetoothBackup()))return 'select-port';
   if(isBootloaderInfo()&&!dfuIds.has(portId(state.port))&&!$('already-bootloader').checked)return 'select-port';
   if(state.migration?.uart&&!state.migration.settled&&!['writing','written'].includes(state.migration.phase))return 'wait-migration';
   if(state.archive&&!state.pkg)return $('archive-entry').value?'load-entry':'archive-entry';
@@ -702,6 +709,8 @@ function updateNextAction(){
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
   if(id==='transport-mode')revealPanel('connection-options');
+  if(id==='backup-bluetooth')$('step-guidance').textContent='Back up settings over Bluetooth before connecting the same radio in USB DFU.';
+  if(id==='select-port'&&state.port&&state.nrfDfuPortRequired===state.port)$('step-guidance').textContent=nrfDfuPortGuidance();
   if(id==='choose-erase-file'||id==='muzi-erase-usb') {
     $('firmware-choices').open=true;
     $('step-guidance').textContent='Choose a recovery option under Installation before preparing an erase.';
@@ -744,6 +753,7 @@ function controls() {
   $('role').disabled ||= custom;$('version').disabled ||= custom;
   updateBootloaderInfoPanel();
   $('select-port').disabled ||= !('serial' in navigator);
+  updateBluetoothControls();
   $('prepare').hidden=isMeshtasticMigration();$('skip-backup-option').hidden=isMeshtasticMigration();
   $('prepare').disabled ||= !!completedFirmwareSelection() || !!state.plan?.written || directFlashSelected() || (!state.pkg&&!$('artifact').value) || (!state.port && state.pkg?.architecture !== 'uf2');
   $('prepare').disabled ||= state.pkg?.architecture==='nrf52'&&state.plan?.sha256===state.pkg.sha256&&state.plan.port===state.port&&state.plan.generation===state.generation;
@@ -822,7 +832,10 @@ function nrfDfuFailureDetail(error){
   const activationMs=pages===null?180000:Math.min(30000,Math.max(500,Math.ceil(pages*89.7)))+Math.ceil(pages*204.8);
   const settleSeconds=needsSettling?Math.ceil(Math.max(180000,activationMs)/1000):0;
   const pkg=state.pkg,ordinaryApp=pkg?.architecture==='nrf52'&&pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.destructive&&!pkg.expert&&pkg.sdSize===0&&pkg.blSize===0&&pkg.appSize===pkg.payload?.length&&!/(?:with[-_]bootloader|bootloader[-_]updater|^R_)/i.test(pkg.name||'')&&!state.recovery;
-  const text=ackTimeout?`No expected DFU acknowledgement was received${stage}. The cause is not yet known.${count}`:`The DFU transfer stopped${stage}.${message?' Error: '+message:''}${count}`;
+  const usb=info?.stage==='start'&&state.port?portId(state.port):null;
+  const portHint=usb?` Selected port: ${usb==='USB serial'?usb:'USB '+usb}.`+
+    (ackTimeout&&!dfuIds.has(usb)?' After the waiting period, check which USB port appeared when the radio entered DFU. The running application can also expose a serial port.':''):'';
+  const text=ackTimeout?`No expected DFU acknowledgement was received${stage}. The cause is not yet known.${count}${portHint}`:`The DFU transfer stopped${stage}.${message?' Error: '+message:''}${count}${portHint}`;
   return {text,settleSeconds,canGuideRetry:!needsSettling&&ordinaryApp};
 }
 $('nrf-dfu-help-dismiss').onclick=()=>{state.nrfDfuHelpVisible=false;$('nrf-dfu-help').hidden=true;controls();};
@@ -850,6 +863,9 @@ async function operation(callback,{scrollNextStep=true}={}) {
       state.port=null;state.generation++;$('transport-mode').value='no_reset';$('already-bootloader').checked=true;$('port-status').textContent='Select same ROM radio';
       const fresh=retry.attempts>=3||(retry.merged&&!retry.eraseComplete);
       notice(`${error.message} `+(fresh?'Chunked retry cannot continue: use Discard ESP retry record, then explicitly inspect and authorize a fresh write/wipe. Any partition migration remains pending.':"Select the SAME physical radio's waiting ROM port without resetting, inspect the original image, then acknowledge a bounded chunked retry."),true);
+    }else if(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true&&nrfApplicationUsbIds.includes(portId(state.port))){
+      const bluetooth=navigator.bluetooth?.requestDevice?' For a Bluetooth-only Companion, use Connect via Bluetooth to back up the running radio first.':'';
+      notice(nrfDfuPortGuidance()+bluetooth);
     }else notice(error.message || String(error),!error.backupApplicationRequired&&!(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true));
     if(nrfDfuDetail)$('nrf-dfu-help').scrollIntoView?.({behavior:'smooth',block:'start'});
     log(`${error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true?'USB open; application unidentified':error.backupApplicationRequired?'Backup waiting':'Stopped'}: ${error.message || error}`);
@@ -864,7 +880,7 @@ async function operation(callback,{scrollNextStep=true}={}) {
   }
   finally {
     state.busy=false;controls();nextStepScrolling=previousScrolling;
-    if(outcome!==usbChooserCancelled){
+    if(outcome!==chooserCancelled){
       const pending=state.approvalResumeRequested;state.approvalResumeRequested=null;
       if(pending&&state.migrationApproval?.phase===pending.phase)void operation(()=>resumeApprovedPort(pending.port));
       else requestAutomaticVerification();
@@ -1013,6 +1029,88 @@ function updateBootloaderInfoPanel(){
 function applicationBoard(device=state.device){return isBootloaderInfo(device)?detectBootloaderBoard({items:state.items,info:state.bootloaderInfo?.info,usbInfo:state.port?.getInfo()||{}}):isMeshtastic(device)?detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv}):detectBoard({items:state.items,deviceModel:device?.model||'',usbInfo:state.port?.getInfo()||{}});}
 function currentApplicationEvidence(){return !!state.port&&state.portLabelEvidence?.port===state.port&&state.portLabelEvidence?.device===state.device&&!continuingDeviceFlow();}
 function requireMeshCoreApplication(){if(isBootloaderInfo())fail('Only bootloader information has been read. Select the running MeshCore application before backup, restore or serial-console commands.');if(isMeshtastic())fail('Meshtastic is running. MeshCore backup, restore and serial commands are available after MeshCore is installed. Export Meshtastic settings separately with a Meshtastic client.');}
+function bluetoothBoard(device=state.bluetooth?.device){
+  if(!device)return null;
+  return isMeshtastic(device)
+    ? detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv})
+    : detectBoard({items:state.items,deviceModel:device.model});
+}
+function updateBluetoothControls(){
+  const session=state.bluetooth,connected=session?.link.connected===true,board=bluetoothBoard();
+  const locked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest;
+  $('connect-bluetooth').hidden=!navigator.bluetooth?.requestDevice;
+  $('connect-bluetooth').disabled ||= locked&&!connected;
+  $('connect-bluetooth').textContent=connected?'Disconnect Bluetooth':'Connect via Bluetooth';
+  $('bluetooth-radio').hidden=!$('bluetooth-status').textContent;
+  $('bluetooth-hardware').hidden=!board?.hardware||!Array.from($('hardware').options).some(option=>option.value===board.hardware);
+  $('bluetooth-hardware').disabled ||= locked;
+  $('backup-bluetooth').hidden=!connected||isMeshtastic(session?.device);
+  $('backup-bluetooth').disabled ||= locked;
+}
+function bluetoothStatus(session){
+  const {device,link,backup}=session;
+  const board=bluetoothBoard(device),meshtastic=isMeshtastic(device),family=meshtastic?'Meshtastic':'MeshCore';
+  const identity=meshtastic?`!${device.nodeNum.toString(16).padStart(8,'0')}`:device.publicKey.slice(0,12);
+  const details=[family,board?.hardware||board?.model||device.model,device.name,device.version,identity].filter(Boolean);
+  const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Backup ready. Select this same radio in USB DFU to use it for an update.':link.connected?'Back up settings before entering USB DFU.':'Reconnect Bluetooth to back up settings.';
+  $('bluetooth-status').textContent=`${link.connected?'Bluetooth connected':'Bluetooth disconnected'}: ${details.join(' / ')}. ${next}`;
+  updateBluetoothControls();
+}
+async function connectBluetoothRadio(){
+  const previous=state.bluetooth;
+  if(previous?.link.connected){previous.link.close();bluetoothStatus(previous);return;}
+  if(continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)fail('Finish the pending USB operation before connecting a Bluetooth radio.');
+  if(!navigator.bluetooth?.requestDevice)fail('Use desktop Chrome or Edge for Bluetooth.');
+  let selected;
+  try{selected=await chooseBluetoothRadio(navigator.bluetooth);}
+  catch(error){if(error.name==='NotFoundError'){notice('Bluetooth selection cancelled.');return chooserCancelled;}throw error;}
+  $('bluetooth-status').textContent='Connecting over Bluetooth. Enter the radio PIN if prompted.';
+  updateBluetoothControls();
+  const link=new RadioBluetoothLink(selected,()=>{if(state.bluetooth?.link===link)bluetoothStatus(state.bluetooth);});
+  try{
+    await link.open();
+    const device=link.protocol==='meshtastic'?await detectMeshtasticBluetooth(link):await detectMeshCoreCompanion(link,{timeoutMs:7000});
+    if(!link.connected||!device||(!isMeshtastic(device)&&!(/^[a-f0-9]{64}$/.test(device.publicKey)&&/[1-9a-f]/.test(device.publicKey))))fail('The selected radio did not report a supported application identity over Bluetooth.');
+    const backup=previous&&device.publicKey&&previous.link.device.id===selected.id&&previous.device.publicKey===device.publicKey?previous.backup:null;
+    state.bluetooth={link,device,backup};
+    const hardware=bluetoothBoard(device)?.hardware;
+    if($('auto-detect-board').checked&&!state.pkg&&!$('artifact').value&&!$('hardware').value&&(!state.port||state.applicationProbeFailed)&&hardware&&Array.from($('hardware').options).some(option=>option.value===hardware)){
+      $('hardware').value=hardware;
+      filterCatalog('hardware');
+      applyAutomaticSelections(device);
+    }
+    bluetoothStatus(state.bluetooth);
+    notice('Bluetooth radio identified. Firmware installation uses the USB bootloader.');
+  }catch(error){
+    link.close();
+    if(state.bluetooth?.link===link)state.bluetooth=previous;
+    if(previous)bluetoothStatus(previous);else $('bluetooth-status').textContent='Bluetooth connection failed. Check the pairing PIN and disconnect any other client before retrying.';
+    throw error;
+  }
+}
+async function captureBluetoothBackup(){
+  const session=state.bluetooth;
+  if(continuingDeviceFlow()||restoreWorkflowBlocked()||!session?.link.connected||isMeshtastic(session.device))fail('Connect a running MeshCore Companion over Bluetooth before backing up.');
+  const archive=await new MeshCore(session.link).backup(progress),payload=verifyBackup(archive);
+  if(!session.link.connected||state.bluetooth!==session||payload.publicKey!==session.device.publicKey)fail('Bluetooth identity or connection changed during backup. Reconnect the intended Companion.');
+  const filename=`mc.config_backup.bluetooth.${new Date().toISOString().replace(/[:.]/g,'-')}.json`,json=JSON.stringify(archive,null,2);
+  const coverage=backupCoverage(archive);
+  session.backup={archive,filename,coverage};
+  $('backup-json').value=json;$('backup-json-view').hidden=false;
+  $('backup-summary').textContent=`Bluetooth backup verified. Download requested: ${filename}. ${coverage.summaryText} ${coverage.notIncludedText} Keep it private.`;
+  download(filename,json,'application/json');
+  bluetoothStatus(session);
+  notice('Bluetooth backup ready. Keep the JSON private, then connect the same radio in USB DFU.');
+}
+$('connect-bluetooth').onclick=()=>operation(connectBluetoothRadio,{scrollNextStep:false});
+$('backup-bluetooth').onclick=()=>operation(captureBluetoothBackup,{scrollNextStep:false});
+$('bluetooth-hardware').onclick=()=>{
+  if(state.busy||continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)return;
+  const hardware=bluetoothBoard()?.hardware;
+  if(!hardware||!Array.from($('hardware').options).some(option=>option.value===hardware))return;
+  $('hardware').value=hardware;
+  return $('hardware').onchange();
+};
 async function readSelectedBootloaderInfo(){
   const layoutOnly=preparedNrfLayoutCheck(),available=layoutOnly?preparedNrfLayoutCheck:bootloaderInfoAvailable;
   if(!available())fail('Select an unidentified radio or its DFU USB port first. Finish any pending write, recovery or verification before reading a bootloader file.');
@@ -1079,6 +1177,7 @@ async function readApplication(link) {
     }
   }
   state.device=device;
+  state.nrfDfuPortRequired=null;
   state.portLabelEvidence={port,device};
   state.bootloaderInfo=null;state.nrfSoftDeviceInfo=null;state.applicationProbeFailed=false;
   if(isMeshtastic(device))state.knownApplicationPort=null;
@@ -1124,11 +1223,11 @@ function selectDetectedBoard() {
   updateConnectionChoice();
   return result;
 }
-function applyAutomaticSelections(){
+function applyAutomaticSelections(device=state.device){
   if(!$('auto-detect-board').checked)return;
   if($('provider').value==='Custom'){updateFirmwareSelectionSummary();controls();return;}
   applyDefaultProvider();
-  const result=chooseFirmware({items:state.items,device:state.device||{},hardware:$('hardware').value,provider:state.pkg||installModeLocked()||continuingDeviceFlow()?$('provider').value:'',...state.manualSelections,installMode:state.installMode,architecture:catalogArchitecture()});
+  const result=chooseFirmware({items:state.items,device:device||{},hardware:$('hardware').value,provider:state.pkg||installModeLocked()||continuingDeviceFlow()?$('provider').value:'',...state.manualSelections,installMode:state.installMode,architecture:catalogArchitecture()});
   const selected=result.artifactIndex===null?null:state.items[result.artifactIndex];
   if(state.pkg&&(!selected||state.item?.name!==selected.name||state.item?.url!==selected.url)){
     if(state.esp)fail('Close the current inspected session before changing the automatic firmware selection.');
@@ -1229,6 +1328,7 @@ async function detectSelectedBoard() {
       if(error?.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true){
         $('device-name').textContent=`USB connected · ${portId(port)}`;$('port-status').textContent='Application unknown';
         $('device-meta').textContent='The USB serial port opened, but the running firmware was not identified. Standalone firmware such as Ripple Ultra may not expose the supported USB API. Choose the exact hardware manually; no board or firmware was guessed.';
+        if(nrfApplicationUsbIds.includes(portId(port)))state.nrfDfuPortRequired=port;
       }
       if($('auto-detect-board').checked)resetAutomaticBoardSelection(error?.usbSerialAvailable===true?'USB serial is available, but the application is unidentified. Choose the exact hardware manually; no previous board or firmware selection was reused.':'The selected USB device could not be identified. Choose hardware manually or detect again; no previous board selection was reused.');
       else updateFirmwareSelectionSummary({reason:'The selected USB device could not be identified. Review the manual firmware target before writing.'});
@@ -1417,6 +1517,21 @@ async function ensureBackup() {
     return;
   }
   const bootloader=dfuIds.has(portId(state.port))||$('already-bootloader').checked||currentManualNrfDfu()||currentAcknowledgedNrfDfu();
+  const bluetooth=bluetoothBackupForUpdate();
+  if(bluetooth&&(bootloader||canUseBluetoothHandoff())){
+    const port=state.port,generation=state.generation,pkg=state.pkg;
+    const {backup,device}=bluetooth;
+    const action=bootloader?'Use Bluetooth backup':'Enter USB DFU';
+    const next=bootloader?'Confirm the USB DFU port is the same physical radio.':'Confirm the USB port is the same physical radio. It will restart into DFU and Chrome may ask you to select its new USB port.';
+    const answer=await choose(bootloader?'Use the Bluetooth backup?':'Restart the Bluetooth-backed radio into USB DFU?',
+      `${backup.filename} belongs to ${device.name||device.model} (${device.publicKey.slice(0,12)}). ${next} ${backup.coverage.notIncludedText}`,
+      [['stop','Stop'],['continue',action]]);
+    if(answer!=='continue')fail('Preparation stopped before flashing.');
+    if(state.port!==port||state.generation!==generation||state.pkg!==pkg||bluetoothBackupForUpdate()!==bluetooth||bluetooth.backup!==backup)fail('The selected USB port, firmware or Bluetooth backup changed. Prepare again.');
+    state.backup={...backup,port};
+    state.backupApproved={sha256:pkg.sha256,port,publicKey:device.publicKey,sourceFirmware:'meshcore-bluetooth'};
+    return;
+  }
   if(bootloader) {
     const port=state.port,generation=state.generation,pkg=state.pkg;
     const answer=await choose('Backup needs application mode','Settings cannot be read from DFU/ROM. Try the previously authorized application connection, or continue without backup. If it stays in DFU, restart the radio and choose its application USB port. No firmware is written to attempt a backup.',[['cancel','Stop'],['application','Try application connection'],['skip','Continue without backup']]);
@@ -1455,6 +1570,30 @@ async function ensureBackup() {
   state.backupApproved={sha256:state.pkg?.sha256||'touch',port:state.port,publicKey:state.device?.publicKey||null};
 }
 function selectedHardware(){return state.item?.hardware||$('hardware').value||state.recovery?.hardware||'';}
+function matchingBluetoothBackup(){
+  const session=state.bluetooth;
+  return session?.backup&&bluetoothBoard()?.hardware===canonicalHardware(selectedHardware())?session:null;
+}
+function bluetoothBackupForUpdate(){
+  const pkg=state.pkg;
+  if(state.installMode!=='update'||pkg?.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.erase||pkg.destructive||pkg.expert)return null;
+  return matchingBluetoothBackup();
+}
+function canUseBluetoothHandoff(){
+  return !state.handoff&&!directFlashSelected()&&!state.skipBackupForOperation&&nrfApplicationUsbIds.includes(portId(state.port))&&!!bluetoothBackupForUpdate();
+}
+function nrfDfuPortGuidance(){
+  const hardware=canonicalHardware(selectedHardware()||bluetoothBoard()?.hardware);
+  const entry=hardware==='LilyGo T-Echo'?'Quickly double-tap the T-Echo\'s upper-left Reset button.':'Enter USB DFU using the radio\'s bootloader controls.';
+  return `USB ${portId(state.port)} is the running application's USB interface. ${entry} Then choose the same radio's newly appeared DFU port.`;
+}
+function requireNrfDfuPort(){
+  if(!nrfApplicationUsbIds.includes(portId(state.port))||currentAcknowledgedNrfDfu())return;
+  state.nrfDfuPortRequired=state.port;
+  $('already-bootloader').checked=false;
+  updateConnectionChoice();
+  fail(nrfDfuPortGuidance());
+}
 function boardAssessment(pkg){return assessBoard(pkg,{selectedHardware:selectedHardware(),deviceModel:isBootloaderInfo()?'':state.device?.model||state.recovery?.deviceModel||''});}
 function firmwareBoardDevice(){
   return {...state.device,model:isBootloaderInfo()?'':state.device?.model||state.recovery?.deviceModel||'',usbInfo:state.port?.getInfo?.()||{},chipId:state.esp?.loader?.chip?.IMAGE_CHIP_ID??currentEspChipInfo()?.chipId};
@@ -1573,7 +1712,8 @@ function verificationRecord(pkg,{requiresStorageLayout=false}={}) {
   // The getter reports actual partition labels, not necessarily app0/app1.
   // Retain that inspected label/geometry across the ROM -> application handoff.
   const espSlot=selection?{selection,label:selectedPart?.label||null,offset:selectedPart?.offset??null,size:selectedPart?.size??null}:null;
-  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:!pkg.destructive&&!state.recovery?state.device?.publicKey||null:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
+  const approval=state.backupApproved,bluetoothKey=approval?.sourceFirmware==='meshcore-bluetooth'&&approval.sha256===pkg.sha256&&approval.port===state.port?approval.publicKey:null;
+  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:!pkg.destructive&&!state.recovery?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
 }
 function verificationModelMatches(expected,device){
   if(!expected.model||!device.model||expected.model.toLowerCase()===device.model.toLowerCase())return true;
@@ -2378,7 +2518,7 @@ $('select-port').onclick = () => operation(async () => {
     if(error?.name==='NotFoundError'&&/^(?:Failed to execute 'requestPort' on 'Serial': )?No port selected by the user\.?$/.test(error.message||'')){
       notice('USB selection cancelled. Your current radio and firmware selection are unchanged.');
       log('USB selection cancelled by the user. No device operation was sent.');
-      return usbChooserCancelled;
+      return chooserCancelled;
     }
     throw error;
   }
@@ -2390,6 +2530,10 @@ $('select-port').onclick = () => operation(async () => {
   }
   const sameModeRadio=state.port===port;
   const previousApproval=state.backupApproved,continuation=continuingDeviceFlow(),queuedPreparation=state.nrfPrepareResume;
+  const bluetoothBackup=matchingBluetoothBackup(),selectedUsb=portId(port);
+  const retainBluetoothPreparation=!continuation&&!state.esp&&state.installMode==='update'&&bluetoothBackup&&
+    (!state.device||state.device.publicKey===bluetoothBackup.device.publicKey)&&
+    (dfuIds.has(selectedUsb)||nrfApplicationUsbIds.includes(selectedUsb));
   // A first DFU selection cannot identify physical hardware. Preserve a
   // deliberately preselected manual target, never a prior detected board.
   const manualDfuSelection=dfuIds.has(portId(port))&&!state.device&&!state.detectedHardware&&!state.boardDetected;
@@ -2408,12 +2552,13 @@ $('select-port').onclick = () => operation(async () => {
     if(!sameModeRadio){$('show-all-nrf').checked=false;$('show-all-esp').checked=false;}
     if(state.espChipFilter?.port!==port)state.espChipFilter=null;
     const provider=state.manualSelections.provider;
-    clearBackupJson();state.device=null;state.detectedHardware=null;state.manualSelections=provider?{provider}:{};state.backup=null;$('backup-summary').textContent='';
-    if($('auto-detect-board').checked&&!manualDfuSelection)resetAutomaticBoardSelection('Reading the selected USB device. Previous automatic firmware choices were cleared; no image is ready to flash.');
+    clearBackupJson();state.device=null;state.detectedHardware=null;state.backup=null;$('backup-summary').textContent='';
+    if(!retainBluetoothPreparation)state.manualSelections=provider?{provider}:{};
+    if($('auto-detect-board').checked&&!manualDfuSelection&&!retainBluetoothPreparation)resetAutomaticBoardSelection('Reading the selected USB device. Previous automatic firmware choices were cleared; no image is ready to flash.');
     else updateFirmwareSelectionSummary({reason:'New USB port selected. Review the manual firmware target against this radio.'});
     refreshFirmwareWarnings();progress(0,'New USB port selected. Prepare its firmware before flashing.');
   }
-  state.port = port; state.generation++;state.portLabelEvidence=null;clearBootloaderInfoEvidence();state.applicationProbeFailed=false;
+  state.port = port; state.generation++;state.portLabelEvidence=null;clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.nrfDfuPortRequired=null;
   state.transportModePort=port;
   $('device-name').textContent = `Selected USB ${portId(port)}`; $('device-meta').textContent = 'Port permission granted. Firmware and board identity are not yet verified.'; $('port-status').textContent = dfuIds.has(portId(port)) ? 'DFU port' : 'Port selected';
   if (dfuIds.has(portId(port))&&$('transport-mode').value!=='auto') $('transport-mode').value = 'nrf52';
@@ -2425,7 +2570,8 @@ $('select-port').onclick = () => operation(async () => {
 if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery.name,'Confirm this selected serial DFU interface is the SAME physical radio. Every recovery port change needs a new acknowledgement.','SAME DEVICE')){state.port=null;fail('Recovery port confirmation cancelled.');}state.recovery.phase='final';persistFlow('recovery','meshfirmware.nrfRecovery');$('transport-mode').value='nrf52';notice(state.recovery.eraseComplete?'Original final firmware retained. Inspect this DFU port, then review the final write.':'Erase completion is uncertain. Inspect to retry the validated erase step before the final image; it will not be silently skipped.');return;}
   if(state.espRecovery){if(!await confirm('Re-select the interrupted ESP32',`${state.espRecovery.mac}\nOriginal image SHA-256 ${state.espRecovery.sha256}`,'Select the SAME physical radio already waiting in ROM. No reset or write is performed by this selection; its MAC and exact plan will be checked again.','SAME DEVICE')){state.port=null;fail('ESP retry port confirmation cancelled.');}$('transport-mode').value='no_reset';$('already-bootloader').checked=true;notice('Waiting ROM port selected. Load the original exact image and inspect; any chunked retry needs a separate acknowledgement.');return;}
   const handoffGeneration=state.generation;
-  if(state.handoff&&!state.recovery&&!state.verification&&!await confirm('Confirm bootloader handoff',state.device?.model||'Previously selected application','Confirm this is the same physical radio you selected before the restart.','SAME DEVICE')){state.port=null;fail('Bootloader handoff confirmation cancelled.');}
+  const confirmBluetoothPortAtWrite=queuedPreparation?.sourceFirmware==='meshcore-bluetooth'&&dfuIds.has(portId(port));
+  if(state.handoff&&!state.recovery&&!state.verification&&!confirmBluetoothPortAtWrite&&!await confirm('Confirm bootloader handoff',state.device?.model||'Previously selected application','Confirm this is the same physical radio you selected before the restart.','SAME DEVICE')){state.port=null;fail('Bootloader handoff confirmation cancelled.');}
   if(queuedPreparation){
     if(state.port!==port||state.generation!==handoffGeneration||!nrfPreparationMatches(queuedPreparation,previousApproval)){
       state.nrfPrepareResume=null;state.backupApproved=null;fail('The radio, firmware or backup decision changed during USB handoff. Prepare again; no firmware was written.');
@@ -2444,6 +2590,10 @@ if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery
     state.nrfPrepareResume=null;
     progress(0,'DFU port selected. Finishing preparation automatically; no second backup is needed…');
     await prepareSelectedFirmware();return;
+  }
+  if(retainBluetoothPreparation){
+    $('device-meta').textContent='Firmware selection and Bluetooth backup retained. Confirm the physical radio during preparation.';
+    notice('USB port selected. Backup & prepare can use the saved Bluetooth backup.');return;
   }
   if($('auto-detect-board').checked&&!state.handoff&&!state.migration){await detectSelectedBoard();return;}
   notice('Port selected. No reset, flash or application probe was sent.');
@@ -2603,7 +2753,9 @@ function currentNrfApplication(){
 // opening a USB adapter may nevertheless restart the attached device.
 // an ambiguous result needs an explicit confirmation that DFU is already ready.
 async function resolveNrfPortMode(pkg){
-  if(state.recovery||dfuIds.has(portId(state.port))||$('already-bootloader').checked||currentManualNrfDfu()||currentAcknowledgedNrfDfu())return;
+  if(dfuIds.has(portId(state.port))||currentAcknowledgedNrfDfu())return;
+  if(state.recovery||$('already-bootloader').checked||currentManualNrfDfu()){requireNrfDfuPort();return;}
+  if(canUseBluetoothHandoff())return;
   const port=state.port,generation=state.generation,installMode=state.installMode,hardware=selectedHardware();
   const assertCurrent=()=>{if(state.port!==port||state.generation!==generation||state.pkg!==pkg||state.installMode!==installMode||selectedHardware()!==hardware)fail('The selected radio or firmware changed. Prepare again; no reset command or firmware write was sent.');};
   if(!currentNrfLastAttempt()&&currentNrfApplication())return;
@@ -2618,6 +2770,7 @@ async function resolveNrfPortMode(pkg){
     }
   }
   if(!currentNrfLastAttempt()&&currentNrfApplication())return;
+  requireNrfDfuPort();
   const fresh=state.portLabelEvidence?.port===state.port&&state.portLabelEvidence?.device===state.device&&!isBootloaderInfo();
   if(!currentNrfLastAttempt()&&fresh&&state.device)fail('The running application did not identify this port as nRF52. Select the intended radio or its DFU port; no reset or firmware write was sent.');
   const accepted=await confirm('Is this the radio’s DFU port?',`${hardware||'Selected nRF52 radio'} · ${portId(port)}`,'The port mode is unverified. Continue only if this is the same physical radio and it is already waiting in Adafruit-compatible serial DFU. This confirmation does not reset or flash it; the image and board still require review.','USE NRF DFU PORT');
@@ -2804,6 +2957,7 @@ async function flashPreparedFirmware() {
   if (!pkg || !plan || plan.generation !== state.generation || plan.port !== state.port || plan.sha256 !== pkg.sha256) fail('Selection changed; inspect again.');
   if(plan.installMode!==undefined&&plan.installMode!==state.installMode)fail('Installation mode changed; prepare the selected build again before writing.');
   assertInstallModePackage(pkg);
+  if(pkg.architecture==='nrf52')requireNrfDfuPort();
   const slots=flashSlotControls(pkg,plan,settingsPlan);
   const assertBoardScope=firmwareWriteScope(pkg,plan);
   const installedSoftDevice=selectedNrfSoftDevice();
@@ -2816,7 +2970,8 @@ async function flashPreparedFirmware() {
   const token = pkg.expert ? `WRITE 0x${plan.addresses[0].toString(16)}` : pkg.destructive||plan.erasePkg ? 'WIPE WITHOUT BACKUP' : 'FLASH';
   const detail = `${pkg.name}\nSHA-256 ${pkg.sha256}\nBoard check: ${boardCheck.reason}\n${radioDefaultsSummary() ? radioDefaultsSummary()+'\nSource SHA-256 '+state.radioDefaults.sourceSha256+'\n':''}${plan.mac ? 'Verified chip MAC ' + plan.mac : plan.uf2Info || 'Physical board identity is not independently verified.'}${selectedBootloader(pkg)?'\nOur OTAFIX '+selectedBootloader(pkg).version+' · '+selectedBootloader(pkg).profile+'\n'+bootloaderReinstallWarning:''}${plan.erasePkg?'\nERASE FIRST: '+plan.erasePkg.name+'\nSHA-256 '+plan.erasePkg.sha256+'\n'+plan.erasePkg.warnings.join(' '):''}`;
   const providerWarning=wadameshSelected()?(pkg.merged?'Wadamesh TAK standalone installation: this flasher erases the whole chip, including identity, contacts, channels and settings. After startup, configure supported radio/MediaMesh settings in Step 5 or on the device. ':'Wadamesh TAK application update: continue only if this radio already has the matching Wadamesh partition layout. Fitting app slots alone do not prove filesystem compatibility. No Keymind partition expansion or automatic USB settings will run. '):'';
-  const backupWarning=providerWarning+(isMeshtasticMigration()?'Meshtastic will be replaced. Its settings, channels and identity are not backed up or converted to MeshCore. ':$('skip-backup').checked?'You chose to skip backup. No new logical backup was created. ':'');
+  const bluetoothApproval=state.backupApproved?.sourceFirmware==='meshcore-bluetooth'&&state.backupApproved.port===state.port&&state.backupApproved.sha256===pkg.sha256?state.backupApproved:null;
+  const backupWarning=providerWarning+(isMeshtasticMigration()?'Meshtastic will be replaced. Its settings, channels and identity are not backed up or converted to MeshCore. ':$('skip-backup').checked?'You chose to skip backup. No new logical backup was created. ':bluetoothApproval?`Confirm this USB DFU port belongs to the radio backed up over Bluetooth (identity ${bluetoothApproval.publicKey.slice(0,12)}). `:'');
   if(state.migrationApproval&&(plan.requiresRevisionOverride||plan.chunkedRecovery))fail('The new plan needs an unapproved compatibility override or interrupted-write recovery. Automatic continuation stopped. Inspect and acknowledge it manually.');
   let allowRevisionMismatch=false;
   if(plan.requiresRevisionOverride){if(!await confirm('ESP silicon-revision mismatch',detail+'\n'+(plan.compatibilityWarnings||[]).join('\n'),'The image is not compatible with the verified chip revision, or the constrained revision could not be verified. Force only if you accept that it may not boot. This does not override security, chip-family or flash bounds checks.',plan.revisionOverrideToken||'FORCE CHIP REVISION'))return;allowRevisionMismatch=true;}
@@ -2885,6 +3040,7 @@ async function flashPreparedFirmware() {
     const activationCheck=nrfApplicationActivationCheck(pkg),port=state.port,generation=state.generation,link=new SerialLink(port);let transferStarted=false;
     try {
       await link.open();
+      log('Serial DFU port: '+portId(port));
       try{await withFlashProgress(pkg.name,'Preparing DFU…',()=>{transferStarted=true;return activationCheck?flashNrf(link,pkg,progress,{activationCheck}):flashNrf(link,pkg,progress);},{completionAdvice:postFlashBleAdvice(pkg,state.item),startupAdvice:firstStartupAdvice(pkg),sha256:pkg.sha256});}
       catch(error){
         // A prior ACK is a hint about this port during this one attempt, not

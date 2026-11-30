@@ -209,6 +209,11 @@ function convertPythonBackup(payload) {
 export class MeshCore {
   constructor(link, {timeoutMs=7000}={}) { this.link = link; this.bytes = []; this.busy = false; this.timeoutMs=timeoutMs; }
   async frame(ms = 6000) {
+    if(this.link.readFrame){
+      const frame=await this.link.readFrame(ms);
+      if(frame?.length)return frame;
+      fail('The MeshCore Companion did not answer over Bluetooth. Check the pairing PIN and reconnect.');
+    }
     const until = Date.now() + ms;
     while (Date.now() < until) {
       while (this.bytes.length >= 3) {
@@ -222,13 +227,17 @@ export class MeshCore {
     }
     fail('No MeshCore companion response. Device may be in DFU/ROM, text mode, or using another port.');
   }
-  async send(command) { if (command.length > 8192) fail('Command limit exceeded.'); await this.link.write(Uint8Array.from([0x3c,command.length & 255,command.length >> 8,...command])); }
+  async send(command) {
+    if (command.length > 8192) fail('Command limit exceeded.');
+    if(this.link.writeFrame)await this.link.writeFrame(Uint8Array.from(command));
+    else await this.link.write(Uint8Array.from([0x3c,command.length & 255,command.length >> 8,...command]));
+  }
   async request(command, code) {
     if (this.busy) fail('Another MeshCore command is active.'); this.busy = true;
     try { await this.send(command); const until = Date.now() + this.timeoutMs; while (Date.now() < until) { const frame = await this.frame(Math.max(1,until - Date.now())); if ([1,15].includes(frame[0])) throw rejectedCommand(command[0],frame); if (frame[0] === code) return frame; } fail('MeshCore command timed out.'); }
     finally { this.busy = false; }
   }
-  async self() { const result = await this.request([1,3,32,32,32,32,32,32,...encode('meshfirmware-web')],5); if (result.length < 58) fail('Truncated SELF_INFO.'); return result; }
+  async self() { const result = await this.request([1,3,32,32,32,32,32,32,...encode(this.link.writeFrame?'meshfw-web':'meshfirmware-web')],5); if (result.length < 58) fail('Truncated SELF_INFO.'); return result; }
   async info() { const result = await this.request([22,3],13); if (result.length < 80 || result[1] < 3) fail('Unsupported DEVICE_INFO.'); return result; }
   async cli(command) { if (/[\r\n\x00]/.test(command)) fail('CLI commands must be a single line.'); return text((await this.request([66,...encode(command)],29)).subarray(1)); }
   async contacts({maxContacts=510,onProgress=()=>{}}={}) {
@@ -529,8 +538,7 @@ async function handoffCompanionTerminal(link,timeoutMs){
     throw error;
   }
 }
-export async function detectMeshCore(link,{timeoutMs=1500}={}) {
-  async function binaryDevice({publicKey=null,terminalVersion=null,initialBytes=null}={}){
+export async function detectMeshCoreCompanion(link,{timeoutMs=1500,publicKey=null,terminalVersion=null,initialBytes=null}={}) {
     const core=new MeshCore(link,{timeoutMs});if(initialBytes)core.bytes.push(...initialBytes);
     let self,info,companionIdentified=false;
     try{
@@ -552,7 +560,9 @@ export async function detectMeshCore(link,{timeoutMs=1500}={}) {
       }catch{/* Core identity remains usable without the optional full version. */}
     }
     return {role:'companion',publicKey:bytesToHex(self.subarray(4,36)),name:text(self.subarray(58)).split('\0')[0],model:text(info.subarray(20,60)).split('\0')[0],version,shortVersion,protocol:info[1],...(terminalVersion?{catalogRole:'companionFull'}:{})};
-  }
+}
+
+export async function detectMeshCore(link,{timeoutMs=1500}={}) {
   async function textDevice(reply,{fullTerminalProven=false}={}){
     // A quiet Companion prints the same key in its banner and its getter.
     // Embedded log text is not evidence; conflicting complete keys fail closed.
@@ -574,12 +584,12 @@ export async function detectMeshCore(link,{timeoutMs=1500}={}) {
     const initialBytes=await handoffCompanionTerminal(link,timeoutMs);
     // Retain every byte after the proven ACK, including a partial opaque push.
     // Subsequent serial bytes remain in link.buffer; neither is cleared here.
-    return binaryDevice({publicKey,terminalVersion:version,initialBytes});
+    return detectMeshCoreCompanion(link,{timeoutMs,publicKey,terminalVersion:version,initialBytes});
   }
   const reply=await link.command('get public.key',Math.min(timeoutMs,450));
   const ascii=await textDevice(reply);if(ascii)return ascii;
   if(link.buffer)link.buffer.length=0;
-  try{return await binaryDevice();}
+  try{return await detectMeshCoreCompanion(link,{timeoutMs});}
   catch(binaryError){
     // A valid SELF_INFO already identifies a Companion. A later DEVICE_INFO
     // failure must not authorize another protocol or a terminal-mode retry.

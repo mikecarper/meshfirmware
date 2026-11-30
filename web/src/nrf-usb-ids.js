@@ -8,3 +8,7 @@ export const nrfDfuUsbIds=Object.freeze([
   '239a:0029','239a:002a','239a:0071','239a:0081','239a:00b3','239a:00da',
   '4251:8695',
 ]);
+
+// Native Arduino app CDC descriptors, including the T-Echo's NRF52 DK port.
+// These are mode hints only. The matching DFU descriptors are listed above.
+export const nrfApplicationUsbIds=Object.freeze(['239a:8029','239a:802a','2886:8044','2886:8045']);

@@ -1,5 +1,6 @@
 import { fail, sleep, words, crc16, hash, nrfMetadataHash } from './firmware.js';
 import {chooseConnection} from './connection-choice.js';
+import {nrfApplicationUsbIds} from './nrf-usb-ids.js';
 
 // Software USB-CDC applications can require DTR before they will answer. These
 // are reviewed native USB interfaces, not UART bridges whose DTR may drive EN.
@@ -9,7 +10,7 @@ import {chooseConnection} from './connection-choice.js';
 // are 8029/802a. These are CDC host-presence signals only, never board hints.
 // Zephyr CDC ACM (2fe3:0004) is the native serial shell on combined pet collars.
 // https://github.com/meshtastic/firmware/blob/master/boards/heltec_mesh_node_t114.json
-const applicationDtrIds=new Set(['2fe3:0004','303a:0002','303a:1001','2886:0059','2886:8044','2886:8045','239a:4405','239a:8029','239a:802a']);
+const applicationDtrIds=new Set(['2fe3:0004','303a:0002','303a:1001','2886:0059','239a:4405',...nrfApplicationUsbIds]);
 function applicationDtr(port,baudRate,application){
   const info=port?.getInfo?.()||{};
   if(!application||baudRate!==115200||![info.usbVendorId,info.usbProductId].every(n=>Number.isInteger(n)&&n>=0&&n<=65535))return false;
