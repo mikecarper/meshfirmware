@@ -7,7 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "node scripts/prepare.mjs && node scripts/licenses.mjs && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:browser": "node --test test/browser/*.test.js"
   },
   "dependencies": {
     "@probe-web/client": "0.6.0",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "fake-indexeddb": "6.2.6",
+    "playwright": "1.65.1",
     "vite": "8.3.5"
   },
   "engines": {

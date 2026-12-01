@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import {createPrivateKey, createPublicKey, verify} from 'node:crypto';
+import {readFile, readdir} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {after, before, test} from 'node:test';
+import {chromium} from 'playwright';
+import {nrfPackage} from '../../src/firmware.js';
+import {legacyZip} from '../fixtures/legacy-dfu.js';
+
+const dist = new URL('../../dist/', import.meta.url);
+const site = new URL('http://127.0.0.1:4173/meshfirmware/');
+const ipLookup = 'https://get.geojs.io/v1/ip/geo.json';
+let browser;
+let siteFiles;
+
+before(async () => {
+  const assets = await readdir(new URL('assets/', dist));
+  siteFiles = new Set(['index.html', 'catalog.json', 'reader/field-guides.json', ...assets.map(name => 'assets/' + name)]);
+  browser = await chromium.launch();
+});
+after(async () => { await browser?.close(); });
+
+async function openSite(t) {
+  const context = await browser.newContext({serviceWorkers: 'block'});
+  t.after(() => context.close());
+  const unexpected = [];
+  const requests = [];
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const relative = url.pathname.slice(site.pathname.length) || 'index.html';
+    const headers = await request.allHeaders();
+    const body = request.postData();
+    requests.push([request.url(), body, JSON.stringify(headers)]);
+    const get = request.method() === 'GET' && body === null;
+    if (get && url.href === ipLookup) {
+      // Nearby scopes can request approximate location independently of signing.
+      await route.fulfill({status: 503, headers: {'access-control-allow-origin': '*'}});
+    } else if (get && url.origin === site.origin && url.pathname.startsWith(site.pathname) && !url.search && siteFiles.has(relative)) {
+      await route.fulfill({path: fileURLToPath(new URL(relative, dist))});
+    } else {
+      unexpected.push(`${request.resourceType()} from ${url.origin}`);
+      await route.abort();
+    }
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.name));
+  return {page, context, verifyTraffic(secrets = []) {
+    assert.deepEqual(errors, [], 'The built app reported an uncaught browser error');
+    assert.deepEqual(unexpected, [], 'Unexpected request outside static resources and the unrelated IP lookup');
+    assert.ok(requests.length > 1, 'The built site made no observable resource requests');
+    assert.ok(!requests.flat().some(value => value && secrets.some(secret => value.includes(secret))),
+      'A request contained signing material');
+  }};
+}
+
+async function visit(page) {
+  await page.goto(site.href);
+  await page.waitForFunction(() => /artifacts.*snapshot/.test(document.getElementById('catalog-status').textContent));
+}
+
+async function loadApplicationZip(page, payload) {
+  await page.locator('#provider').selectOption('Custom');
+  await page.locator('#firmware-file').setInputFiles({
+    name: 'fixture-app.zip', mimeType: 'application/zip', buffer: Buffer.from(legacyZip(payload, 'application'))
+  });
+  await page.locator('#advanced-options > summary').click();
+  await page.locator('#dfu-key-options:visible > summary').click();
+}
+
+async function downloadFrom(page, selector) {
+  const [file] = await Promise.all([page.waitForEvent('download'), page.locator(selector).click()]);
+  return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
+}
+
+async function verifySignature(page, publicKey, payload) {
+  const {name, bytes} = await downloadFrom(page, '#dfu-key-sign');
+  assert.equal(name, 'fixture-app-signed.zip');
+  const signed = nrfPackage(name, bytes);
+  assert.equal(signed.dfuVersion, 0.8);
+  assert.deepEqual(signed.payload, payload);
+  assert.ok(verify('sha256', signed.init.subarray(0, -64), {key: publicKey, dsaEncoding: 'ieee-p1363'}, signed.init.subarray(-64)));
+}
+
+test('built Chromium flasher derives, reopens, and restores a signing key locally', {timeout: 60000}, async t => {
+  const phrase = 'Controlled interoperability fixture';
+  const fingerprint = 'BD41EE0E3709FDEA';
+  const payload = new Uint8Array(16).fill(42);
+  const first = await openSite(t);
+  const {page} = first;
+  await visit(page);
+  await loadApplicationZip(page, payload);
+  assert.equal(await page.evaluate(() => isSecureContext), true);
+  const blockedDirective = await page.evaluate(() => new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 1000);
+    document.addEventListener('securitypolicyviolation', event => {
+      clearTimeout(timer);
+      resolve(event.effectiveDirective);
+    }, {once: true});
+    const inline = document.createElement('script');
+    inline.textContent = 'document.body.dataset.inlineScriptRan = "yes"';
+    document.head.append(inline);
+  }));
+  assert.match(blockedDirective || '', /^script-src/);
+  assert.equal(await page.locator('body').getAttribute('data-inline-script-ran'), null);
+
+  await page.locator('#dfu-key-options details > summary').click();
+  await page.locator('#dfu-key-phrase').fill(phrase);
+  const backup = await downloadFrom(page, '#dfu-key-derive');
+  assert.equal(backup.name, `otafix-dfu-${fingerprint}.pem`);
+  assert.equal(await page.locator('#dfu-key-phrase').inputValue(), '');
+  const privateKey = createPrivateKey(backup.bytes);
+  const publicKey = createPublicKey(privateKey);
+  const der = privateKey.export({type: 'pkcs8', format: 'der'});
+  const scalar = privateKey.export({format: 'jwk'}).d;
+  const secrets = [phrase, encodeURIComponent(phrase), der.toString('base64'), scalar, Buffer.from(scalar, 'base64url').toString('hex')];
+
+  await page.reload();
+  await page.waitForFunction(value => document.getElementById('dfu-key-status').textContent.includes(value), fingerprint);
+  await loadApplicationZip(page, payload);
+  await verifySignature(page, publicKey, payload);
+  first.verifyTraffic(secrets);
+
+  const restored = await openSite(t);
+  await visit(restored.page);
+  await loadApplicationZip(restored.page, payload);
+  await restored.page.locator('#dfu-key-import').setInputFiles({name: backup.name, mimeType: 'application/x-pem-file', buffer: backup.bytes});
+  await restored.page.waitForFunction(value => document.getElementById('dfu-key-status').textContent.includes(value), fingerprint);
+  await verifySignature(restored.page, publicKey, payload);
+  restored.verifyTraffic(secrets);
+});
+
+test('built radio check uses read-only serial commands and shares only support fields', {timeout: 30000}, async t => {
+  const {page, context, verifyTraffic} = await openSite(t);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.addInitScript(() => {
+    const replies = {
+      'get public.key': 'ab'.repeat(32), 'get name': 'Private test node',
+      ver: 'MeshCore v1.18.0.2 (Build: Secret build note)', board: 'Heltec T096',
+      'get role': 'repeater', 'get bootloader.ver': '0.11.0-OTAFIX2.4.13'
+    };
+    const commands = [];
+    const signals = [];
+    let selection = 'application';
+    const serial = new EventTarget();
+    function port(info, failOpen = false) {
+      return {
+        getInfo: () => info,
+        async open({baudRate}) {
+          signals.push(baudRate);
+          if (failOpen) throw new DOMException('Private USB driver detail', 'NetworkError');
+          let receive;
+          this.readable = new ReadableStream({start(controller) { receive = controller; }});
+          this.writable = new WritableStream({write(bytes) {
+            const command = new TextDecoder().decode(bytes).trim();
+            commands.push(command);
+            if (!Object.hasOwn(replies, command)) throw new Error('Unexpected serial write');
+            receive.enqueue(new TextEncoder().encode(`> ${replies[command]}\r\n`));
+          }});
+        },
+        async setSignals(value) { signals.push(value); },
+        async close() {}
+      };
+    }
+    const ports = {
+      application: port({usbVendorId: 0x239a, usbProductId: 0x8029}),
+      broken: port({usbVendorId: 0x239a, usbProductId: 0x802a}, true),
+      dfu: port({usbVendorId: 0x239a, usbProductId: 0x0071}, true)
+    };
+    serial.requestPort = async () => ports[selection];
+    Object.defineProperty(navigator, 'serial', {value: serial});
+    window.testRadio = {commands, signals, select: value => { selection = value; }};
+  });
+  await visit(page);
+  await page.locator('#advanced-options > summary').click();
+  await page.locator('#connection-options > summary').click();
+  await page.locator('#auto-detect-board').uncheck();
+  await page.locator('#radio-check > summary').click();
+  await page.locator('#select-port').click();
+  await page.locator('#check-radio').click();
+  await page.locator('#copy-radio-report').click();
+  const report = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(report, /^Connection: USB serial \(239a:8029\)$/m);
+  assert.match(report, /^Board: Heltec Mesh Node T096$/m);
+  assert.match(report, /^Firmware: MeshCore v1\.18\.0\.2$/m);
+  assert.match(report, /^Bootloader: 0\.11\.0-OTAFIX2\.4\.13$/m);
+  assert.doesNotMatch(report, /Private test node|Secret build note|(?:ab){32}/);
+  assert.equal(await page.locator('#device-meta').textContent(), 'Port permission granted. Firmware and board identity are not yet verified.');
+  assert.deepEqual(await page.evaluate(() => window.testRadio.commands), [
+    'get public.key', 'get name', 'ver', 'board', 'get role', 'get bootloader.ver'
+  ]);
+  assert.deepEqual(await page.evaluate(() => window.testRadio.signals), [115200, {dataTerminalReady: true, requestToSend: false}]);
+
+  await page.evaluate(() => window.testRadio.select('broken'));
+  await page.locator('#select-port').click();
+  assert.equal(await page.locator('#radio-report-result').isHidden(), true);
+  await page.locator('#check-radio').click();
+  await page.waitForFunction(() => /Last failed step: USB connection/.test(document.getElementById('radio-report-text').value));
+  assert.doesNotMatch(await page.locator('#radio-report-text').inputValue(), /Private USB driver detail|Heltec Mesh Node T096/);
+  await page.locator('#probe').click();
+  await page.locator('#check-radio').click();
+  await page.waitForFunction(() => /Last failed step: Application identification/.test(document.getElementById('radio-report-text').value));
+  assert.doesNotMatch(await page.locator('#radio-report-text').inputValue(), /Private USB driver detail/);
+
+  await page.evaluate(() => window.testRadio.select('dfu'));
+  await page.locator('#select-port').click();
+  await page.locator('#check-radio').click();
+  await page.waitForFunction(() => /Radio state: DFU port/.test(document.getElementById('radio-report-text').value));
+  assert.deepEqual(await page.evaluate(() => window.testRadio.signals.filter(value => typeof value === 'number')), [115200, 115200, 115200, 115200]);
+  verifyTraffic();
+});

@@ -99,6 +99,7 @@ state.catalogScope='';
 state.transportModePort=null;
 state.selectionLink=null;state.selectionCopyGeneration=0;state.selectionCopyPending=null;state.selectionCopyTimer=null;
 state.applicationDetection=null;
+state.radioReport=null;state.radioFailure=null;
 // Display-only identity, bound to the exact port and freshly read application.
 // A previously detected board must not label a newly selected DFU interface.
 state.portLabelEvidence=null;
@@ -658,6 +659,7 @@ async function startNewRadio(){
   localStorage.removeItem(key);if(localStorage.getItem(key))fail('The previous verification reminder could not be cleared. The current workflow was retained.');
   const provider=state.manualSelections.provider;
   state.bluetooth?.link.close();state.bluetooth=null;$('bluetooth-status').textContent='';
+  state.radioFailure=null;
   clearBootloaderInfoEvidence();state.applicationProbeFailed=false;
   state.verification=null;state.port=null;state.handoff=false;state.device=null;state.detectedHardware=null;state.boardDetected=false;state.connection=null;state.connectionTrial=null;state.espChipFilter=null;
   state.nrfPrepareResume=null;
@@ -757,6 +759,7 @@ function controls() {
   $('hardware-filter-status').hidden=!nrf&&!esp;
   $('hardware-filter-status').textContent=esp&&!$('show-all-esp').checked&&pagerModelCandidates().length?'The running firmware reports a T-LoRa Pager. Choose its SX1262 or LR1121 radio variant; the model name does not identify the radio.':nrf?$('show-all-nrf').checked?'Showing all nRF52 boards. Confirm the physical hardware before flashing.':candidates.candidates.length?candidates.source==='identified-hardware'?'Showing the previously identified nRF52 hardware.':`Showing ${candidates.candidates.length} matching nRF52 board candidates. The USB bootloader identity may be shared; choose the physical board.`:'Showing nRF52 boards only. The exact hardware has not been identified.':esp?($('show-all-esp').checked?'Showing all ESP32 boards; chip compatibility checks still apply. ':candidates.source==='rom-chip'?`Showing ${candidates.candidates.length} possible ${candidates.chipFamily} boards. `:'Showing ESP32-family boards from the USB/application hint. Exact chip and board are not identified. ')+(chip?.flashBytes?`${size(chip.flashBytes)} physical flash. `:'')+(candidates.source==='rom-chip'?'Boards with unknown chip metadata remain available. Flash size, PSRAM and screen resolution are not used to guess the model.':'Read the ESP32 chip to narrow further; this briefly restarts the radio.') :'';
   document.querySelectorAll('[data-lock]').forEach(el => { el.disabled = state.busy; });
+  syncRadioCheck();
   readerBooks?.controls();
   petTracking?.controls();
   $('show-all-nrf').disabled ||= continuingDeviceFlow()||!!state.plan?.written;
@@ -860,14 +863,21 @@ function nrfDfuFailureDetail(error){
   return {text,settleSeconds,canGuideRetry:!needsSettling&&ordinaryApp};
 }
 $('nrf-dfu-help-dismiss').onclick=()=>{state.nrfDfuHelpVisible=false;$('nrf-dfu-help').hidden=true;controls();};
-async function operation(callback,{scrollNextStep=true}={}) {
+const dfuFailureStages=new Map([['start','DFU start'],['init','DFU metadata'],['data','DFU data transfer'],['activate','DFU activation']]);
+async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,reportStage=null}={}) {
   if (state.busy) return;
+  const startingPort=state.port;
   const previousScrolling=nextStepScrolling;nextStepScrolling=previousScrolling&&scrollNextStep;
   state.busy = true; controls();
   let outcome;
   try { outcome=await callback(); }
   catch (error) {
     const nrfDfuDetail=nrfDfuFailureDetail(error);
+    if(reportStage){
+      const port=state.port||startingPort;
+      const dfuStage=nrfDfuDetail&&dfuFailureStages.get(error.nrfDfu?.stage);
+      if(port)state.radioFailure={port,stage:dfuStage||reportStage};
+    }
     if(nrfDfuDetail){
       $('nrf-dfu-help-detail').textContent=nrfDfuDetail.text;state.nrfDfuHelpVisible=true;$('nrf-dfu-help').hidden=false;
       $('nrf-dfu-help-settle').hidden=!nrfDfuDetail.settleSeconds;
@@ -901,7 +911,7 @@ async function operation(callback,{scrollNextStep=true}={}) {
   }
   finally {
     state.busy=false;controls();nextStepScrolling=previousScrolling;
-    if(outcome!==chooserCancelled){
+    if(resumeWorkflow&&outcome!==chooserCancelled){
       const pending=state.approvalResumeRequested;state.approvalResumeRequested=null;
       if(pending&&state.migrationApproval?.phase===pending.phase)void operation(()=>resumeApprovedPort(pending.port));
       else requestAutomaticVerification();
@@ -1151,6 +1161,7 @@ function bluetoothStatus(session){
   const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Backup ready.':link.connected?'Back up settings before updating the firmware.':'Reconnect Bluetooth to back up settings.';
   $('bluetooth-status').textContent=`${link.connected?'Bluetooth connected':'Bluetooth disconnected'}: ${details.join(' / ')}. ${next}`;
   updateBluetoothControls();
+  syncRadioCheck();
 }
 async function connectBluetoothRadio(){
   const previous=state.bluetooth;
@@ -1252,25 +1263,25 @@ async function readSelectedBootloaderInfo(){
   $('device-name').textContent=state.device.name;$('device-meta').textContent=`Read from INFO_UF2.TXT${info.version?' · bootloader '+info.version:''} · USB device identity and mode are not verified`;
   selectDetectedBoard();notice(result.hardware?`Read INFO_UF2.TXT and selected ${result.hardware}. ${bootloaderInfoWarning}`:result.reason+' '+bootloaderInfoWarning);
 }
-async function readApplication(link,{verification=null}={}) {
+async function readApplication(link,{verification=null,reportOnly=false}={}) {
   const port=state.port,generation=state.generation,assertCurrent=()=>{
     if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while reading the node. Re-select and detect again.');
     if(verification&&state.verification!==verification)fail('The firmware awaiting startup verification changed.');
   };
   const afterNrfTransfer=verification?.architecture==='nrf52';
   const observedRomBoot=link.startupEvidence?.observedRomBoot===true;
-  const detection=applicationDetectionProgress(assertCurrent,{afterNrfTransfer:afterNrfTransfer&&!observedRomBoot}),onProgress=detection.onProgress;
+  const detection=reportOnly?null:applicationDetectionProgress(assertCurrent,{afterNrfTransfer:afterNrfTransfer&&!observedRomBoot});
   let device;
   try{
-    onProgress({stage:afterNrfTransfer||observedRomBoot?'startup':'meshcore'});
-    device=await detectApplication(link,{assertCurrent,onProgress,afterNrfTransfer});
+    detection?.onProgress({stage:afterNrfTransfer||observedRomBoot?'startup':'meshcore'});
+    device=await detectApplication(link,{assertCurrent,onProgress:detection?.onProgress,afterNrfTransfer});
   }
-  finally{detection.finish(!!device);}
+  finally{detection?.finish(!!device);}
   assertCurrent();
   const board=applicationBoard(device);
   if(isMeshtastic(device)){
     if(board.model)device.model=board.model;
-    log(`Meshtastic identity: hardware enum ${device.meshtasticHardware}${device.meshtasticPioEnv?' · local build '+device.meshtasticPioEnv:''}. ${board.reason}`);
+    if(!reportOnly)log(`Meshtastic identity: hardware enum ${device.meshtasticHardware}${device.meshtasticPioEnv?' · local build '+device.meshtasticPioEnv:''}. ${board.reason}`);
   }
   const architectures=new Set(state.items.filter(i=>i.hardware===board.hardware).map(i=>i.architecture));
   if(board.hardware&&architectures.size===1)device.architecture=[...architectures][0];
@@ -1298,12 +1309,13 @@ async function readApplication(link,{verification=null}={}) {
     if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while checking the bootloader. Re-select and detect again.');
     // Only CommonCLI exposes this optional read-only status. Version alone
     // cannot distinguish the base and Sense bootloaders.
-    if(board.hardware==='Seeed Studio Xiao nRF52 WIO'&&device.role==='common-cli'){
+    if(!reportOnly&&board.hardware==='Seeed Studio Xiao nRF52 WIO'&&device.role==='common-cli'){
       try{const command='ota bootloader status',reply=await link.command(command,1500);device.xiaoBootloaderProfile=/^(?:R|TEST)_/i.test(device.bootloaderVersion||'')?null:xiaoInstalledStatus(cleanCliReply(reply,command));}catch{device.xiaoBootloaderProfile=null;}
       if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while checking the bootloader identity. Re-select and detect again.');
     }
   }
   assertCurrent();
+  if(reportOnly)return device;
   state.device=device;
   state.nrfDfuPortRequired=null;
   state.portLabelEvidence={port,device};
@@ -1476,6 +1488,93 @@ async function detectSelectedBoard() {
   }
   state.boardDetected=true;selectDetectedBoard();notice(isMeshtastic()?'Meshtastic detected. Check the selected MeshCore firmware. Meshtastic settings do not transfer; export them separately. Nothing has been written.':'MeshCore detected. Hardware and firmware selected where identified. Nothing has been written.');
 }
+function radioCheckTarget(){
+  const {port,generation,radioFailure}=state;
+  const bluetooth=!port&&state.bluetooth?.link.connected?state.bluetooth:null;
+  const failure=!bluetooth&&radioFailure&&(!port||radioFailure.port===port)?radioFailure:null;
+  return {port,generation,bluetooth,failure};
+}
+function radioCheckCurrent(target){
+  const current=radioCheckTarget();
+  return target.port===current.port&&target.generation===current.generation&&target.bluetooth===current.bluetooth&&target.failure===current.failure;
+}
+function syncRadioCheck(){
+  const {port,bluetooth,failure}=radioCheckTarget();
+  if(state.radioReport&&!radioCheckCurrent(state.radioReport)){
+    state.radioReport=null;
+    $('radio-report-text').value='';
+    $('radio-check-status').textContent='';
+  }
+  $('radio-report-result').hidden=!state.radioReport;
+  $('check-radio').disabled=state.busy||!(port||bluetooth||failure);
+  $('copy-radio-report').disabled=state.busy||!state.radioReport;
+}
+function radioReportVersion(value){
+  // Keep the version token only. Build messages, device names, and arbitrary
+  // command output are not support-report fields.
+  if(typeof value!=='string'||value.length>256||/[^\x20-\x7e]/.test(value))return null;
+  return /^(?:(?:MeshCore|Companion|Meshtastic) +)?(v?\d{1,4}(?:\.\d{1,4}){1,3}(?:[-+_][A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*)?|OTAFIX\d{1,4}(?:\.\d{1,4}){1,3}|(?:BL|TEST|R)_0x[0-9A-Fa-f]{8})(?:$| +\()/i.exec(value.trim())?.[1]||null;
+}
+async function checkRadio(){
+  const target=radioCheckTarget(),{port,bluetooth,failure}=target;
+  let failedStep=failure?.stage;
+  const id=portId(port),usb=/^[a-f0-9]{4}:[a-f0-9]{4}$/.test(id)?` (${id})`:'';
+  const info=port&&state.bootloaderInfo?.port===port&&state.bootloaderInfo.generation===target.generation?state.bootloaderInfo.info:null;
+  const dfu=port&&(dfuIds.has(id)||currentManualNrfDfu()||currentAcknowledgedNrfDfu());
+  const rom=port&&($('already-bootloader').checked||$('transport-mode').value==='no_reset');
+  const pending=state.esp||state.plan?.written||state.handoff||state.migration||state.recovery||state.espRecovery||state.migrationApproval;
+  let device=bluetooth?.device||null,mode=bluetooth?'Application detected':port?'Application unidentified':'Disconnected';
+  $('radio-check-status').textContent='Checking radio...';
+  if(dfu||rom)mode=dfu?'DFU port':'ROM/DFU selected';
+  else if(info)mode='USB mode unverified';
+  else if(port&&pending)mode='USB workflow pending';
+  else if(port){
+    const link=new SerialLink(port);
+    let opened=false;
+    try{
+      await link.open(115200,{application:true});opened=true;
+      if(radioCheckCurrent(target))device=await readApplication(link,{reportOnly:true});
+      if(device)mode='Application detected';
+    }catch{
+      failedStep||=opened?'Application identification':'USB connection';
+      if(!opened)mode='USB port could not be opened';
+    }finally{if(opened)await link.close();}
+  }
+  if(!radioCheckCurrent(target)){
+    $('radio-check-status').textContent='The connection changed. Select the radio and check again.';
+    return;
+  }
+  const board=device?applicationBoard(device)
+    :info?detectBootloaderBoard({items:state.items,info,usbInfo:port.getInfo()}):null;
+  const hardware=board?.hardware||(isMeshtastic(device)&&Number.isSafeInteger(device.meshtasticHardware)?`Meshtastic hardware ${device.meshtasticHardware}`:null);
+  const version=radioReportVersion(device?.version)||radioReportVersion(device?.shortVersion);
+  const family=device?(isMeshtastic(device)?'Meshtastic':'MeshCore'):null;
+  const report=[
+    'MeshFirmware radio support report',
+    `Connection: ${port?'USB serial'+usb:bluetooth?'Bluetooth':'Unavailable'}`,
+    `Radio state: ${mode}`,
+    `${info?'Board hint (INFO_UF2.TXT)':'Board'}: ${hardware||'Unknown'}`,
+    `Firmware: ${family?`${family} ${version||'(version unavailable)'}`:'Unknown'}`,
+    `Bootloader${info?' (INFO_UF2.TXT)':''}: ${radioReportVersion(info?.version||device?.bootloaderVersion)||'Unknown'}`,
+    `Last failed step: ${failedStep||'None recorded'}`,
+  ].join('\n');
+  state.radioReport=target;
+  $('radio-report-text').value=report;
+  $('radio-check-status').textContent='Support report ready.';
+}
+$('check-radio').onclick=()=>operation(checkRadio,{scrollNextStep:false,resumeWorkflow:false});
+$('copy-radio-report').onclick=async()=>{
+  const report=state.radioReport,field=$('radio-report-text'),status=$('radio-check-status');
+  if(state.busy||!report||!radioCheckCurrent(report))return;
+  const current=()=>state.radioReport===report&&radioCheckCurrent(report);
+  try{
+    await navigator.clipboard.writeText(field.value);
+    if(current())status.textContent='Support report copied.';
+  }catch{
+    if(!current())return;
+    field.focus();field.select();status.textContent='Select and copy the support report manually.';
+  }
+};
 function clearBackupJson(){
   state.backupTextGeneration++;
   for(const prefix of ['backup','question-backup']){$(`${prefix}-json`).value='';$(`${prefix}-json-view`).hidden=true;$(`${prefix}-json-status`).textContent='';}
@@ -1916,6 +2015,7 @@ function requestAutomaticVerification(){
         notice(error.message,true);log(`Post-verification operation stopped: ${error.message}`);return;
       }
       state.knownApplicationPort=null;state.port=null;state.generation++;state.device=null;state.boardDetected=false;
+      state.radioFailure={port:known.port,stage:'Startup verification'};
       notice(`Automatic startup verification did not complete: ${error.message} Flash a new device, or use Verify previous device (optional) to choose the same radio’s application port and retry. No flash or reset was sent.`,true);log(`Automatic verification stopped: ${error.message}`);
     }finally{state.autoVerificationRunning=false;}
   });
@@ -2675,6 +2775,7 @@ $('select-port').onclick = () => operation(async () => {
     }
     throw error;
   }
+  if(state.radioFailure?.port!==port)state.radioFailure=null;
   if(state.backupApplicationRequest){
     const expectedPublicKey=state.backupApplicationRequest.expectedPublicKey;
     try{await readBackupApplicationPort(port,{expectedPublicKey});}
@@ -2750,7 +2851,7 @@ if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery
   }
   if($('auto-detect-board').checked&&!state.handoff&&!state.migration){await detectSelectedBoard();return;}
   notice('Port selected. No reset, flash or application probe was sent.');
-});
+},{reportStage:'USB selection or identification'});
 $('transport-mode').onchange = () => operation(async () => { state.nrfPrepareResume=null;await closeEsp(); state.generation++;state.transportModePort=state.port;updateConnectionChoice(); });
 $('already-bootloader').onchange=()=>operation(async()=>{const pending=state.nrfPrepareResume;state.nrfPrepareResume=null;await closeEsp();state.generation++;updateConnectionChoice();if(pending)notice($('already-bootloader').checked?'Manual bootloader selection accepted. Step 3 validates and prepares without another reset; step 4 still requires confirmation.':'Automatic DFU preparation cancelled. Review the selected port before preparing again.');});
 $('show-all-nrf').onchange=()=>operation(async()=>{
@@ -3004,9 +3105,9 @@ $('touch').onclick = () => operation(async () => {
   state.handoff=true;state.port = null; state.generation++; $('port-status').textContent = 'Select bootloader port'; $('device-name').textContent = 'USB handoff requested'; notice('Choose USB port again for the same device. Set ESP32 to already in ROM, or select the nRF52 DFU port. If a VM captures the reconnect, pause its USB auto-capture before retrying.'+(manualBootAdvice?' '+manualBootAdvice:''));
   if (mode === 'tinyusb') $('transport-mode').value = 'no_reset';
 });
-$('probe').onclick = () => operation(detectSelectedBoard);
-$('read-bootloader-info').onclick=()=>operation(readSelectedBootloaderInfo);
-$('verify-app').onclick=()=>operation(verifyApplication);
+$('probe').onclick = () => operation(detectSelectedBoard,{reportStage:'Application identification'});
+$('read-bootloader-info').onclick=()=>operation(readSelectedBootloaderInfo,{reportStage:'Read bootloader information'});
+$('verify-app').onclick=()=>operation(verifyApplication,{reportStage:'Startup verification'});
 $('retry').onclick=()=>{if(state.esp)$('transport-mode').value='no_reset';return $('prepare').onclick();};
 $('binary-mode').onclick=()=>operation(async()=>{
   requireMeshCoreApplication();
@@ -3188,7 +3289,7 @@ async function prepareSelectedFirmware({waitForRom=false}={}) {
     throw reported;
   }
 }
-$('prepare').onclick = () => operation(prepareSelectedFirmware);
+$('prepare').onclick = () => operation(prepareSelectedFirmware,{reportStage:'Backup and preparation'});
 function nrfApplicationActivationCheck(pkg){
   const port=state.port,generation=state.generation,plan=state.plan,device=state.device,item=state.item,known=state.knownApplicationPort,installMode=state.installMode,sha256=pkg?.sha256,publicKey=known?.publicKey;
   if(pkg?.architecture!=='nrf52'||pkg.kind!=='application'||pkg.destructive||pkg.erase||pkg.expert||installMode!=='update'||!port||!plan||plan.port!==port||plan.generation!==generation||plan.sha256!==sha256||plan.erasePkg||state.recovery||state.migration||state.migrationApproval||state.espRecovery||state.verification||state.backupApplicationRequest||state.esp||state.nrfPrepareResume||!known?.port||!/^[a-f0-9]{64}$/i.test(publicKey||'')||device?.publicKey!==publicKey)return null;
@@ -3351,7 +3452,7 @@ async function reviewAndFlashSelectedFirmware(){
     await flashPreparedFirmware();
   }finally{state.skipBackupForOperation=false;}
 }
-$('flash').onclick = () => operation(reviewAndFlashSelectedFirmware);
+$('flash').onclick = () => operation(reviewAndFlashSelectedFirmware,{reportStage:'Review or transfer'});
 async function waitUartMigration() {
   if(!state.migration?.uart || state.migration.settled) fail('No unsettled UART migration is pending.');
   await closeEsp();

@@ -28,7 +28,36 @@ flashing, erase/new installs, partition migration and browser crash/reload
 recovery persistence remain unverified. Start with a recoverable bench radio,
 not a remote USB-only node.
 
+## Verify a Pages build
+
+Each Pages deploy publishes a SHA-256 list of the HTML, scripts, catalog and
+mirrored files. GitHub signs the list and records the source commit. Use a
+GitHub CLI version with `gh attestation verify` to check the signature, then
+compare the downloaded files with the attested hashes. For example, to check
+the served HTML from a new directory:
+
+```sh
+curl -fsSLO https://mikecarper.github.io/meshfirmware/build-sha256.txt
+gh attestation verify build-sha256.txt --repo mikecarper/meshfirmware \
+  --signer-workflow mikecarper/meshfirmware/.github/workflows/web-flasher.yml \
+  --source-ref refs/heads/main
+curl -fsSo index.html https://mikecarper.github.io/meshfirmware/
+sha256sum --check --ignore-missing build-sha256.txt
+```
+
+Save any additional files to check under their listed paths before running
+`sha256sum`. A Pages update between downloads can produce a hash mismatch.
+
 ## Use
+
+### Radio support report
+
+Select a USB port or connect a Bluetooth radio. Open **Advanced options &
+troubleshooting > Check radio & copy support report**, then choose **Check
+radio**. The report gives the connection, board and versions when available,
+and the last failed USB step recorded in the tab. Copy it for troubleshooting.
+The report excludes device names, keys, radio settings and console output.
+If a USB port is selected, the report describes that port.
 
 ### Bluetooth connection
 

@@ -1,27 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import 'fake-indexeddb/auto';
-import {zipSync} from 'fflate';
 import {ed25519} from '@noble/curves/ed25519';
 import {concatBytes} from '@noble/hashes/utils.js';
-import {crc16, crc32, nrfPackage, words} from '../src/firmware.js';
+import {crc32, nrfPackage, words} from '../src/firmware.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from '../src/dfu-key.js';
 import {personalizeBootloader, installationZip, recoveryMota, signApplicationZip} from '../src/secure-bootloader.js';
+import {legacyZip} from './fixtures/legacy-dfu.js';
 
 const encode = value => new TextEncoder().encode(value);
 const view = value => new DataView(value.buffer, value.byteOffset, value.byteLength);
-
-function legacyZip(payload, kind, sizes = {}) {
-  const dat = Uint8Array.of(0x52, 0, 0xff, 0xff, 0, 0, 0, 0, 1, 0, 0xb6, 0, 0, 0);
-  view(dat).setUint16(12, crc16(payload), true);
-  return zipSync({
-    'app.bin': payload,
-    'app.dat': dat,
-    'manifest.json': encode(JSON.stringify({
-      manifest: {dfu_version: 0.5, [kind]: {bin_file: 'app.bin', dat_file: 'app.dat', ...sizes}}
-    }))
-  });
-}
 
 function image(device, emptyKeySlot) {
   const raw = new Uint8Array(40960);
