@@ -1,10 +1,11 @@
 import {p256} from '@noble/curves/p256';
-import {bytesToHex, concatBytes, hexToBytes} from '@noble/hashes/utils.js';
+import {bytesToHex, hexToBytes} from '@noble/hashes/utils.js';
 import {hash, fail} from './firmware.js';
 
 const algorithm = {name: 'ECDSA', namedCurve: 'P-256'};
 const keyName = 'owner';
-const recoveryDomain = new TextEncoder().encode('OTAFIX P-256 phrase v1');
+// Keep this domain and the scrypt parameters stable across the browser and CLI.
+const passwordDomain = new TextEncoder().encode('OTAFIX P-256 password v2');
 const base64Url = bytes => btoa(String.fromCharCode(...bytes))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const decodeBase64Url = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')),
@@ -49,15 +50,12 @@ export async function generateDfuKey() {
   return backupKey(pair.privateKey);
 }
 
-export async function deriveDfuKey(phrase, recoveryId) {
+export async function deriveDfuKey(phrase) {
   const password = new TextEncoder().encode(phrase.normalize('NFC'));
   try {
     if (!password.length || password.length > 4096) fail('Enter a passphrase of 1 to 4096 UTF-8 bytes.');
-    recoveryId ||= 'v1:' + bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    const match = /^v1:([a-f0-9]{32})$/i.exec(recoveryId);
-    if (!match) fail('Enter a recovery ID in the format v1: followed by 32 hexadecimal characters.');
     const {scryptAsync} = await import('@noble/hashes/scrypt.js');
-    const material = await scryptAsync(password, concatBytes(recoveryDomain, hexToBytes(match[1])),
+    const material = await scryptAsync(password, passwordDomain,
       {N: 65536, r: 8, p: 2, dkLen: 32, maxmem: 96 << 20});
     const scalar = BigInt('0x' + bytesToHex(material)) % (p256.CURVE.n - 1n) + 1n;
     material.fill(0);
@@ -68,9 +66,7 @@ export async function deriveDfuKey(phrase, recoveryId) {
         kty: 'EC', crv: 'P-256', d: base64Url(secret),
         x: base64Url(point.subarray(1, 33)), y: base64Url(point.subarray(33))
       }, algorithm, true, ['sign']);
-      const result = await backupKey(key);
-      result.record.recoveryId = 'v1:' + match[1].toLowerCase();
-      return result;
+      return await backupKey(key);
     } finally {
       secret.fill(0);
     }

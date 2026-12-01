@@ -2803,14 +2803,12 @@ async function updateDfuKeyStatus() {
   const record = await savedDfuKey();
   $('dfu-key-status').textContent = record
     ? `Saved ${record.privateKey ? 'signing' : 'public'} key ${publicKeyFingerprint(record.publicKey)}`
-    : 'Generate or import a signing key.';
-  if (record?.recoveryId && !$('dfu-key-recovery-id').value)
-    $('dfu-key-recovery-id').value = record.recoveryId;
+    : 'Generate, import, or derive a signing key.';
   return record;
 }
 async function requireDfuKey() {
   const record = await updateDfuKeyStatus();
-  if (!record) fail('Generate or import a signing key first.');
+  if (!record) fail('Generate, import, or derive a signing key first.');
   return record;
 }
 $('dfu-key-generate').onclick = () => operation(async () => {
@@ -2821,19 +2819,16 @@ $('dfu-key-generate').onclick = () => operation(async () => {
   await updateDfuKeyStatus();
 });
 $('dfu-key-derive').onclick = () => operation(async () => {
-  const phrase = $('dfu-key-phrase').value, confirmation = $('dfu-key-phrase-confirm').value;
-  $('dfu-key-phrase').value = $('dfu-key-phrase-confirm').value = '';
-  if (!phrase || phrase !== confirmation) fail('Enter the same passphrase twice.');
-  const {record, backup} = await deriveDfuKey(phrase, $('dfu-key-recovery-id').value.trim());
+  const input = $('dfu-key-phrase'), phrase = input.value;
+  input.value = '';
+  const {record, backup} = await deriveDfuKey(phrase);
   const previous = await savedDfuKey();
   if (previous && hash(previous.publicKey) !== hash(record.publicKey)
       && !confirm('Replace the signing key saved in this browser? Existing radios still trust their installed key.')) return;
   await saveDfuKey(record);
-  $('dfu-key-recovery-id').value = record.recoveryId;
-  const id = record.recoveryId.replace(':', '-');
-  download(`otafix-dfu-${publicKeyFingerprint(record.publicKey)}-${id}.pem`, backup, 'application/x-pem-file');
+  download(`otafix-dfu-${publicKeyFingerprint(record.publicKey)}.pem`, backup, 'application/x-pem-file');
   await updateDfuKeyStatus();
-  notice(`Keep the passphrase and recovery ID ${record.recoveryId} to recreate this key.`);
+  notice('Use the same password to recreate this signing key.');
 });
 $('dfu-key-import').onchange = () => operation(async () => {
   const input = $('dfu-key-import'), file = input.files[0];

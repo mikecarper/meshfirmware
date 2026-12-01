@@ -408,15 +408,11 @@ No hardware operations have been performed.</pre><div class="console-input"><lab
               <input id="dfu-key-import" type="file" accept=".pem,.key" data-lock>
             </div>
             <details>
-              <summary>Derive key from a passphrase</summary>
-              <label for="dfu-key-phrase">Passphrase</label>
+              <summary>Derive key from a password</summary>
+              <label for="dfu-key-phrase">Password or sentence</label>
               <input id="dfu-key-phrase" type="password" autocomplete="new-password" maxlength="4096" data-lock>
-              <label for="dfu-key-phrase-confirm">Confirm passphrase</label>
-              <input id="dfu-key-phrase-confirm" type="password" autocomplete="new-password" maxlength="4096" data-lock>
-              <label for="dfu-key-recovery-id">Recovery ID (leave empty for a new key)</label>
-              <input id="dfu-key-recovery-id" spellcheck="false" autocomplete="off" maxlength="35" data-lock>
-              <p class="hint">Keep the recovery ID and the exact phrase to recreate this key. Common passwords are easier to guess.</p>
-              <button id="dfu-key-derive" class="secondary" type="button" data-lock>Use passphrase</button>
+              <p class="hint">The same password always creates the same signing key. Choose a unique sentence to make it harder to guess.</p>
+              <button id="dfu-key-derive" class="secondary" type="button" data-lock>Use password</button>
             </details>
             <p id="dfu-key-status" role="status" class="hint"></p>
             <div class="inline-actions">

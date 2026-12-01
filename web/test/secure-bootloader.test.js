@@ -77,12 +77,12 @@ test('installation and LoRa recovery replace only the key and whole-image CRC', 
   assert.deepEqual(recovery.bytes.subarray(365, -5), personalized.image);
 });
 
-test('passphrase and recovery ID match the published CLI derivation', async () => {
-  const recoveryId = 'v1:00112233445566778899aabbccddeeff';
-  const {record, backup} = await deriveDfuKey('Controlled interoperability fixture', recoveryId);
-  assert.equal(record.recoveryId, recoveryId);
-  assert.equal(publicKeyFingerprint(record.publicKey), '9061B63258F2830B');
+test('a password alone recreates the CLI signing key', async () => {
+  const phrase = 'Controlled interoperability fixture';
+  const {record, backup} = await deriveDfuKey(phrase);
+  assert.equal(publicKeyFingerprint(record.publicKey), 'BD41EE0E3709FDEA');
   assert.deepEqual((await importDfuKey(backup)).publicKey, record.publicKey);
-  await assert.rejects(deriveDfuKey('', recoveryId), /passphrase/);
-  await assert.rejects(deriveDfuKey('fixture', 'invalid'), /recovery ID/);
+  assert.deepEqual((await deriveDfuKey(phrase)).record.publicKey, record.publicKey);
+  assert.notDeepEqual((await deriveDfuKey(phrase + ' extra')).record.publicKey, record.publicKey);
+  await assert.rejects(deriveDfuKey(''), /passphrase/);
 });
