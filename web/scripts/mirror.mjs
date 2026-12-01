@@ -104,12 +104,17 @@ export function selectMirrorSources(catalog){
     add(reference(item.url,merged?'merged-install':'application',priority,{sha256:item.sha256}));
     for(const url of item.erase||[])add(reference(url,'erase',0));
     for(const url of item.bootloader||[])add(reference(url,'bootloader',0,item.bootloaderInfo?.url===url?item.bootloaderInfo:{}));
-    const template=item.bootloaderInfo?.keyTemplate;
-    if(template)add(reference(template.url,'bootloader',0,template));
     const own=githubAsset(item.url);
     if(keymind&&own?.owner==='mikecarper'&&own.repository==='MeshCore'&&/^v\d+(?:\.\d+){2,3}(?:-[A-Za-z0-9._-]+)?$/.test(item.version)){
       const tag='utility-'+item.version;utilityReleases.set(tag,{owner:own.owner,repository:own.repository,tag,priority:0});
     }
+  }
+  // Some exact bootloader profiles share an application-picker entry.
+  // The signed install needs both verified assets for the actual profile.
+  for(const profile of catalog.bootloaderCatalog?.manifest?.profiles||[]){
+    if(!profile.files?.keyTemplate)continue;
+    for(const asset of [profile.files.zip,profile.files.keyTemplate])
+      add(reference(asset.url,'bootloader',0,asset));
   }
   const bundle=catalog.recoveryCatalog?.bundle;if(bundle)add(reference(bundle.url,'recovery',0,bundle));
   // This exact shared set is needed by reviewed older migration archives.
