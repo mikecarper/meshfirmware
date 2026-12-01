@@ -32,6 +32,6 @@ export function xiaoBootloaderItem({item,snapshot,profile}) {
   let verified;try{verified=validateBootloaderSnapshot(snapshot);}catch{return null;}
   const manifest=verified.manifest,p=manifest.profiles.find(entry=>entry.id===profile);
   if(!p||p.deviceName!=='XIAO_DFU'||p.storage!=='qspi'||!p.files?.zip)return null;
-  const file=p.files.zip,info={version:manifest.version,tag:manifest.tag,profile:p.id,hardwareId:profile.endsWith('_sense')?'Xiao_nrf52_Sense':'Xiao_nrf52',label:p.label,deviceName:p.deviceName,storage:p.storage,url:file.url,sha256:file.sha256,size:file.size,releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached};
+  const file=p.files.zip,info={version:manifest.version,tag:manifest.tag,profile:p.id,hardwareId:profile.endsWith('_sense')?'Xiao_nrf52_Sense':'Xiao_nrf52',label:p.label,deviceName:p.deviceName,storage:p.storage,url:file.url,sha256:file.sha256,size:file.size,...(p.files.keyTemplate?{keyTemplate:p.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached};
   return {...item,bootloader:[file.url],bootloaderInfo:info};
 }

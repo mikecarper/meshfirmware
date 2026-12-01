@@ -2,6 +2,7 @@
 // a similar board name, an R_ recovery archive, or an unqualified source port.
 export const BOOTLOADER_REPOSITORY='mikecarper/Adafruit_nRF52_Bootloader_OTAFIX';
 export const BOOTLOADER_LATEST_URL=`https://api.github.com/repos/${BOOTLOADER_REPOSITORY}/releases/latest`;
+export const signedOnlyReleaseUrl=tag=>new URL(`tags/S_${encodeURIComponent(tag)}`, BOOTLOADER_LATEST_URL).href;
 const github=`https://github.com/${BOOTLOADER_REPOSITORY}`;
 const fail=message=>{throw new Error(message);};
 const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -27,6 +28,11 @@ export function validateBootloaderSnapshot(snapshot) {
   const release=snapshot.release,{tag,version,releaseUrl}=releaseInfo(release),manifestAsset=bootloaderManifestAsset(release),manifest=snapshot.manifest;
   if(!manifest||manifest.schemaVersion!==1||manifest.repository!==BOOTLOADER_REPOSITORY||manifest.tag!==tag||manifest.version!==version||manifest.releaseUrl!==releaseUrl||manifest.prerelease!==false||!Array.isArray(manifest.profiles)||!manifest.profiles.length||manifest.profiles.length>128||!Array.isArray(manifest.unavailableProfiles||[])||(manifest.unavailableProfiles||[]).length>128)fail('OTAFIX download manifest does not match the verified stable release.');
   const ids=new Set(),aliases=new Set(),assets=[assetFields(manifestAsset)];
+  const companion=snapshot.signedOnlyRelease;
+  const companionTag=`S_${tag}`, companionAssets=[];
+  if(companion&&(companion.tag_name!==companionTag||companion.draft!==false||companion.prerelease!==false
+    ||companion.html_url!==`${github}/releases/tag/${companionTag}`||!Array.isArray(companion.assets)||companion.assets.length>128))
+    fail('Signed-only release does not match the installed catalog base release.');
   const profileIdentity=profile=>{
     if(!profile||typeof profile.id!=='string'||!/^[a-z0-9_]{1,80}$/.test(profile.id)||ids.has(profile.id)||!text(profile.label)||!Array.isArray(profile.meshcoreHardware)||!profile.meshcoreHardware.length||profile.meshcoreHardware.length>256)fail('Invalid or duplicate OTAFIX board profile.');
     ids.add(profile.id);
@@ -41,13 +47,25 @@ export function validateBootloaderSnapshot(snapshot) {
     const asset=checkedAsset(matches[0],tag,4<<20);
     if(file.url!==asset.browser_download_url||file.size!==asset.size||`sha256:${file.sha256}`!==asset.digest)fail('OTAFIX DFU ZIP differs from the uploaded release asset.');
     assets.push(assetFields(asset));
-    return {...identity,deviceName:profile.deviceName,storage:profile.storage,files:{zip:{name:file.name,url:file.url,size:file.size,sha256:file.sha256}}};
+    const templateName=`${profile.id}_bootloader-${tag}-secure-template.bin`;
+    const templates=companion?.assets.filter(entry=>entry.name===templateName)||[];
+    if(companion&&templates.length!==1)fail('Missing or ambiguous signed-only bootloader template.');
+    const files={zip:{name:file.name,url:file.url,size:file.size,sha256:file.sha256}};
+    if(templates.length===1){
+      const template=checkedAsset(templates[0],companionTag,40960);
+      if(template.size!==40960)fail('Invalid signed-only bootloader template size.');
+      companionAssets.push(assetFields(template));
+      files.keyTemplate={url:template.browser_download_url,size:template.size,sha256:template.digest.slice(7)};
+    }
+    return {...identity,deviceName:profile.deviceName,storage:profile.storage,files};
   });
   const unavailableProfiles=(manifest.unavailableProfiles||[]).map(profile=>{
     const identity=profileIdentity(profile);if(!text(profile.reason,4000)||profile.files)fail('Unavailable OTAFIX profiles cannot offer a download.');
     return {...identity,reason:profile.reason};
   });
-  return {schemaVersion:1,checkedAt:snapshot.checkedAt,cached:snapshot.cached===true,release:{tag_name:tag,html_url:releaseUrl,draft:false,prerelease:false,assets},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version,releaseUrl,prerelease:false,profiles,unavailableProfiles}};
+  return {schemaVersion:1,checkedAt:snapshot.checkedAt,cached:snapshot.cached===true,
+    ...(companion?{signedOnlyRelease:{tag_name:companionTag,html_url:companion.html_url,draft:false,prerelease:false,assets:companionAssets}}:{}),
+    release:{tag_name:tag,html_url:releaseUrl,draft:false,prerelease:false,assets},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version,releaseUrl,prerelease:false,profiles,unavailableProfiles}};
 }
 
 function hardwareEvidence(item,aliases) {
@@ -81,6 +99,6 @@ export function applyBootloaderCatalog(items,snapshot=null,{unavailableReason}={
     const evidence=hardwareEvidence(item,aliases),profile=evidence.profile;
     if(!profile?.files?.zip)return {...base,...updatedNotice(item),bootloader:[],bootloaderUnavailable:evidence.reason||profile.reason};
     const file=profile.files.zip;
-    return {...base,...updatedNotice(item,file.url),bootloader:[file.url],bootloaderInfo:{version:manifest.version,tag:manifest.tag,profile:profile.id,hardwareId:evidence.hardwareId,label:profile.label,deviceName:profile.deviceName,storage:profile.storage,url:file.url,sha256:file.sha256,size:file.size,releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached}};
+    return {...base,...updatedNotice(item,file.url),bootloader:[file.url],bootloaderInfo:{version:manifest.version,tag:manifest.tag,profile:profile.id,hardwareId:evidence.hardwareId,label:profile.label,deviceName:profile.deviceName,storage:profile.storage,url:file.url,sha256:file.sha256,size:file.size,...(profile.files.keyTemplate?{keyTemplate:profile.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached}};
   });
 }

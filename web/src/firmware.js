@@ -10,7 +10,7 @@ export const md5hex = data => bytesToHex(md5(data));
 export const text = data => new TextDecoder().decode(data);
 export const fail = message => { throw new Error(message); };
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-export const nrfMetadataHash = pkg => hash(new TextEncoder().encode(JSON.stringify([pkg.name,pkg.architecture,pkg.kind,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize,pkg.payloadHash,pkg.initHash,pkg.destructive,pkg.erase,pkg.eraseEvidence,pkg.boardIdentity,pkg.firmwareIdentity])));
+export const nrfMetadataHash = pkg => hash(new TextEncoder().encode(JSON.stringify([pkg.name,pkg.architecture,pkg.kind,pkg.mode,pkg.dfuVersion,pkg.sdSize,pkg.blSize,pkg.appSize,pkg.payloadHash,pkg.initHash,pkg.destructive,pkg.erase,pkg.eraseEvidence,pkg.boardIdentity,pkg.firmwareIdentity])));
 // Hash the actual destructive application, not its ZIP envelope: a renamed or
 // repacked erase package must not become an apparently ordinary app update.
 const knownNrfErasePayloads = new Map([
@@ -103,7 +103,7 @@ export function nrfPackage(name, bytes) {
   if (!files['manifest.json'] || files['manifest.json'].length > 65536) fail('DFU manifest missing or too large.');
   const manifest = JSON.parse(text(files['manifest.json'])).manifest;
   const kinds = { application: 4, bootloader: 2, softdevice_bootloader: 3, softdevice: 1 };
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || (manifest.dfu_version != null && manifest.dfu_version !== 0.5)) fail('Only legacy Adafruit serial DFU ZIPs are supported.');
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || (manifest.dfu_version != null && ![0.5, 0.8].includes(manifest.dfu_version))) fail('Only legacy Adafruit serial DFU ZIPs are supported.');
   const keys = Object.keys(manifest).filter(k => k !== 'dfu_version');
   if (keys.length !== 1 || !Object.hasOwn(kinds,keys[0])) fail('DFU must contain exactly one application, bootloader, or combined component.');
   const kind = keys[0], entry = manifest[kind];
@@ -111,18 +111,27 @@ export function nrfPackage(name, bytes) {
   const payload = files[entry.bin_file], init = files[entry.dat_file];
   if (!payload?.length || payload.length > 900 * 1024 || payload.length % 4 || !init || init.length < 12) fail('Invalid DFU payload or DAT length/alignment.');
   const d = new DataView(init.buffer, init.byteOffset, init.byteLength), required = d.getUint16(8, true), crcOffset = 10 + required * 2;
-  if (required > 32 || init.length !== crcOffset + 2 || crc16(payload) !== d.getUint16(crcOffset, true)) fail('DFU DAT structure or firmware CRC is invalid.');
+  const dfuVersion = manifest.dfu_version ?? 0.5, signed = dfuVersion === 0.8;
+  const payloadHash = hash(payload);
+  if (required > 32 || (signed
+      ? init.length !== crcOffset + 104 || init.length > 128 || d.getUint32(crcOffset, true) !== 2
+        || d.getUint32(crcOffset + 4, true) !== payload.length
+        || bytesToHex(init.subarray(crcOffset + 8, crcOffset + 40)) !== payloadHash
+      : init.length !== crcOffset + 2 || crc16(payload) !== d.getUint16(crcOffset, true)))
+    fail(signed ? 'Signed DFU DAT structure or firmware SHA-256 is invalid.'
+      : 'DFU DAT structure or firmware CRC is invalid.');
   if (![0x52, 0xffff].includes(d.getUint16(0, true))) fail('This DFU init packet is not for nRF52.');
   const sdSize = kind === 'softdevice' ? payload.length : kind === 'softdevice_bootloader' ? entry.sd_size : 0;
   const blSize = kind === 'bootloader' ? payload.length : kind === 'softdevice_bootloader' ? entry.bl_size : 0;
   const appSize = kind === 'application' ? payload.length : 0;
   if (![sdSize, blSize, appSize].every(n => Number.isInteger(n) && n >= 0 && n % 4 === 0) || sdSize + blSize + appSize !== payload.length || (kind==='softdevice_bootloader' && (!sdSize || !blSize)) || (kind!=='softdevice_bootloader' && ('sd_size' in entry || 'bl_size' in entry))) fail('DFU component sizes disagree with the payload.');
   if (entry.init_packet_data != null) {
-    const metadata=entry.init_packet_data, expected={device_type:d.getUint16(0,true),device_revision:d.getUint16(2,true),application_version:d.getUint32(4,true),firmware_crc16:d.getUint16(crcOffset,true)}, requiredIds=Array.from({length:required},(_,i)=>d.getUint16(10+i*2,true));
+    const metadata=entry.init_packet_data, expected={device_type:d.getUint16(0,true),device_revision:d.getUint16(2,true),application_version:d.getUint32(4,true),...(signed ? {ext_packet_id:2,firmware_hash:payloadHash,firmware_length:payload.length,
+      init_packet_ecds:bytesToHex(init.subarray(crcOffset + 40))} : {firmware_crc16:d.getUint16(crcOffset,true)})}, requiredIds=Array.from({length:required},(_,i)=>d.getUint16(10+i*2,true));
     if (typeof metadata!=='object' || Array.isArray(metadata) || Object.keys(metadata).some(k=>!Object.hasOwn(expected,k) && k!=='softdevice_req') || Object.entries(expected).some(([k,value])=>Object.hasOwn(metadata,k) && metadata[k]!==value) || (Object.hasOwn(metadata,'softdevice_req') && (!Array.isArray(metadata.softdevice_req) || metadata.softdevice_req.length!==requiredIds.length || metadata.softdevice_req.some((value,i)=>value!==requiredIds[i])))) fail('DFU manifest and DAT metadata disagree.');
   }
-  const payloadHash = hash(payload), eraseEvidence = nrfEraseIntent(name,payloadHash,[entry.bin_file,entry.dat_file]), erase = !!eraseEvidence;
-  const pkg={ name, architecture: 'nrf52', kind, mode: kinds[kind], payload, init, sdSize, blSize, appSize, sha256: hash(bytes), payloadHash, initHash: hash(init), erase, eraseEvidence, boardIdentity:payloadBoardIdentity(payload),firmwareIdentity:endfIdentity(payload),destructive: kind !== 'application' || erase, warnings: [...(erase?['This is an erase/wipe application. Its application-type DFU manifest does NOT make it a non-destructive update. It erases stored identity/settings and must be followed by the intended firmware.']:[]),...(kind!=='application'?['This replaces the bootloader and/or SoftDevice. A wrong target can invalidate the application or require physical SWD recovery; a logical backup cannot recover the bootloader.']:[]),'Browser APIs cannot prove physical identity across a DFU reconnect. Explicitly select the same device.', 'DFU completion does not verify application startup.'] };
+  const eraseEvidence = nrfEraseIntent(name,payloadHash,[entry.bin_file,entry.dat_file]), erase = !!eraseEvidence;
+  const pkg={ name, architecture: 'nrf52', kind, mode: kinds[kind], dfuVersion, payload, init, sdSize, blSize, appSize, sha256: hash(bytes), payloadHash, initHash: hash(init), erase, eraseEvidence, boardIdentity:payloadBoardIdentity(payload),firmwareIdentity:endfIdentity(payload),destructive: kind !== 'application' || erase, warnings: [...(erase?['This is an erase/wipe application. Its application-type DFU manifest does NOT make it a non-destructive update. It erases stored identity/settings and must be followed by the intended firmware.']:[]),...(kind!=='application'?['This replaces the bootloader and/or SoftDevice. A wrong target can invalidate the application or require physical SWD recovery; a logical backup cannot recover the bootloader.']:[]),'Browser APIs cannot prove physical identity across a DFU reconnect. Explicitly select the same device.', 'DFU completion does not verify application startup.'] };
   pkg.metadataHash=nrfMetadataHash(pkg); return pkg;
 }
 

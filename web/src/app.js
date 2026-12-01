@@ -1,6 +1,8 @@
 import './style.css';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
 import { SerialLink, flashNrf, touch1200 } from './serial.js';
+import {generateDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
+import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
 import { readerPanel } from './reader-panel.js';
 import { EspSession, validateEspWriteRecovery } from './esp.js';
@@ -804,6 +806,11 @@ function controls() {
   $('verify-app').disabled ||= (!state.verification&&!canVerifyWadameshProfile())||!!state.esp||!!state.plan?.written||$('already-bootloader').checked||dfuIds.has(portId(state.port))||!!state.migration||!!state.recovery||!!state.espRecovery;
   $('fetch-firmware').disabled ||= !$('artifact').value;
   $('load-bootloader').disabled ||= !$('bootloader-source').value;
+  const keyTemplate = bootloaderItem()?.bootloaderInfo?.keyTemplate;
+  $('dfu-key-options').hidden = !keyTemplate && state.pkg?.architecture !== 'nrf52';
+  for (const id of ['dfu-key-install', 'dfu-key-recover']) $(id).disabled ||= !keyTemplate || continuingDeviceFlow();
+  $('dfu-key-sign').disabled ||= state.pkg?.kind !== 'application' || state.pkg.erase
+    || state.pkg.dfuVersion !== 0.5 || continuingDeviceFlow();
   $('load-recovery').disabled ||= !state.recoveryCatalog||!$('recovery-profile').value;
   $('retry').disabled ||= !!completedFirmwareSelection()||!state.port||!state.pkg;
   syncInstallMode();
@@ -2792,6 +2799,102 @@ async function loadBootloaderFirmware({assertContext=()=>{}}={}){
   }catch(error){revealPanel('image-details');revealPanel('custom-firmware');throw new Error(error.message+' If this exact build is not hosted and the source blocks fetching, download the bootloader ZIP and choose it locally.');}
 }
 $('load-bootloader').onclick=()=>operation(loadBootloaderFirmware);
+async function updateDfuKeyStatus() {
+  const record = await savedDfuKey();
+  $('dfu-key-status').textContent = record
+    ? `Saved ${record.privateKey ? 'signing' : 'public'} key ${publicKeyFingerprint(record.publicKey)}`
+    : 'Generate or import a signing key.';
+  return record;
+}
+async function requireDfuKey() {
+  const record = await updateDfuKeyStatus();
+  if (!record) fail('Generate or import a signing key first.');
+  return record;
+}
+$('dfu-key-generate').onclick = () => operation(async () => {
+  if (await savedDfuKey() && !confirm('Replace the signing key saved in this browser? Existing radios still trust their installed key. Keep its backup.')) return;
+  const {record, backup} = await generateDfuKey();
+  await saveDfuKey(record);
+  download(`otafix-dfu-${publicKeyFingerprint(record.publicKey)}.pem`, backup, 'application/x-pem-file');
+  await updateDfuKeyStatus();
+});
+$('dfu-key-import').onchange = () => operation(async () => {
+  const input = $('dfu-key-import'), file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (file.size > 4096) fail('Choose a P-256 key PEM.');
+  const record = await importDfuKey(await file.text());
+  const previous = await savedDfuKey();
+  if (previous?.privateKey && !record.privateKey && hash(previous.publicKey) === hash(record.publicKey)) return;
+  if (previous && hash(previous.publicKey) !== hash(record.publicKey)
+      && !confirm('Replace the signing key saved in this browser? Existing radios still trust their installed key.')) return;
+  await saveDfuKey(record);
+  await updateDfuKeyStatus();
+});
+async function prepareDfuKeyImage() {
+  const item = bootloaderItem(), info = item?.bootloaderInfo, template = info?.keyTemplate;
+  if (!template || item.architecture !== 'nrf52' || continuingDeviceFlow())
+    fail('Choose an exact board that offers a verified signed-only bootloader.');
+  const generation = state.generation;
+  const record = await requireDfuKey();
+  const [code, standard] = await Promise.all([
+    boundedFetch(template.url, {expectedSha256: template.sha256}),
+    boundedFetch(info.url, {expectedSha256: info.sha256})
+  ]);
+  if (code.length !== template.size || standard.length !== info.size
+      || state.generation !== generation || bootloaderItem()?.bootloaderInfo?.url !== info.url)
+    fail('Bootloader download size or selected board changed.');
+  return {item, info, record, personalized: personalizeBootloader(code, standard, record.publicKey, info.deviceName)};
+}
+$('dfu-key-install').onclick = () => operation(async () => {
+  const {item, info, personalized, record} = await prepareDfuKeyImage();
+  const name = `${info.profile}-signed-only-${publicKeyFingerprint(record.publicKey)}.zip`;
+  await clearFirmwareSelection();
+  const zip = installationZip(personalized);
+  setAutomaticSha(hash(zip), name);
+  await loadFirmware(name, zip, item);
+  notice('Signed-only bootloader prepared. Review the board and application reinstall before flashing.');
+});
+$('dfu-key-sign').onclick = () => operation(async () => {
+  const pkg = state.pkg, item = state.item, record = await requireDfuKey();
+  if (!record.privateKey) fail('Import the matching private key to sign an application.');
+  const signed = await signApplicationZip(pkg, record.privateKey);
+  if (state.pkg !== pkg) fail('The selected application changed.');
+  const name = pkg.name.replace(/\.zip$/i, '-signed.zip');
+  await clearFirmwareSelection();
+  setAutomaticSha(hash(signed), name);
+  await loadFirmware(name, signed, item);
+  download(name, signed, 'application/zip');
+  notice(`Application signed with ${publicKeyFingerprint(record.publicKey)} and ready for review.`);
+});
+$('dfu-key-recover').onclick = () => operation(async () => {
+  const {info, personalized, record} = await prepareDfuKeyImage();
+  const seed = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const recovery = recoveryMota(personalized, seed);
+    const name = `${info.profile}-key-recovery-${recovery.mid}.mota`;
+    download(name, recovery.bytes);
+    const result = $('dfu-key-recovery');
+    result.textContent = [
+      `Replacement BLE key: ${publicKeyFingerprint(record.publicKey)}`,
+      `Seed ${name} on your LoRa OTA source.`,
+      'On the target, use authenticated MeshCore admin:',
+      `ota key add ${recovery.signer}`,
+      `ota pull ${recovery.mid} flash`,
+      'Wait for Ready, then run ota bootloader.',
+      'Install using the MID and hash reported by the target.',
+      'After verifying recovery, remove the one-time trusted signer:',
+      `ota key rm ${recovery.signer}`
+    ].join('\n');
+    result.hidden = false;
+  } finally {
+    seed.fill(0);
+  }
+});
+updateDfuKeyStatus().catch(() => {
+  $('dfu-key-status').textContent = 'Browser key storage is unavailable.';
+});
+
 $('top-bootloader-update').onclick=()=>operation(async()=>{
   const board=bootloaderItem();
   if(!topBootloaderActionAvailable()||board?.hardware!==$('hardware').value||!board?.bootloaderInfo||continuingDeviceFlow()||state.esp||state.plan||state.flashProgress)fail('Choose a supported repeater or room and its exact board bootloader before continuing.');

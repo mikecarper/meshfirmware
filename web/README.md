@@ -918,6 +918,33 @@ mismatch or unavailable required revision needs a separate **Flash despite
 revision mismatch** acknowledgement; this never bypasses chip-family, security or flash
 bounds checks. Forced transfers still do not prove that the image will boot.
 
+### Signed-only OTAFIX
+
+Select the exact nRF52840 board and open **Signed-only OTAFIX bootloader**.
+The option reads the exact companion tag for the selected standard release.
+The [2.4.13 companion release](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.13)
+also carries the command-line tool for standard and signed-only packages.
+Generate a P-256 key and keep the downloaded PEM somewhere safe, or import a
+P-256 PKCS#8 private key or SPKI public key PEM. The browser retains an imported
+or generated private key as a non-exportable signing key in IndexedDB.
+An imported public key lets you prepare a bootloader and sign applications
+outside the flasher.
+
+**Prepare signed-only bootloader** loads a personalized DFU ZIP into the normal
+review and flash flow. It pairs the bootloader with the release SoftDevice.
+After installation, load a compatible application ZIP and select
+**Sign loaded application** before flashing over USB serial. Secure and Legacy
+BLE DFU both require the owner's P-256 signature. USB drag-and-drop firmware
+installation is disabled on this image.
+
+If the BLE signing key is lost, generate or import its replacement and select
+**Download LoRa key recovery** for the same board. Seed the resulting `.mota`
+file. Use an authenticated MeshCore admin session on the target to enroll the
+one-time Ed25519 public signer shown in the flasher, stage the package and confirm
+the bootloader install using the target's MID and hash. Verify the updated
+bootloader and remove the temporary signer. The LoRa recovery path requires a
+running MeshCore application with compatible bootloader mOTA support.
+
 ### nRF52 erase and recovery
 
 For repeaters and room servers with a supported exact board, **Update

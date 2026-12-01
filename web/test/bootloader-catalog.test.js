@@ -116,3 +116,24 @@ test('larger pinned historical manifests still require exact size, hash and an e
   await assert.rejects(()=>json(url,{sha256:'a'.repeat(64),size:bytes.length,maxSize:2<<20,fetchImpl}),/SHA-256/);
   await assert.rejects(()=>json(url,{sha256,size:bytes.length,maxSize:5<<20,fetchImpl}),/bounds/);
 });
+
+test('signed-only templates use the exact board release asset and digest', () => {
+  const snapshot = fixture();
+  const signedTag = `S_${tag}`, signedDownload = `${root}/releases/download/${signedTag}/`;
+  snapshot.signedOnlyRelease = {
+    tag_name: signedTag, html_url: `${root}/releases/tag/${signedTag}`, draft: false, prerelease: false,
+    assets: snapshot.manifest.profiles.map(profile => {
+      const name = `${profile.id}_bootloader-${tag}-secure-template.bin`;
+      return {name, browser_download_url: signedDownload + name, size: 40960, digest: 'sha256:' + 'a'.repeat(64)};
+    })
+  };
+  const asset = snapshot.signedOnlyRelease.assets[0];
+  const verified = validateBootloaderSnapshot(snapshot);
+  const [selected] = applyBootloaderCatalog([item()], verified);
+  assert.deepEqual(selected.bootloaderInfo.keyTemplate, {
+    url: asset.browser_download_url, size: 40960, sha256: 'a'.repeat(64)
+  });
+  assert.equal(selected.bootloaderInfo.url, snapshot.manifest.profiles[0].files.zip.url);
+  asset.size--;
+  assert.throws(() => validateBootloaderSnapshot(snapshot), /template size/);
+});

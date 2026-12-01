@@ -104,6 +104,8 @@ export function selectMirrorSources(catalog){
     add(reference(item.url,merged?'merged-install':'application',priority,{sha256:item.sha256}));
     for(const url of item.erase||[])add(reference(url,'erase',0));
     for(const url of item.bootloader||[])add(reference(url,'bootloader',0,item.bootloaderInfo?.url===url?item.bootloaderInfo:{}));
+    const template=item.bootloaderInfo?.keyTemplate;
+    if(template)add(reference(template.url,'bootloader',0,template));
     const own=githubAsset(item.url);
     if(keymind&&own?.owner==='mikecarper'&&own.repository==='MeshCore'&&/^v\d+(?:\.\d+){2,3}(?:-[A-Za-z0-9._-]+)?$/.test(item.version)){
       const tag='utility-'+item.version;utilityReleases.set(tag,{owner:own.owner,repository:own.repository,tag,priority:0});

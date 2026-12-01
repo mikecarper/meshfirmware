@@ -1,5 +1,5 @@
 import {catalogItems,catalogProvider,combineProviderItems,compareVersions,validateCatalog,inheritOfficialUtilities} from '../src/catalog.js';
-import {BOOTLOADER_LATEST_URL,bootloaderManifestAsset,validateBootloaderSnapshot,applyBootloaderCatalog} from '../src/bootloader-catalog.js';
+import {BOOTLOADER_LATEST_URL,bootloaderManifestAsset,validateBootloaderSnapshot,applyBootloaderCatalog,signedOnlyReleaseUrl} from '../src/bootloader-catalog.js';
 import {recoveryBundleAsset,createRecoveryCatalog,validateRecoveryCatalog} from '../src/bootloader-recovery.js';
 import {WADAMESH_PROVIDER,WADAMESH_LATEST_URL,wadameshBoardsUrl,wadameshCatalog} from './wadamesh-catalog.mjs';
 
@@ -50,6 +50,15 @@ export async function buildCatalog({readJson,readBytes,previous=async()=>null,no
       const release=await latestRelease,asset=bootloaderManifestAsset(release);
       const manifest=await readJson(asset.browser_download_url,{sha256:asset.digest.slice(7),size:asset.size});
       bootloaderCatalog=validateBootloaderSnapshot({schemaVersion:1,checkedAt:now(),release,manifest});
+      try {
+        const signedOnlyRelease=await readJson(signedOnlyReleaseUrl(release.tag_name));
+        bootloaderCatalog=validateBootloaderSnapshot({...bootloaderCatalog,signedOnlyRelease});
+      } catch {
+        const signedOnlyRelease=(await prior())?.bootloaderCatalog?.signedOnlyRelease;
+        if(signedOnlyRelease)try{
+          bootloaderCatalog=validateBootloaderSnapshot({...bootloaderCatalog,signedOnlyRelease});
+        }catch{}
+      }
     }catch(error){
       warnings.push(`OTAFIX latest stable release: ${error.message}`);
       try{const old=(await prior())?.bootloaderCatalog;if(old)bootloaderCatalog={...validateBootloaderSnapshot(old),cached:true};}catch{}

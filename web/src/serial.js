@@ -137,7 +137,8 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     throw uncertainFailure(error,'start');
   }
   await waitWithProgress(eraseWait,0,'Preparing DFU');
-  await send(Uint8Array.from([...words(1),...pkg.init,0,0]),'init');
+  const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
+  await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
   await delay(205);
   for (let offset = 0; offset < pkg.payload.length; offset += 512) {
     const end = Math.min(offset + 512,pkg.payload.length); await send(Uint8Array.from([...words(4),...pkg.payload.subarray(offset,end)]),'data'); acknowledgedBytes=end;
