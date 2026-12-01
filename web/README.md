@@ -844,8 +844,12 @@ selections. The usual backup, device checks and flash confirmation still apply.
    leaves **Flash a new device** available for the next radio.
    The page checks retained node identity/model when applicable, protected
    nRF52 board family, payload version when verified metadata is available,
-   and an ESP32 `get storage.layout` response. **Verify running application**
-   retries that check. Transfer completion alone is not startup verification;
+   and an ESP32 `get storage.layout` response. After an nRF52 application
+   transfer, verification checks the selected application port for up to 25
+   seconds. A fresh XIAO may still be preparing its storage and node identity
+   when the port appears. Repeater, Room Server and Sensor builds are checked
+   against the role the firmware reports when available. **Verify and Configure**
+   retries the startup check. Transfer completion alone is not startup verification;
    bootloader/SoftDevice-only transfers do not claim application success.
 
 CH340/CP210x/FTDI work through the installed OS serial driver. The page cannot

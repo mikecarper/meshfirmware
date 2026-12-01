@@ -335,7 +335,7 @@ function clearApplicationDetection(detection=state.applicationDetection){
   if(state.applicationDetection!==detection)return;
   state.applicationDetection=null;$('detection-status').hidden=true;$('detection-stage').textContent='';$('detection-timer').hidden=true;$('detection-timer').textContent='';$('detection-timer').removeAttribute('aria-label');
 }
-function applicationDetectionProgress(assertCurrent){
+function applicationDetectionProgress(assertCurrent,{afterNrfTransfer=false}={}){
   const detection={port:state.port,generation:state.generation};state.applicationDetection=detection;let observedStartup=false;
   const showMessage=message=>{notice(message);$('progress-label').textContent=message;if($('flash-progress-dialog').open)$('flash-progress-stage').textContent=message;};
   const onProgress=({stage,elapsedSeconds=0,timeoutSeconds=25})=>{
@@ -345,7 +345,12 @@ function applicationDetectionProgress(assertCurrent){
     $('detection-timer').hidden=!timed;$('detection-timer').textContent=timed?`${elapsedSeconds}s / ${timeoutSeconds}s`:'';
     if(timed)$('detection-timer').setAttribute('aria-label',`${elapsedSeconds} seconds elapsed; ${timeoutSeconds} second ${startup?'startup readiness ':''}limit`);
     else $('detection-timer').removeAttribute('aria-label');
-    if(startup){observedStartup=true;showMessage(`Opening USB restarted the radio. Waiting for its USB API: ${elapsedSeconds}s / ${timeoutSeconds}s. Read-only checks stop as soon as it answers; no additional reset or firmware write is sent.`);}
+    if(startup){
+      observedStartup=true;
+      showMessage(afterNrfTransfer
+        ?`Waiting for the flashed radio to answer over USB (${elapsedSeconds}s / ${timeoutSeconds}s). First startup can take a moment.`
+        :`Opening USB restarted the radio. Waiting for its USB API: ${elapsedSeconds}s / ${timeoutSeconds}s. Read-only checks stop as soon as it answers; no additional reset or firmware write is sent.`);
+    }
   };
   return {onProgress,finish(answered=false){
     if(state.applicationDetection!==detection)return;
@@ -394,7 +399,11 @@ function firstStartupAdvice(pkg){
   if(wadameshSelected())return WADAMESH_STARTUP_NOTICE;
   const erasedNrf=pkg.architecture==='nrf52'&&pkg.kind==='application'&&state.recovery?.phase==='final'&&state.recovery.eraseComplete===true&&state.recovery.sha256===pkg.sha256;
   const erasedEsp=pkg.architecture==='esp32'&&pkg.merged===true&&state.plan?.merged===true&&state.plan.sha256===pkg.sha256;
-  return erasedNrf||erasedEsp?'First startup may create a new private identity and initialize storage. Give the radio time to start, then reconnect its application USB port to verify.':'';
+  if(erasedNrf||erasedEsp)return 'First startup may create a new private identity and initialize storage. Give the radio time to start, then reconnect its application USB port to verify.';
+  if(pkg.architecture==='nrf52'&&pkg.kind==='application'&&state.item?.hardware==='Seeed Studio Xiao nRF52 WIO'&&state.item.name===pkg.name&&(!state.device?.publicKey||isNonMeshCore())){
+    return 'On its first MeshCore startup, the XIAO may need time to prepare storage and create its identity. Reconnect its application USB port to verify startup.';
+  }
+  return '';
 }
 function markFlashResultStartupVerified(expected){
   const result=state.flashResult,dialog=$('flash-progress-dialog');
@@ -868,7 +877,7 @@ async function operation(callback,{scrollNextStep=true}={}) {
       state.port=null;state.generation++;$('transport-mode').value='no_reset';$('already-bootloader').checked=true;$('port-status').textContent='Select same ROM radio';
       const fresh=retry.attempts>=3||(retry.merged&&!retry.eraseComplete);
       notice(`${error.message} `+(fresh?'Chunked retry cannot continue: use Discard ESP retry record, then explicitly inspect and authorize a fresh write/wipe. Any partition migration remains pending.':"Select the SAME physical radio's waiting ROM port without resetting, inspect the original image, then acknowledge a bounded chunked retry."),true);
-    }else if(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true&&nrfApplicationUsbIds.includes(portId(state.port))){
+    }else if(!state.verification&&error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true&&nrfApplicationUsbIds.includes(portId(state.port))){
       const bluetooth=navigator.bluetooth?.requestDevice?' Use Connect via Bluetooth to identify or back up a Bluetooth Companion.':'';
       notice((tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance())+bluetooth);
     }else notice(error.message || String(error),!error.backupApplicationRequired&&!(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true));
@@ -1230,13 +1239,21 @@ async function readSelectedBootloaderInfo(){
   $('device-name').textContent=state.device.name;$('device-meta').textContent=`Read from INFO_UF2.TXT${info.version?' · bootloader '+info.version:''} · USB device identity and mode are not verified`;
   selectDetectedBoard();notice(result.hardware?`Read INFO_UF2.TXT and selected ${result.hardware}. ${bootloaderInfoWarning}`:result.reason+' '+bootloaderInfoWarning);
 }
-async function readApplication(link) {
-  const port=state.port,generation=state.generation,assertCurrent=()=>{if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while reading the node. Re-select and detect again.');};
-  const detection=applicationDetectionProgress(assertCurrent),onProgress=detection.onProgress;
+async function readApplication(link,{verification=null}={}) {
+  const port=state.port,generation=state.generation,assertCurrent=()=>{
+    if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while reading the node. Re-select and detect again.');
+    if(verification&&state.verification!==verification)fail('The firmware awaiting startup verification changed.');
+  };
+  const afterNrfTransfer=verification?.architecture==='nrf52';
+  const observedRomBoot=link.startupEvidence?.observedRomBoot===true;
+  const detection=applicationDetectionProgress(assertCurrent,{afterNrfTransfer:afterNrfTransfer&&!observedRomBoot}),onProgress=detection.onProgress;
   let device;
-  try{onProgress({stage:link.startupEvidence?.observedRomBoot?'startup':'meshcore'});device=await detectApplication(link,{assertCurrent,onProgress});}
+  try{
+    onProgress({stage:afterNrfTransfer||observedRomBoot?'startup':'meshcore'});
+    device=await detectApplication(link,{assertCurrent,onProgress,afterNrfTransfer});
+  }
   finally{detection.finish(!!device);}
-  if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while reading the node. Re-select and detect again.');
+  assertCurrent();
   const board=applicationBoard(device);
   if(isMeshtastic(device)){
     if(board.model)device.model=board.model;
@@ -1273,6 +1290,7 @@ async function readApplication(link) {
       if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while checking the bootloader identity. Re-select and detect again.');
     }
   }
+  assertCurrent();
   state.device=device;
   state.nrfDfuPortRequired=null;
   state.portLabelEvidence={port,device};
@@ -1815,6 +1833,7 @@ function refreshFirmwareWarnings() {
 function verificationRecord(pkg,{requiresStorageLayout=false}={}) {
   const identity=payloadFirmwareIdentity(pkg);
   const family=pkg.architecture==='nrf52'?boardAssessment(pkg).payloadFamily:'unknown',model=isNonMeshCore()?null:state.device?.model||state.recovery?.deviceModel||null,roleText=state.item?.role||pkg.name,role=/companion/i.test(roleText)?'companion':/repeater|room|sensor/i.test(roleText)?'common-cli':null;
+  const catalogRole=state.item?.name===pkg.name&&['repeater','roomServer','sensor'].includes(state.item?.role)?state.item.role:null;
   const sourceHash=state.radioDefaults?.sourceSha256||pkg.sha256;
   const verifiedSource=state.item?.sha256===sourceHash||state.radioDefaults?.verifiedSourceSha256===sourceHash;
   const catalogVersion=verifiedSource&&state.item?.name===(state.radioDefaults?.name||pkg.name)&&/^v?\d+\.\d+\.\d+(?:\.\d+)?(?:[-+].*)?$/.test(state.item?.version||'')?state.item.version:null;
@@ -1828,7 +1847,7 @@ function verificationRecord(pkg,{requiresStorageLayout=false}={}) {
   // Retain that inspected label/geometry across the ROM -> application handoff.
   const espSlot=selection?{selection,label:selectedPart?.label||null,offset:selectedPart?.offset??null,size:selectedPart?.size??null}:null;
   const approval=state.backupApproved,bluetoothKey=approval?.sourceFirmware==='meshcore-bluetooth'&&approval.sha256===pkg.sha256&&approval.port===state.port?approval.publicKey:null;
-  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:!pkg.destructive&&!state.recovery?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
+  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:!pkg.destructive&&!state.recovery?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,...(catalogRole?{catalogRole}:{}),version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
 }
 function verificationModelMatches(expected,device){
   if(!expected.model||!device.model||expected.model.toLowerCase()===device.model.toLowerCase())return true;
@@ -2181,7 +2200,7 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   await closeEsp();const port=state.port,generation=state.generation,link=new SerialLink(port),slotBinding=JSON.stringify(expected.espSlot??null);let device,version,layout,legacyLayout=false;
   const assertCurrent=()=>{if(state.port!==port||state.generation!==generation||state.verification!==expected)fail('Application port changed during verification.');if(JSON.stringify(expected.espSlot??null)!==slotBinding)fail('Single-slot verification target changed during verification.');};
   try {
-    try{await link.open(115200,{application:true});assertCurrent();device=await readApplication(link);}
+    try{await link.open(115200,{application:true});assertCurrent();device=await readApplication(link,{verification:expected});}
     catch(error){
       // Only read-only startup readiness may be retried. Never retry an access
       // denial, a reset/write, or a responding application's failed proof.
@@ -2190,6 +2209,11 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
     }
     if(isMeshtastic(device))fail('Meshtastic is still running on this port. MeshCore application startup is not verified.');
     if(isBootloaderInfo(device))fail('Only bootloader information is available. MeshCore application startup is not verified.');
+    const reportedRole=device.catalogRole||(device.role==='companion'||device.companionTerminal?'companion':null);
+    if(expected.catalogRole&&reportedRole&&expected.catalogRole!==reportedRole){
+      const labels={repeater:'Repeater',roomServer:'Room Server',sensor:'Sensor',companion:'Companion',companionFull:'Full Companion',companionUsb:'USB Companion',companionBle:'BLE Companion'};
+      fail(`The selected firmware is ${labels[expected.catalogRole]||expected.catalogRole}. The connected radio reports ${labels[reportedRole]||reportedRole}. Check the selected build and application port, then verify again.`);
+    }
     if(expected.role&&expected.role!==device.role)fail('Running MeshCore interface does not match the selected firmware role.');if(expected.publicKey&&device.publicKey!==expected.publicKey)fail('Running application public identity differs from the pre-flash node. Startup verification failed.');
     if(!verificationModelMatches(expected,device))fail('Running application model differs from the pre-flash device.');
     if(['rak4631','rak3401'].includes(expected.family)&&rakFamily(device.model)!==expected.family)fail('Running protected board family does not match the flashed payload.');

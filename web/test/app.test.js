@@ -700,7 +700,7 @@ test('changed verification proof stops adaptive readiness while nRF activation r
   const ui=await storageVerificationWorkbench('common-cli','> int:esp32=8192K ext:none');let report;
   ui.context.SerialLink.prototype.open=async function(){this.startupEvidence={observedRomBoot:true};ui.calls.push('application-open');};
   ui.context.detectApplication=async(_link,options)=>{report=options.onProgress;report({stage:'startup',elapsedSeconds:0,timeoutSeconds:25});ui.evaluate('state.verification={sha256:"new"};');options.assertCurrent();return ui.context.detectMeshCore();};
-  await assert.rejects(ui.evaluate('verifyApplication();'),/port changed/);assert.equal(ui.elements.get('detection-status').hidden,true);assert.equal(ui.evaluate('state.applicationDetection'),null);report({stage:'startup',elapsedSeconds:25,timeoutSeconds:25});assert.equal(ui.elements.get('detection-status').hidden,true);
+  await assert.rejects(ui.evaluate('verifyApplication();'),/firmware awaiting startup verification changed/);assert.equal(ui.elements.get('detection-status').hidden,true);assert.equal(ui.evaluate('state.applicationDetection'),null);report({stage:'startup',elapsedSeconds:25,timeoutSeconds:25});assert.equal(ui.elements.get('detection-status').hidden,true);
   const activation=await nrfActivationWorkbench();activation.context.detectApplication=async()=>assert.fail('Native nRF activation must not start adaptive UART retries');activation.evaluate('nrfApplicationActivationCheck(pkg);');const fresh=await activation.activationOptions.readApplication(activation.appPort);assert.equal(fresh.publicKey,activation.context.activationDevice.publicKey);assert.deepEqual(activation.calls,['application-open','application-detect','application-close']);
 });
 
@@ -1177,6 +1177,17 @@ test('first-startup identity guidance requires a matching completed erase or a m
   }
 });
 
+test('a first XIAO application transfer offers startup guidance without requiring an erase',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.context.pkg=fakePackage({name:'Xiao_nrf52_repeater-full-ota-v1.18.0.2.zip'});
+  ui.evaluate("state.pkg=pkg;state.item={name:pkg.name,hardware:'Seeed Studio Xiao nRF52 WIO',role:'repeater'};queueVerification(pkg);");
+  assert.match(ui.evaluate('state.verification.startupAdvice'),/first MeshCore startup.*XIAO.*application USB port/);
+  ui.evaluate("state.device={role:'common-cli',publicKey:'11'.repeat(32)};");
+  assert.equal(ui.evaluate('firstStartupAdvice(pkg)'),'');
+  ui.evaluate("state.device=null;state.item.name='other.zip';");
+  assert.equal(ui.evaluate('firstStartupAdvice(pkg)'),'');
+});
+
 test('a final fresh T1000-E install keeps startup guidance and BLE advice until actual startup verification',async()=>{
   const ui=workbench();await Promise.resolve();serialMock(ui);ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0057});ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage({name:'t1000e_companion_radio_full-v1.18.0.1-keymind-cascade.zip'});
   ui.evaluate('state.port=selectedPort;state.pkg=pkg;state.device={role:"companion",model:"Seeed Tracker T1000-E",publicKey:"11".repeat(32)};state.recovery={sha256:pkg.sha256,name:pkg.name,phase:"final",eraseComplete:true,deviceModel:"Seeed Tracker T1000-E"};state.plan={generation:state.generation,port:selectedPort,sha256:pkg.sha256,erasePkg:null};');
@@ -1596,6 +1607,37 @@ async function automaticStartupWorkbench(){
   ui.evaluate('state.handoff=true;');ui.serialEvents.disconnect({port:appPort});ui.evaluate('state.port=dfuPort;state.verification={sha256:pkg.sha256,name:pkg.name,architecture:"nrf52",publicKey:knownDevice.publicKey,model:knownDevice.model,role:knownDevice.role};state.handoff=false;');
   return {...ui,appPort,dfuPort,device};
 }
+
+test('reselecting the fresh nRF52 application port waits for startup on the confirmed port',async()=>{
+  const ui=workbench();await Promise.resolve();
+  const port={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x8044})};
+  ui.context.navigator.serial.requestPort=async()=>port;
+  ui.context.confirm=async()=>true;
+  ui.context.SerialLink=class {
+    constructor(selected){assert.equal(selected,port);}
+    async open(){ui.calls.push('open');}
+    async close(){ui.calls.push('close');}
+    async command(command){ui.calls.push(command);return 'v1.18.0.2';}
+  };
+  let ready=false;
+  ui.context.detectApplication=async(_link,{afterNrfTransfer,onProgress})=>{
+    assert.equal(afterNrfTransfer,true);
+    onProgress({stage:'startup',elapsedSeconds:15,timeoutSeconds:25});
+    assert.match(ui.elements.get('notice').textContent,/Waiting for the flashed radio.*15s \/ 25s/);
+    assert.ok(ui.evaluate('state.verification'));
+    if(!ready)throw Object.assign(Error('Retry Verify and Configure on the application port.'),{code:'APPLICATION_UNIDENTIFIED',usbSerialAvailable:true});
+    return {role:'common-cli',catalogRole:'repeater',model:'Seeed Xiao-nrf52',publicKey:'11'.repeat(32)};
+  };
+  ui.evaluate("state.verification={architecture:'nrf52',sha256:'a'.repeat(64),name:'Xiao_nrf52_repeater.zip',role:'common-cli',version:'v1.18.0.2'};");
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.elements.get('notice').textContent,'Retry Verify and Configure on the application port.');
+  assert.equal(ui.elements.get('verify-app').disabled,false);
+  assert.deepEqual(ui.calls,['open','close']);
+  ready=true;
+  await ui.elements.get('verify-app').onclick();
+  assert.equal(ui.evaluate('state.finishedFirmware?.verified'),true,ui.elements.get('notice').textContent);
+  assert.deepEqual(ui.calls,['open','close','open','ver','close']);
+});
 
 test('completion makes another device primary while clearly distinguishing optional verification from verified startup',async()=>{
   const ui=workbench();await Promise.resolve();ui.context.pkg=fakePackage();ui.context.selectedPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0044})};ui.evaluate('state.pkg=pkg;state.port=selectedPort;state.verification={sha256:pkg.sha256};controls();');
@@ -6346,4 +6388,49 @@ test('pending firmware operations block dedicated Wadamesh capture before device
     const ui=await wadameshUiFixture();ui.evaluate(pending);
     await assert.rejects(ui.evaluate('captureBackup({wadamesh:true})'),/Finish the pending/);assert.deepEqual(ui.calls,[]);
   }
+});
+
+function queueXiaoRoleVerification(ui, role) {
+  const pkg = fakePackage({name: `Xiao_nrf52_${role}-v1.18.0.1.zip`});
+  ui.context.pkg = pkg;
+  ui.context.item = {name: pkg.name, sha256: pkg.sha256, hardware: 'Seeed Studio Xiao nRF52 WIO', role, version: 'v1.18.0.1'};
+  ui.evaluate('state.item=item; state.pkg=pkg; queueVerification(pkg);');
+  return JSON.parse(ui.context.localStorage.getItem('meshfirmware.verifyApplication'));
+}
+
+test('startup verification rejects conflicting catalog roles before applying settings', async () => {
+  for (const [selected, reported, label] of [
+    ['repeater', 'roomServer', 'Room Server'],
+    ['roomServer', 'sensor', 'Sensor'],
+    ['sensor', 'repeater', 'Repeater'],
+    ['repeater', 'companionFull', 'Full Companion'],
+  ]) {
+    const ui = await queuedSettingsVerificationWorkbench();
+    const saved = queueXiaoRoleVerification(ui, selected);
+    assert.equal(saved.catalogRole, selected);
+    ui.context.detectMeshCore = async () => ({role: 'common-cli', catalogRole: reported, companionTerminal: reported === 'companionFull', publicKey: '11'.repeat(32)});
+    await assert.rejects(ui.evaluate('verifyApplication()'), new RegExp('radio reports ' + label));
+    assert.equal(ui.evaluate('state.finishedFirmware'), null);
+    assert.equal(ui.evaluate('state.postFlashSettingsApproval.attempted'), false);
+    assert.equal(ui.evaluate('state.verification.catalogRole'), selected);
+    assert.ok(!ui.calls.some(command => command.startsWith('set ')));
+  }
+});
+
+test('startup verification retains the catalog role across reload and accepts older CLI without a role hint', async () => {
+  const original = workbench();
+  await Promise.resolve();
+  const record = queueXiaoRoleVerification(original, 'repeater');
+  const ui = await storageVerificationWorkbench('common-cli', '', {verification: record});
+  let reportedRole = 'roomServer';
+  ui.context.detectMeshCore = async () => ({role: 'common-cli', catalogRole: reportedRole, publicKey: '11'.repeat(32)});
+  await assert.rejects(ui.evaluate('verifyApplication()'), /selected firmware is Repeater.*radio reports Room Server/);
+  reportedRole = null;
+  await ui.evaluate('verifyApplication()');
+  assert.equal(ui.evaluate('state.finishedFirmware.verified'), true);
+
+  const matching = await storageVerificationWorkbench('common-cli', '', {verification: record});
+  matching.context.detectMeshCore = async () => ({role: 'common-cli', catalogRole: 'repeater', publicKey: '11'.repeat(32)});
+  await matching.evaluate('verifyApplication()');
+  assert.equal(matching.evaluate('state.finishedFirmware.verified'), true);
 });

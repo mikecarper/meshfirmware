@@ -4,10 +4,11 @@ import {detectMeshCore} from './meshcore.js';
 import {detectMeshtastic} from './meshtastic.js';
 import {sleep} from './firmware.js';
 
-export async function detectApplication(link,{assertCurrent=()=>{},meshCoreTimeoutMs=1500,meshtasticTimeoutMs=25000,onProgress=()=>{},now=Date.now,delay=sleep,meshCoreOnly=false}={}){
+export async function detectApplication(link,{assertCurrent=()=>{},meshCoreTimeoutMs=1500,meshtasticTimeoutMs=25000,onProgress=()=>{},now=Date.now,delay=sleep,meshCoreOnly=false,afterNrfTransfer=false}={}){
   if(typeof onProgress!=='function')throw Error('Invalid application detection progress callback.');
-  if(typeof assertCurrent!=='function'||typeof now!=='function'||typeof delay!=='function'||typeof meshCoreOnly!=='boolean')throw Error('Invalid application detection timing or scope options.');
-  const startupEvidence=link.startupEvidence,startup=startupEvidence?.observedRomBoot===true;
+  if(typeof assertCurrent!=='function'||typeof now!=='function'||typeof delay!=='function'||typeof meshCoreOnly!=='boolean'||typeof afterNrfTransfer!=='boolean')throw Error('Invalid application detection timing or scope options.');
+  const startupEvidence=link.startupEvidence,observedRomBoot=startupEvidence?.observedRomBoot===true;
+  const startup=observedRomBoot||afterNrfTransfer;
   let ioFailure=null,contextFailure=null,progressFailure=null,timingFailure=null,lastTime=null;
   let protocol=null,phaseDeadline=null,lastProgress=-1;
   const windowExpired=Error('Application startup readiness deadline reached.'),probeExpired=Error('Application readiness probe timed out.');
@@ -73,8 +74,8 @@ export async function detectApplication(link,{assertCurrent=()=>{},meshCoreTimeo
     if(meshCoreOnly)throw result.error;
     const device=await meshtasticProbe();if(device)return device;
   }else{
-    // Only an observed UART ROM banner permits readiness retries. Alternate
-    // short read-only protocols on this same open link; never reopen or reset.
+    // A boot banner or a completed nRF application transfer warrants a startup
+    // window. Keep all probes on this open link throughout that window.
     try{
       checkpoint();
       while(clock()<deadline){
@@ -85,6 +86,9 @@ export async function detectApplication(link,{assertCurrent=()=>{},meshCoreTimeo
       }
     }catch(error){nonRetryable(error);if(error!==windowExpired)throw error;}
   }
-  const error=Error((startup?'The radio reported a ROM boot, but no supported application became ready within 25 seconds. ':'')+'USB serial communication is available, but the running firmware could not be identified. No supported MeshCore or Meshtastic application answered. Standalone firmware such as Ripple Ultra may not expose these supported USB APIs; this does not mean the radio is faulty. The serial driver is available because this USB port opened. The installed firmware may not provide a USB API, for example a BLE-only Companion build. Check the selected application port; a ROM/DFU port cannot identify the running application. Choose the exact hardware manually and matching USB-enabled firmware. No reset or firmware write was sent.');
+  const message=afterNrfTransfer&&!observedRomBoot
+    ? 'The firmware transfer finished. The application did not answer over USB within 25 seconds. Keep the radio powered, select the same radio’s application USB port, and choose Verify and Configure again. You can retry this check without flashing again.'
+    : (observedRomBoot?'The radio reported a ROM boot, but no supported application became ready within 25 seconds. ':'')+'USB serial communication is available, but the running firmware could not be identified. No supported MeshCore or Meshtastic application answered. Standalone firmware such as Ripple Ultra may not expose these supported USB APIs; this does not mean the radio is faulty. The serial driver is available because this USB port opened. The installed firmware may not provide a USB API, for example a BLE-only Companion build. Check the selected application port; a ROM/DFU port cannot identify the running application. Choose the exact hardware manually and matching USB-enabled firmware. No reset or firmware write was sent.';
+  const error=Error(message);
   error.code='APPLICATION_UNIDENTIFIED';error.usbSerialAvailable=true;throw error;
 }

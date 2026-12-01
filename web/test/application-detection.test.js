@@ -153,7 +153,53 @@ test('ROM silence has one 25-second total deadline with bounded MeshCore, Full-t
   assert.ok(f.calls.filter(call=>call.kind==='read').every(call=>call.ms<=1500));
 });
 
-test('without observed ROM evidence normal detection remains one MeshCore attempt then its normal Meshtastic fallback',async()=>{
+test('a completed nRF transfer allows a late MeshCore responder on the same application port',async()=>{
+  const f=bootingRadio({observedRomBoot:false,meshCoreAt:15000});
+  const result=await detectApplication(f.link,{...bootOptions(f),afterNrfTransfer:true});
+  assert.equal(result.firmwareFamily,'meshcore');
+  assert.equal(result.catalogRole,'repeater');
+  assert.equal(result.publicKey,'11'.repeat(32));
+  assert.ok(f.commands.filter(command=>command==='get public.key').length>1);
+  assert.ok(f.now()>=15000&&f.now()<=25000);
+  assertStartupOnly(f.events);
+});
+
+test('Meshtastic still running after an nRF transfer is identified on the first Meshtastic probe',async()=>{
+  const f=bootingRadio({observedRomBoot:false,meshtasticAt:0});
+  const result=await detectApplication(f.link,{...bootOptions(f),afterNrfTransfer:true});
+  assert.equal(result.firmwareFamily,'meshtastic');
+  assert.equal(mtRequests(f).length,1);
+  assert.ok(f.now()<4000);
+});
+
+test('a silent nRF application reaches one deadline and offers verification again',async()=>{
+  const f=bootingRadio({observedRomBoot:false});
+  await assert.rejects(detectApplication(f.link,{...bootOptions(f),afterNrfTransfer:true}),error=>{
+    assert.equal(error.code,'APPLICATION_UNIDENTIFIED');
+    assert.equal(error.usbSerialAvailable,true);
+    assert.match(error.message,/25 seconds.*same radio’s application USB port.*Verify and Configure.*without flashing again/);
+    assert.doesNotMatch(error.message,/ROM boot/);
+    return true;
+  });
+  assert.equal(f.now(),25000);
+  assertStartupOnly(f.events);
+  assert.ok(mtRequests(f).length>1);
+});
+
+test('a failed port operation during post-transfer nRF verification stops the startup check',async()=>{
+  for(const [failureStage,name] of [['command','NotAllowedError'],['read','NetworkError'],['write','SecurityError']]){
+    const failure=Object.assign(Error('Application port unavailable'),{name});
+    const f=bootingRadio({observedRomBoot:false,failure,failureStage});
+    await assert.rejects(detectApplication(f.link,{...bootOptions(f),afterNrfTransfer:true}),error=>error===failure);
+    assert.equal(f.commands.filter(command=>command==='get public.key').length,1);
+    assert.equal(mtRequests(f).length,0);
+  }
+  const invalid=bootingRadio({observedRomBoot:false});
+  await assert.rejects(detectApplication(invalid.link,{afterNrfTransfer:'yes'}),/scope options/);
+  assert.equal(invalid.calls.length,0);
+});
+
+test('outside post-transfer verification, no ROM evidence means one MeshCore attempt then the normal Meshtastic fallback',async()=>{
   for(const evidence of [undefined,Object.freeze({observedRomBoot:false})]){
     const link=radio(),events=[];link.startupEvidence=evidence;let elapsed=0;
     const result=await detectApplication(link,{meshCoreTimeoutMs:1,now:()=>elapsed,delay:async ms=>{elapsed+=ms;},onProgress:event=>events.push(event)});
@@ -194,7 +240,7 @@ test('stale selection or a startup progress failure stops the adaptive run witho
   }
 });
 
-test('MeshCore-only detection never sends Meshtastic and only observed ROM permits bounded repeated MeshCore attempts',async()=>{
+test('MeshCore-only detection never sends Meshtastic and only retries during a startup window',async()=>{
   const boot=bootingRadio();
   await assert.rejects(detectApplication(boot.link,{...bootOptions(boot),meshCoreOnly:true}),error=>error.code==='APPLICATION_UNIDENTIFIED');
   assert.ok(boot.commands.filter(command=>command==='get public.key').length>1);assert.ok(boot.now()<=25000);
