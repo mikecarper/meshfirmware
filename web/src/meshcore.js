@@ -16,9 +16,28 @@ const record = (value, code, lengths, label) => { const b = unhex(value); if (b[
 const integer = (value, min, max, label) => { if (!Number.isInteger(value) || value < min || value > max) fail(`Invalid ${label}.`); return value; };
 const fixedText = (value, size, label) => { if (typeof value !== 'string' || /[\x00\r\n]/.test(value) || encode(value).length > size) fail(`Invalid ${label}.`); const b = new Uint8Array(size); b.set(encode(value)); return b; };
 const signedByte = value => value < 128 ? value : value - 256;
+function nameBytes(bytes) {
+  const end=bytes.indexOf(0);
+  return bytes.subarray(0,end<0?bytes.length:end);
+}
 function wireName(bytes, label) {
-  const end=bytes.indexOf(0), value=bytes.subarray(0,end<0?bytes.length:end);
-  try {return new TextDecoder('utf-8',{fatal:true}).decode(value);}catch{fail(`Invalid UTF-8 ${label}.`);}
+  try {return new TextDecoder('utf-8',{fatal:true}).decode(nameBytes(bytes));}catch{fail(`Invalid UTF-8 ${label}.`);}
+}
+function captureContact(row) {
+  const name=nameBytes(row.subarray(100,132));
+  try {
+    new TextDecoder('utf-8',{fatal:true}).decode(name);
+    return row;
+  } catch {
+    // Older senders can cut a multi-byte character at the end of the field.
+    // Streaming decode keeps the full characters and omits an incomplete tail.
+    const decoded=new TextDecoder('utf-8',{ignoreBOM:true}).decode(name,{stream:true});
+    const copy=Uint8Array.from(row);
+    const field=copy.subarray(100,132);
+    field.fill(0);
+    new TextEncoder().encodeInto(decoded,field);
+    return copy;
+  }
 }
 function contactRecord(row) {
   const b=record(row,3,[148],'contact'),v=new DataView(b.buffer,b.byteOffset,b.byteLength),packed=b[35];
@@ -77,6 +96,7 @@ function validateCompanion(p) {
   const pin=new DataView(info.buffer,info.byteOffset,info.byteLength).getUint32(4,true); if (pin !== 0 && (pin<100000 || pin>999999)) fail('Invalid BLE PIN.');
   if (key && (key.length !== 65 || key[0] !== 14 || publicFromPrivate(key.subarray(1)) !== p.publicKey)) fail('Private/public identity verification failed.');
   if (!Array.isArray(p.channels) || p.channels.length !== info[3] || !Array.isArray(p.contacts) || p.contacts.length > companionContactCapacity(info,p.cli?.version) || !p.options || typeof p.options !== 'object' || !p.cli || typeof p.cli !== 'object') fail('Incomplete or invalid backup inventories.');
+  if(p.contactNamesRepaired!==undefined)integer(p.contactNamesRepaired,1,p.contacts.length,'repaired contact name count');
   p.channels.forEach((row,index) => { const b = record(row,18,[50],'channel'); if (b[1] !== index) fail('Channel inventory invalid.');wireName(b.subarray(2,34),'channel name'); });
   const keys=new Set(); p.contacts.forEach(row => { const b=contactRecord(row),id=bytesToHex(b.subarray(1,33));if(keys.has(id))fail('Duplicate contact.');keys.add(id); });
   for (const [name,code,lengths] of [['autoadd',25,[2,3]],['tuning',23,[9]],['scope',28,[1,48]]]) if (typeof p.options[name] === 'string') record(p.options[name],code,lengths,name);
@@ -273,7 +293,14 @@ export class MeshCore {
     try { const key = await this.request([23],14); if (key.length !== 65 || publicFromPrivate(key.subarray(1)) !== publicKey) fail('Exported identity is inconsistent.'); p.privateKey = bytesToHex(key); } catch (error) { p.identityWarning = error.message; }
     try {p.cli.version=await this.cli('version');}catch{p.cli.version=null;}
     if(isWadameshProtocolProfile(info,p.cli.version))p.wadamesh={version:1,files:[],filesExcluded:0};
-    p.contacts = (await this.contacts({maxContacts:companionContactCapacity(info,p.cli.version),onProgress:(received,total)=>progress(total?received/total*.25:0,`Reading contacts ${received}/${total}`)})).map(bytesToHex);
+    const contacts=await this.contacts({maxContacts:companionContactCapacity(info,p.cli.version),onProgress:(received,total)=>progress(total?received/total*.25:0,`Reading contacts ${received}/${total}`)});
+    let repaired=0;
+    p.contacts=contacts.map(row=>{
+      const captured=captureContact(row);
+      if(captured!==row)repaired++;
+      return bytesToHex(captured);
+    });
+    if(repaired)p.contactNamesRepaired=repaired;
     for (let i = 0; i < info[3]; i++) { const row = await this.request([31,i],18); if (row.length !== 50 || row[1] !== i) fail('Channel response mismatch.'); p.channels.push(bytesToHex(row)); progress(i / info[3],`Reading channel ${i + 1}/${info[3]}`); }
     for (const [name,command,response] of [['autoadd',59,25],['tuning',43,23],['custom',40,21],['scope',64,28]]) {
       try { p.options[name] = bytesToHex(await this.request([command],response)); } catch (error) { p.options[name] = { unavailable: error.message }; }

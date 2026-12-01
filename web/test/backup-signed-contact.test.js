@@ -64,3 +64,35 @@ test('legacy contacts preserve native uint8 type/flags, uint32 timestamps, coord
 test('unused flood-path and NUL-terminated name padding are not interpreted as active metadata',()=>{
   const p=payload(),b=contact();b.fill(255,36,100);b[104]=0;b.fill(255,105,132);p.contacts=[hex(b)];assert.equal(verifyBackup(sealBackup(p)).contacts.length,1);
 });
+
+test('live backup repairs malformed contact names while retaining the complete contact inventory',async()=>{
+  const p=payload(),truncated=Buffer.from(contact()),malformed=contact(),valid=contact();
+  truncated.fill(0x61,100,132);
+  truncated[131]=0xc3;
+  malformed[1]=2;
+  malformed.fill(0,100,132);
+  malformed.set([0x61,0xff,0x62],100);
+  valid[1]=3;
+  const live=[truncated,malformed,valid];
+  const before=live.map(hex);
+  const core=new MeshCore({});
+  core.self=async()=>Buffer.from(p.self,'hex');
+  core.info=async()=>Buffer.from(p.info,'hex');
+  core.contacts=async()=>live;
+  core.cli=async()=>{throw new Error('Unsupported command');};
+  core.request=async command=>{
+    if(command[0]===31)return Buffer.from(p.channels[0],'hex');
+    throw new Error('Unsupported command');
+  };
+  const archive=await core.backup();
+  const saved=verifyBackup(archive);
+  const native=nativePayloadFromWeb(archive,{usbIdentity:{usbVendorId:0x2886,usbProductId:0x8044}});
+  const contacts=Object.values(native.sections.contacts.data);
+  assert.equal(saved.contactNamesRepaired,2);
+  assert.deepEqual(contacts.map(c=>c.adv_name),['a'.repeat(31),'a\uFFFDb','valid contact']);
+  assert.deepEqual(live.map(hex),before,'Capture did not mutate the radio’s contact frames.');
+  for(let i=0;i<saved.contacts.length;i++){
+    assert.equal(saved.contacts[i].slice(0,200),before[i].slice(0,200));
+    assert.equal(saved.contacts[i].slice(264),before[i].slice(264));
+  }
+});

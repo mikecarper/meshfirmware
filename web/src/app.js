@@ -1177,6 +1177,11 @@ async function connectBluetoothRadio(){
     throw error;
   }
 }
+function contactNameRepairNote(payload){
+  const count=payload.contactNamesRepaired;
+  if(!count)return '';
+  return count===1?' One contact name had invalid text and was repaired in the backup.':` ${count} contact names had invalid text and were repaired in the backup.`;
+}
 async function captureBluetoothBackup(){
   const session=state.bluetooth;
   if(continuingDeviceFlow()||restoreWorkflowBlocked()||!session?.link.connected||isMeshtastic(session.device))fail('Connect a running MeshCore Companion over Bluetooth before backing up.');
@@ -1186,10 +1191,11 @@ async function captureBluetoothBackup(){
   const coverage=backupCoverage(archive);
   session.backup={archive,filename,coverage};
   $('backup-json').value=json;$('backup-json-view').hidden=false;
-  $('backup-summary').textContent=`Bluetooth backup verified. Download requested: ${filename}. ${coverage.summaryText} ${coverage.notIncludedText} Keep it private.`;
+  const repairNote=contactNameRepairNote(payload);
+  $('backup-summary').textContent=`Bluetooth backup verified. Download requested: ${filename}. ${coverage.summaryText}${repairNote} ${coverage.notIncludedText} Keep it private.`;
   download(filename,json,'application/json');
   bluetoothStatus(session);
-  notice('Bluetooth backup ready. Keep the JSON private.');
+  notice('Bluetooth backup ready.'+repairNote+' Keep the JSON private.');
 }
 $('connect-bluetooth').onclick=()=>operation(connectBluetoothRadio,{scrollNextStep:false});
 $('backup-bluetooth').onclick=()=>operation(captureBluetoothBackup,{scrollNextStep:false});
@@ -1611,8 +1617,9 @@ async function captureBackup({wadamesh=false}={}) {
   const coverage=backupCoverage(archive,native),json=JSON.stringify(native,null,2);state.backup={archive,summary,coverage,filename,port,json};
   $('backup-json').value=json;$('backup-json-view').hidden=false;
   download(filename,json,'application/json');
-  $('backup-summary').textContent=`Backup verified. Download requested: ${filename}. ${coverage.summaryText} ${coverage.notIncludedText} Keep it private.`;
-  notice('Backup verified and ready. Keep the JSON private.');return state.backup;
+  const repairNote=contactNameRepairNote(archive.payload);
+  $('backup-summary').textContent=`Backup verified. Download requested: ${filename}. ${coverage.summaryText}${repairNote} ${coverage.notIncludedText} Keep it private.`;
+  notice('Backup verified and ready.'+repairNote+' Keep the JSON private.');return state.backup;
 }
 async function ensureBackup() {
   if(state.migration||state.recovery||state.espRecovery||(state.backupApproved?.sha256===state.pkg?.sha256&&state.backupApproved?.port===state.port))return;
