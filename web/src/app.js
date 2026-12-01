@@ -1,7 +1,7 @@
 import './style.css';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
 import { SerialLink, flashNrf, touch1200 } from './serial.js';
-import {generateDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
+import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
 import { readerPanel } from './reader-panel.js';
@@ -2804,6 +2804,8 @@ async function updateDfuKeyStatus() {
   $('dfu-key-status').textContent = record
     ? `Saved ${record.privateKey ? 'signing' : 'public'} key ${publicKeyFingerprint(record.publicKey)}`
     : 'Generate or import a signing key.';
+  if (record?.recoveryId && !$('dfu-key-recovery-id').value)
+    $('dfu-key-recovery-id').value = record.recoveryId;
   return record;
 }
 async function requireDfuKey() {
@@ -2817,6 +2819,21 @@ $('dfu-key-generate').onclick = () => operation(async () => {
   await saveDfuKey(record);
   download(`otafix-dfu-${publicKeyFingerprint(record.publicKey)}.pem`, backup, 'application/x-pem-file');
   await updateDfuKeyStatus();
+});
+$('dfu-key-derive').onclick = () => operation(async () => {
+  const phrase = $('dfu-key-phrase').value, confirmation = $('dfu-key-phrase-confirm').value;
+  $('dfu-key-phrase').value = $('dfu-key-phrase-confirm').value = '';
+  if (!phrase || phrase !== confirmation) fail('Enter the same passphrase twice.');
+  const {record, backup} = await deriveDfuKey(phrase, $('dfu-key-recovery-id').value.trim());
+  const previous = await savedDfuKey();
+  if (previous && hash(previous.publicKey) !== hash(record.publicKey)
+      && !confirm('Replace the signing key saved in this browser? Existing radios still trust their installed key.')) return;
+  await saveDfuKey(record);
+  $('dfu-key-recovery-id').value = record.recoveryId;
+  const id = record.recoveryId.replace(':', '-');
+  download(`otafix-dfu-${publicKeyFingerprint(record.publicKey)}-${id}.pem`, backup, 'application/x-pem-file');
+  await updateDfuKeyStatus();
+  notice(`Keep the passphrase and recovery ID ${record.recoveryId} to recreate this key.`);
 });
 $('dfu-key-import').onchange = () => operation(async () => {
   const input = $('dfu-key-import'), file = input.files[0];

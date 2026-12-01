@@ -930,6 +930,11 @@ or generated private key as a non-exportable signing key in IndexedDB.
 An imported public key lets you prepare a bootloader and sign applications
 outside the flasher.
 
+**Derive key from a passphrase** creates the same P-256 key from the same
+phrase and recovery ID. Leave the ID empty to generate a new one. The browser
+downloads a PEM backup and displays the generated ID. Keep the ID with your
+recovery records. Common passwords make it easier to guess a signing key.
+
 **Prepare signed-only bootloader** loads a personalized DFU ZIP into the normal
 review and flash flow. It pairs the bootloader with the release SoftDevice.
 After installation, load a compatible application ZIP and select

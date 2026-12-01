@@ -5,7 +5,7 @@ import {zipSync} from 'fflate';
 import {ed25519} from '@noble/curves/ed25519';
 import {concatBytes} from '@noble/hashes/utils.js';
 import {crc16, crc32, nrfPackage, words} from '../src/firmware.js';
-import {generateDfuKey, importDfuKey, savedDfuKey, saveDfuKey} from '../src/dfu-key.js';
+import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from '../src/dfu-key.js';
 import {personalizeBootloader, installationZip, recoveryMota, signApplicationZip} from '../src/secure-bootloader.js';
 
 const encode = value => new TextEncoder().encode(value);
@@ -75,4 +75,14 @@ test('installation and LoRa recovery replace only the key and whole-image CRC', 
   assert.equal(view(manifest).getUint32(3, true), 0x42354c85);
   assert.ok(ed25519.verify(manifest.subarray(129, 193), manifest.subarray(0, 129), ed25519.getPublicKey(seed)));
   assert.deepEqual(recovery.bytes.subarray(365, -5), personalized.image);
+});
+
+test('passphrase and recovery ID match the published CLI derivation', async () => {
+  const recoveryId = 'v1:00112233445566778899aabbccddeeff';
+  const {record, backup} = await deriveDfuKey('Controlled interoperability fixture', recoveryId);
+  assert.equal(record.recoveryId, recoveryId);
+  assert.equal(publicKeyFingerprint(record.publicKey), '9061B63258F2830B');
+  assert.deepEqual((await importDfuKey(backup)).publicKey, record.publicKey);
+  await assert.rejects(deriveDfuKey('', recoveryId), /passphrase/);
+  await assert.rejects(deriveDfuKey('fixture', 'invalid'), /recovery ID/);
 });
