@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { crc32 } from '../src/firmware.js';
+import { chooseSecureDfuDevice, uploadSecureDfu } from '../src/secure-ble-dfu.js';
+
+const command = Uint8Array.from({ length: 75 }, (_, n) => n + 1);
+const image = Uint8Array.from({ length: 1300 }, (_, n) => (n * 31) & 255);
+const service = '0000fe59-0000-1000-8000-00805f9b34fb';
+const control = '8ec90001-f315-4f60-9fb8-838830daea50';
+const packet = '8ec90002-f315-4f60-9fb8-838830daea50';
+
+// A radio retaining its two objects across connections. Final activation is
+// independent of whether JavaScript receives its EXECUTE notification.
+class Radio extends EventTarget {
+  constructor(options = {}) {
+    super();
+    Object.assign(this, { maximum: 400, committed: 0, kind: 0, prn: 0, count: 0, ...options });
+    this.data = [null, Array.from(command.subarray(0, this.commandOffset || 0)), Array.from(image.subarray(0, this.dataOffset || 0))];
+    this.operations = [];
+    this.control = new EventTarget();
+    this.control.startNotifications = async () => { this.listening = true; };
+    const writeControl = async bytes => this.request(bytes);
+    const writePacket = async bytes => {
+      assert.ok(bytes.length <= 20, 'write exceeds Bluefy compatibility size');
+      this.data[this.kind].push(...bytes);
+      if (this.prn && ++this.count === this.prn) {
+        this.count = 0;
+        this.notification(3, this.check());
+      }
+    };
+    this.control[this.olderBrowser ? 'writeValue' : 'writeValueWithResponse'] = writeControl;
+    this.packet = { [this.olderBrowser ? 'writeValue' : 'writeValueWithoutResponse']: writePacket };
+    this.gatt = {
+      connected: false,
+      connect: async () => { this.gatt.connected = true; return this.gatt; },
+      disconnect: () => { this.gatt.connected = false; this.dispatchEvent(new Event('gattserverdisconnected')); },
+      getPrimaryService: async uuid => {
+        assert.equal(uuid, service);
+        return { getCharacteristic: async id => {
+          assert.ok(id === control || id === packet);
+          return id === control ? this.control : this.packet;
+        } };
+      },
+    };
+  }
+
+  check() {
+    const bytes = this.data[this.kind];
+    return [bytes.length, (crc32(bytes) ^ (this.badReceipt && this.kind === 2 && bytes.length > 0 ? 1 : 0)) >>> 0];
+  }
+
+  notification(op, words = [], status = 1) {
+    assert.ok(this.listening);
+    const reply = new Uint8Array(3 + 4 * words.length);
+    reply.set([0x60, op, status]);
+    this.control.value = new DataView(reply.buffer);
+    words.forEach((v, i) => this.control.value.setUint32(3 + i * 4, v, true));
+    this.control.dispatchEvent(new Event('characteristicvaluechanged'));
+  }
+
+  request(bytes) {
+    const [op, kind] = bytes;
+    this.operations.push([op, kind ?? this.kind]);
+    if (op === 6) {
+      this.kind = kind;
+      this.notification(op, [kind === 1 ? 256 : this.maximum, ...this.check()]);
+    } else if (op === 1) {
+      this.kind = kind;
+      this.count = 0;
+      const size = new DataView(bytes.buffer, bytes.byteOffset).getUint32(2, true);
+      if (kind === 1) { assert.equal(size, command.length); this.data[1] = []; }
+      else {
+        assert.equal(this.data[2].length, this.committed, 'CREATE would discard pending data');
+        assert.equal(size, Math.min(this.maximum, image.length - this.committed));
+      }
+      this.notification(op);
+    } else if (op === 2) {
+      this.prn = bytes[1] | bytes[2] << 8;
+      this.count = 0;
+      this.notification(op);
+    } else if (op === 3) {
+      this.notification(op, this.check());
+    } else if (op === 4) {
+      if (this.kind === 1) {
+        assert.deepEqual(Uint8Array.from(this.data[1]), command);
+        return this.notification(op);
+      }
+      if (this.rejectRepeatedExecute && this.data[2].length === this.committed) return this.notification(op, [], 8);
+      this.committed = this.data[2].length;
+      if (this.committed === image.length) {
+        if (this.dropFinal || this.lateFinal) {
+          this.gatt.disconnect();
+          if (this.lateFinal) setTimeout(() => this.notification(op), 10);
+          return;
+        }
+        this.notification(op);
+        this.gatt.disconnect();
+        // A successful final EXECUTE can outlive the ATT write completion.
+        if (this.pendingAtt) return new Promise(() => {});
+      } else this.notification(op);
+    } else throw new Error('Unknown opcode ' + op);
+  }
+}
+
+test('chooser filters on Secure DFU and leaves the radio untouched', async () => {
+  const radio = new Radio();
+  assert.equal(await chooseSecureDfuDevice({ requestDevice: async options => {
+    assert.deepEqual(options, { filters: [{ services: [service] }] });
+    return radio;
+  } }), radio);
+  assert.equal(radio.gatt.connected, false);
+  assert.equal(radio.operations.length, 0);
+});
+
+for (const [browser, olderBrowser] of [['desktop Chromium split write methods', false], ['Bluefy-compatible writeValue fallback', true]]) {
+  test(`transfers with small writes and periodic receipts using ${browser}`, async () => {
+    const radio = new Radio({ olderBrowser, pendingAtt: true });
+    const progress = [];
+    const result = await uploadSecureDfu(radio, { command, image, onProgress: n => progress.push(n) });
+    assert.deepEqual(result, { bytes: image.length, resumedFrom: 0 });
+    assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+    assert.equal(progress.at(-1), 1);
+    assert.equal(radio.gatt.connected, false);
+  });
+}
+
+test('resumes a matching partial command, partial data, boundary or final object', async () => {
+  for (const [commandOffset, dataOffset, committed] of [[17, 0, 0], [75, 0, 0], [75, 853, 800], [75, 800, 400],
+    [75, 800, 800], [75, 1300, 1200], [75, 1300, 1300]]) {
+    const radio = new Radio({ commandOffset, dataOffset, committed });
+    const result = await uploadSecureDfu(radio, { command, image });
+    assert.equal(result.resumedFrom, dataOffset);
+    assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+    assert.equal(radio.operations.some(([op, kind]) => op === 1 && kind === 1), false);
+  }
+});
+
+test('different staged bytes and inconsistent command/data stop before flash commands', async () => {
+  for (const kind of [1, 2, 3]) {
+    const radio = new Radio({ commandOffset: kind === 3 ? 12 : 75, dataOffset: 40 });
+    if (kind !== 3) radio.data[kind][0] ^= 1;
+    await assert.rejects(uploadSecureDfu(radio, { command, image }), /does not match/);
+    assert.ok(radio.operations.every(([op]) => op === 6));
+    assert.equal(radio.gatt.connected, false);
+  }
+});
+
+test('SDK status 8 can acknowledge an already executed interior boundary only', async () => {
+  const interior = new Radio({ commandOffset: 75, dataOffset: 800, committed: 800, rejectRepeatedExecute: true });
+  assert.equal((await uploadSecureDfu(interior, { command, image })).resumedFrom, 800);
+  const end = new Radio({ commandOffset: 75, dataOffset: 1300, committed: 1300, rejectRepeatedExecute: true });
+  await assert.rejects(uploadSecureDfu(end, { command, image }), /status 8/);
+});
+
+test('refuses a bad packet receipt before executing that data object', async () => {
+  const radio = new Radio({ badReceipt: true });
+  await assert.rejects(uploadSecureDfu(radio, { command, image }), /checksum/);
+  assert.equal(radio.committed, 0);
+  assert.equal(radio.gatt.connected, false);
+});
+
+test('disconnect without final EXECUTE receipt is unconfirmed, queued final receipt succeeds', async () => {
+  const lost = new Radio({ dropFinal: true });
+  const progress = [];
+  await assert.rejects(uploadSecureDfu(lost, { command, image, onProgress: n => progress.push(n) }), /before the transfer was confirmed/);
+  assert.equal(progress.includes(1), false);
+  const late = new Radio({ lateFinal: true });
+  assert.equal((await uploadSecureDfu(late, { command, image })).bytes, image.length);
+});
+
+test('timed-out connection is closed even if it finishes late', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const radio = new Radio();
+  let finish;
+  radio.gatt.connect = () => new Promise(resolve => { finish = () => { radio.gatt.connected = true; resolve(radio.gatt); }; });
+  const pending = assert.rejects(uploadSecureDfu(radio, { command, image }), /Timed out/);
+  t.mock.timers.tick(30001);
+  await pending;
+  finish();
+  await Promise.resolve();
+  assert.equal(radio.gatt.connected, false);
+  assert.equal(radio.operations.length, 0);
+});

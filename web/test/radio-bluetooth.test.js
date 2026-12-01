@@ -9,10 +9,10 @@ const meshtastic = ['6ba1b218-15a8-461f-9fa8-5dcae273eafd', 'f75c76d2-129e-4dad-
 const hex = value => Uint8Array.from(Buffer.from(value, 'hex'));
 const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-function peripheral(profile,{respond,read,extraServices=[]}={}) {
+function peripheral(profile,{respond,read,extraServices=[],writeMethod='writeValueWithResponse'}={}) {
   const incoming=new EventTarget(),writes=[],device=new EventTarget();
   const service={uuid:profile[0],async getCharacteristic(id){
-    if(id===profile[1])return {properties:{write:true},async writeValueWithResponse(bytes){writes.push([...bytes]);respond?.(bytes);}};
+    if(id===profile[1])return {properties:{write:true},async [writeMethod](bytes){writes.push([...bytes]);respond?.(bytes);}};
     assert.equal(id,profile[2]);return incoming;
   }};
   incoming.properties={notify:profile===meshCore,read:profile===meshtastic};
@@ -22,6 +22,16 @@ function peripheral(profile,{respond,read,extraServices=[]}={}) {
   const notify=bytes=>{incoming.value=view(Uint8Array.from(bytes));incoming.dispatchEvent(new Event('characteristicvaluechanged'));};
   return {device,writes,notify};
 }
+
+test('Companion commands also work in a Web Bluetooth browser exposing writeValue', async()=>{
+  const radio=peripheral(meshCore,{writeMethod:'writeValue'});
+  const link=new RadioBluetoothLink(radio.device);
+  await link.open();
+  try {
+    await link.writeFrame(Uint8Array.of(22,3));
+    assert.deepEqual(radio.writes,[[22,3]]);
+  } finally { link.close(); }
+});
 
 test('chooser includes both radio services and grants both for a MeshCore name match', async()=>{
   const device={};

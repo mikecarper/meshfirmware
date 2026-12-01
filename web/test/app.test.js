@@ -49,6 +49,10 @@ import {browserTimezonePresetSuggestions} from '../src/timezone-presets.js';
 import {ipLocationPresetSuggestions} from '../src/radio-presets.js';
 import {hashtagChannel} from '../src/wadamesh-contacts-settings.js';
 import {gzipSync} from 'node:zlib';
+import {zipSync} from 'fflate';
+import {crc16} from '../src/firmware.js';
+import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
+import {prepareUnsignedSecureDfu,secureBleTarget} from '../src/secure-ble-package.js';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const source=(await readFile(new URL('../src/app.js',import.meta.url),'utf8')).replace(/^import .*;\r?$/gm,'');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
@@ -56,7 +60,7 @@ function uiElement(id=''){
   const classes=new Set(),attributes=new Map(),listeners=new Map();
   return {id,value:'',disabled:false,hidden:false,textContent:'',files:[],options:[],checked:false,classList:{toggle(name,force){const enabled=force===undefined?!classes.has(name):force;if(enabled)classes.add(name);else classes.delete(name);return enabled;},contains:name=>classes.has(name)},replaceChildren(...options){this.options=options;this.value=options[0]?.value||'';},removeAttribute:name=>attributes.delete(name),setAttribute:(name,value)=>attributes.set(name,String(value)),getAttribute:name=>attributes.get(name)??null,addEventListener(type,handler){listeners.set(type,handler);},emit(type,event){listeners.get(type)?.(event);},showModal(){this.open=true;},close(){this.open=false;},scrollHeight:0};
 }
-function workbench({pending=null,recovery=null,espRecovery=null,verification=null,catalogPromise=null,productionDefaults=false,search='',performanceApi,savedSelections=null}={}) {
+function workbench({pending=null,recovery=null,espRecovery=null,verification=null,catalogPromise=null,productionDefaults=false,search='',performanceApi,savedSelections=null,navigatorApi}={}) {
   const calls=[],elements=new Map(),serialEvents={},windowEvents={};
   const presetVisibility = new Map();
   let publishIpLocation;
@@ -89,6 +93,8 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.nrfSoftDeviceWarning=nrfSoftDeviceWarning;
   context.selectionLink=selectionLink;context.nrfBoardCandidates=nrfBoardCandidates;context.espBoardCandidates=espBoardCandidates;context.isWadamesh=isWadamesh;context.wadameshDisplayAssessment=wadameshDisplayAssessment;context.isWadameshProtocolProfile=isWadameshProtocolProfile;context.isWadameshTakTouchProfile=isWadameshTakTouchProfile;context.WADAMESH_STARTUP_NOTICE=WADAMESH_STARTUP_NOTICE;context.defaultFirmwareProvider=defaultFirmwareProvider;
   context.nrfApplicationUsbIds=nrfApplicationUsbIds;
+  if(navigatorApi)context.navigator=navigatorApi;
+  Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
   context.petPanel=()=>({controls(){}});
   context.readerPanel=()=>({controls(){}});
   vm.runInContext(source,context);
@@ -3087,6 +3093,142 @@ test('a MeshCore Bluetooth backup survives selecting USB DFU and applies only to
   assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);
   assert.equal(ui.evaluate('verificationRecord(pkg).publicKey'),ui.device.publicKey);
   assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','bluetooth-backup','chooser']);
+});
+
+async function bluetoothDownloadWorkbench({verified=true,packageFields={}}={}){
+  const ui=await bluetoothWorkbench('meshcore'),bytes=new Uint8Array([9,8,7]);
+  const pkg=fakePackage({name:'LilyGo_T-Echo_companion_radio_full-v1.18.0.2.zip',mode:4,...packageFields});
+  ui.context.hash=firmwareHash;
+  ui.context.pkg=pkg;
+  ui.evaluate('state.items[0].name=pkg.name;$("artifact").value="0";controls();');
+  ui.context.boundedFetch=async(_url,{onVerified})=>{ui.calls.push('fetch');if(verified)onVerified({sha256:firmwareHash(bytes)});return bytes;};
+  ui.context.inspectFirmware=()=>pkg;
+  ui.context.download=(name,data,type)=>{assert.equal(name,pkg.name);assert.equal(data,bytes);assert.equal(type,'application/zip');ui.calls.push('save-update-zip');};
+  return ui;
+}
+
+test('a verified Companion Bluetooth update ZIP downloads for the native app without sending a radio command',async()=>{
+  const ui=await bluetoothDownloadWorkbench();
+  assert.equal(ui.elements.get('bluetooth-update').hidden,false);
+  assert.equal(ui.elements.get('download-bluetooth-update').disabled,false);
+  await ui.elements.get('download-bluetooth-update').onclick();
+  assert.equal(ui.evaluate('state.bluetooth.link.connected'),true);
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','fetch','save-update-zip']);
+  assert.match(ui.elements.get('notice').textContent,/Verified Bluetooth update ZIP.*Nordic DFU/);
+});
+
+test('Bluetooth update downloads reject missing digest proof and destructive application ZIPs',async()=>{
+  for(const scenario of [{verified:false},{packageFields:{erase:true}}]){
+    const ui=await bluetoothDownloadWorkbench(scenario);
+    await ui.elements.get('download-bluetooth-update').onclick();
+    assert.match(ui.elements.get('notice').textContent,/verified download|application-only/);
+    assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','fetch']);
+  }
+});
+
+async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,approve=true,corruptDownload=false,missingDigest=false,changeSelection=false,desktopPlatform}={}) {
+  const events=[], payload=new Uint8Array(64), vector=new DataView(payload.buffer);
+  vector.setUint32(0,0x20020000,true);
+  vector.setUint32(4,0x26009,true);
+  const init=new Uint8Array(14), header=new DataView(init.buffer);
+  header.setUint16(0,0x52,true);
+  header.setUint16(8,1,true);
+  header.setUint16(10,0xb6,true);
+  header.setUint16(12,crc16(payload),true);
+  const bytes=zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),
+    'app.bin':payload,'app.dat':init});
+  const item=t114MeshtasticItem({hardware:'Heltec Mesh Node T096',name:'Heltec_T096_companion_radio_full.zip',
+    url:'https://github.com/mikecarper/MeshCore/releases/download/v1/Heltec_T096_companion_radio_full.zip',sha256:missingDigest?'':firmwareHash(bytes),
+    bootloaderInfo:{profile:'heltec_t096',deviceName:'T096_DFU',url:'https://example.test/heltec_t096_s140_6.1.1.zip'}});
+  const selected={name};
+  const bluetooth={requestDevice:async({filters})=>{
+    events.push('chooser');
+    assert.ok(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb')));
+    if(cancelChooser)throw Object.assign(new Error('No device selected'),{name:'NotFoundError'});
+    return selected;
+  }};
+  const navigatorApi={bluetooth,platform:desktopPlatform || 'iPhone'};
+  if(desktopPlatform)navigatorApi.serial={
+    addEventListener(){},
+    requestPort(){throw new Error('Bluetooth updates must not open a USB chooser');},
+    getPorts(){throw new Error('Bluetooth updates must not enumerate USB ports');},
+  };
+  const ui=workbench({navigatorApi,
+    catalogPromise:Promise.resolve({items:[item],warnings:[],generatedAt:new Date().toISOString()}),
+    search:'?'+new URLSearchParams({provider:item.provider,hardware:item.hardware,role:item.role,version:item.version})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ui.evaluate('state.port'),null);
+  assert.equal(ui.evaluate('state.bluetooth'),null);
+  assert.equal(ui.elements.get('hardware').value,item.hardware);
+  ui.elements.get('artifact').value='0';
+  await ui.elements.get('artifact').onchange();
+  ui.context.inspectFirmware=inspectFirmwareBytes;
+  ui.context.assessFirmwareBoard=assessFirmwareBoard;
+  ui.context.fetch=async url=>{
+    assert.equal(url,item.url);events.push('download');
+    if(corruptDownload){const broken=bytes.slice();broken[0]^=1;return new Response(broken);}
+    return new Response(bytes);
+  };
+  ui.context.confirm=async(title,detail)=>{
+    events.push('confirm');
+    assert.match(title,/Bluetooth/);
+    assert.ok(detail.includes(item.name)&&detail.includes(selected.name)&&detail.includes(firmwareHash(payload)));
+    if(changeSelection)ui.elements.get('artifact').value='';
+    return approve;
+  };
+  ui.context.uploadSecureDfu=async(device,{command,image,onProgress})=>{
+    events.push('transfer');
+    assert.equal(device,selected);assert.equal(command[0],10);assert.deepEqual(image,payload);
+    assert.equal(ui.elements.get('flash-progress-dialog').open,true);
+    assert.equal(ui.elements.get('flash-progress-file').textContent,item.name);
+    onProgress(.5,'Sending application over Bluetooth');
+    assert.equal(ui.elements.get('flash-progress').value,.5);
+  };
+  return {...ui,events};
+}
+
+test('Bluefy updates the selected verified application without Web Serial or a running Companion connection',async()=>{
+  const ui=await wirelessUpdateWorkbench();
+  assert.equal(ui.elements.get('select-port').disabled,true);
+  assert.equal(ui.elements.get('secure-bluetooth-update').hidden,false);
+  const button=ui.elements.get('flash-secure-bluetooth');assert.equal(button.disabled,false);
+  const updating=button.onclick();
+  assert.deepEqual(ui.events,['chooser'],'the chooser opens during the button click');
+  await updating;
+  assert.deepEqual(ui.events,['chooser','download','confirm','transfer'],ui.elements.get('notice').textContent);
+  assert.deepEqual(ui.calls,[]);
+  assert.equal(ui.elements.get('flash-progress').value,1);
+  assert.match(ui.elements.get('notice').textContent,/transfer complete.*reconnect/i);
+});
+
+test('Windows and Mac browsers with Web Serial use the same Bluetooth update without a USB connection',async()=>{
+  for(const desktopPlatform of ['Win32','MacIntel']){
+    const ui=await wirelessUpdateWorkbench({desktopPlatform});
+    assert.equal(ui.elements.get('select-port').disabled,false);
+    assert.equal(ui.elements.get('secure-bluetooth-update').hidden,false);
+    const button=ui.elements.get('flash-secure-bluetooth');assert.equal(button.disabled,false);
+    await button.onclick();
+    assert.deepEqual(ui.events,['chooser','download','confirm','transfer'],ui.elements.get('notice').textContent);
+    assert.deepEqual(ui.calls,[]);
+  }
+});
+
+test('Bluefy stops an update on chooser cancellation, wrong bootloader, unverified download, or cancelled confirmation',async()=>{
+  for(const [options,events,notice] of [
+    [{cancelChooser:true},['chooser'],/no bootloader selected|cancelled/i],
+    [{name:'T114_DFU'},['chooser'],/choose T096_DFU/i],
+    [{corruptDownload:true},['chooser','download'],/SHA-256|digest/i],
+    [{missingDigest:true},['chooser','download'],/verified release or mirror digest/i],
+    [{approve:false},['chooser','download','confirm'],null],
+    [{changeSelection:true},['chooser','download','confirm'],/selection changed/i],
+  ]){
+    const ui=await wirelessUpdateWorkbench(options);
+    await ui.elements.get('flash-secure-bluetooth').onclick();
+    assert.deepEqual(ui.events,events,ui.elements.get('notice').textContent);
+    if(notice)assert.match(ui.elements.get('notice').textContent,notice);
+    assert.equal(!!ui.elements.get('flash-progress-dialog').open,false);
+    assert.deepEqual(ui.calls,[]);
+  }
 });
 
 test('a recognized application USB port cannot be used as DFU through a manual override or an old plan',async()=>{

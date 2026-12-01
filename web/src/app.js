@@ -8,6 +8,8 @@ import {espSlotChoices} from './esp-slots.js';
 import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions } from './catalog.js';
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
+import { chooseSecureDfuDevice, uploadSecureDfu } from './secure-ble-dfu.js';
+import { prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
 import { ripplePayload, addRippleSdFiles, rippleSavedFilesZip, restoreRippleIdentity, wadameshIdentityImport } from './ripple-backup.js';
@@ -545,12 +547,15 @@ function assertInstallModePackage(pkg){
 function updateStepGuidance(buildChoiceNeeded=false){
   let message;
   if(state.migrationApproval)message=state.busy?'Completing expansion and firmware automatically. Keep USB connected.':'Waiting for the same radio. Use step 1 only if it does not reconnect.';
-  else if(state.busy)message='Keep USB connected. Follow the current prompt.';
+  else if(state.busy)message=state.port?'Keep USB connected. Follow the current prompt.':'Operation in progress. Follow the prompt and keep the radio powered.';
   else if(state.nrfDfuHelpVisible&&!$('nrf-dfu-help').hidden)message='DFU stopped. Review the recovery guidance before continuing.';
   else if(canStartNewRadio())message='Next: Flash a new device, or optionally verify the previous radio’s startup.';
   else if(state.verification)message=state.port?'Optional step 5: verify startup on the same radio.':'Optional verification: choose the same radio’s application USB port.';
   else if(state.plan?.written)message='Transfer finished. Use step 5 to check startup.';
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message=state.nrfPrepareResume?'Step 1 again: choose the same radio’s DFU USB port. Preparation finishes automatically, then step 4: Review & flash. Keep the cable connected.':'Step 1 again: choose the same radio’s requested USB port. '+(directFlashSelected()?'Then step 4: Review & flash; preparation and device checks still run.':'Then repeat step 3: Backup & prepare before step 4: Flash.');
+  else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Choose Update over Bluetooth to select the radio in DFU mode.';
+  else if(!state.port && !navigator.serial && navigator.bluetooth?.requestDevice) message='For Bluetooth, choose the exact hardware and an application build under Update.';
+  else if(!state.port && navigator.bluetooth?.requestDevice) message='Connect by USB or Bluetooth to identify the radio, or choose its hardware and firmware below.';
   else if(!state.port)message='Step 1: Choose USB port. Hardware and firmware are selected automatically when identified.';
   else if(state.plan)message='Step 4: Review & flash. Nothing is written until you confirm.';
   else if(state.finishedFirmware?.sha256===state.pkg?.sha256&&state.finishedFirmware)message=state.finishedFirmware.verified?'Application startup verified. No further flashing step is required.':'Transfer finished. Activation remains unverified; do not flash the same image again just to check startup.';
@@ -709,7 +714,7 @@ function updateNextAction(){
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
   if(id==='transport-mode')revealPanel('connection-options');
-  if(id==='backup-bluetooth')$('step-guidance').textContent='Back up settings over Bluetooth before connecting the same radio in USB DFU.';
+  if(id==='backup-bluetooth')$('step-guidance').textContent='Back up settings over Bluetooth before updating the radio.';
   if(id==='select-port'&&state.port&&state.nrfDfuPortRequired===state.port)$('step-guidance').textContent=tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance();
   if(id==='choose-erase-file'||id==='muzi-erase-usb') {
     $('firmware-choices').open=true;
@@ -907,6 +912,7 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
     'ERASE COMPANION':'Erase identity, contacts and settings',
     'USE NRF DFU PORT':'Use this DFU port',
     'FLASH':'Flash firmware',
+    'FLASH BLUETOOTH':'Install over Bluetooth',
     'WIPE WITHOUT BACKUP':'Erase & flash without backup',
     'CONTINUE WITHOUT BACKUP':'Continue without backup',
     'CUSTOM ERASE':'Use custom erase utility',
@@ -1035,6 +1041,10 @@ function bluetoothBoard(device=state.bluetooth?.device){
     ? detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv})
     : detectBoard({items:state.items,deviceModel:device.model});
 }
+function bluetoothNrfCompanion(device=state.bluetooth?.device){
+  const board=device?.role==='companion'?bluetoothBoard(device):null;
+  return board?.source==='application-model'&&board.hardware&&state.items.some(item=>item.hardware===board.hardware&&item.architecture==='nrf52')?board:null;
+}
 function updateBluetoothControls(){
   const session=state.bluetooth,connected=session?.link.connected===true,board=bluetoothBoard();
   const locked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest;
@@ -1046,13 +1056,83 @@ function updateBluetoothControls(){
   $('bluetooth-hardware').disabled ||= locked;
   $('backup-bluetooth').hidden=!connected||isMeshtastic(session?.device);
   $('backup-bluetooth').disabled ||= locked;
+  const nrfCompanion=connected&&bluetoothNrfCompanion(),item=nrfCompanion?bluetoothUpdateItem():null;
+  $('bluetooth-update').hidden=!nrfCompanion;
+  $('download-bluetooth-update').disabled ||= !item;
+  $('bluetooth-update-status').textContent=nrfCompanion
+    ?(item?'Use Update over Bluetooth with a Secure DFU bootloader, or download the ZIP for the Nordic DFU app.':'Choose a Bluetooth or Full Companion build under Update.')
+    :'';
+  const wireless = selectedSecureBleItem();
+  $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless;
+  $('flash-secure-bluetooth').disabled ||= !wireless;
+  if (wireless) $('secure-bluetooth-hint').textContent = `Put this radio into Bluetooth DFU mode, then choose ${wireless.bootloaderInfo.deviceName}. Use Chrome or Edge on Windows or Mac, or Bluefy on iPhone or iPad. The bootloader must support Nordic Secure DFU.`;
+}
+
+function selectedSecureBleItem() {
+  if (state.installMode !== 'update' || state.plan || continuingDeviceFlow() || restoreWorkflowBlocked() ||
+      state.backupApplicationRequest || state.flashProgress || state.radioDefaults?.dirty || state.radioDefaults?.customizedBytes) return null;
+  const index = $('artifact').value;
+  if (!/^(0|[1-9]\d*)$/.test(index)) return null;
+  const item = state.items[Number(index)];
+  if (item?.project !== 'MeshCore' || item.architecture !== 'nrf52' || item.action !== 'flash' ||
+      !/\.zip$/i.test(item.name) || !secureBleTarget(item.bootloaderInfo)) return null;
+  if (!$('hardware').value || item.hardware !== $('hardware').value) return null;
+  if (state.bluetooth?.link.connected && bluetoothBoard()?.hardware !== item.hardware) return null;
+  return item;
+}
+
+async function updateOverSecureBluetooth() {
+  const item = selectedSecureBleItem();
+  if (!item) fail('Choose the exact hardware and an nRF52 application under Update.');
+  const target = secureBleTarget(item.bootloaderInfo);
+  // iOS requires the Bluetooth chooser to open directly from the button click.
+  let device;
+  try { device = await chooseSecureDfuDevice(navigator.bluetooth); }
+  catch (error) {
+    if (error.name !== 'NotFoundError') throw error;
+    notice(`No bootloader selected. Put the radio in Bluetooth DFU mode and choose ${target.deviceName}. A Legacy-only bootloader requires the Nordic DFU app.`);
+    return;
+  }
+  if (device.name && device.name !== target.deviceName) fail(`Selected ${device.name}. Choose ${target.deviceName} for ${item.hardware}.`);
+  let digest;
+  notice('Checking the selected Bluetooth update…');
+  const bytes = await boundedFetch(item.url,{expectedSha256:item.sha256 || '',onVerified:proof => { digest=proof.sha256; }});
+  const pkg = inspectFirmware(item.name, bytes);
+  if (!digest || pkg.sha256 !== digest) fail('The download did not match a verified release or mirror digest.');
+  const check = assessFirmwareBoard({pkg,hardware:item.hardware,device:state.bluetooth?.link.connected?state.bluetooth.device:null,items:state.items});
+  if (check.status === 'mismatch') fail(check.reason);
+  const packet = prepareUnsignedSecureDfu(pkg, target);
+  if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Select the bootloader again.');
+  const approved = await confirm('Install this application over Bluetooth?',
+    `${item.hardware}\n${pkg.name}\nSelected bootloader: ${device.name || 'unnamed Bluetooth device'}\nApplication SHA-256: ${pkg.payloadHash}`,
+    'Confirm you selected the intended physical radio. Keep this page open and the radio powered during the transfer.',
+    'FLASH BLUETOOTH',{detailLines:true,primaryAction:true});
+  if (!approved) return;
+  if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Review the update again.');
+  await withFlashProgress(pkg.name,'Connecting to the Bluetooth bootloader…',async () => {
+    $('flash-progress-warning').textContent = 'Keep this page open and the radio powered until the Bluetooth transfer finishes.';
+    await uploadSecureDfu(device,{...packet,onProgress:progress});
+  },{completionAdvice:'The Bluetooth bootloader accepted the application. Reconnect to the running radio to check its version.'});
+  notice('Bluetooth transfer complete. Reconnect to the running radio to check its version.');
+}
+$('flash-secure-bluetooth').onclick = () => operation(updateOverSecureBluetooth,{scrollNextStep:false});
+function bluetoothUpdateItem(){
+  const session=state.bluetooth,board=bluetoothNrfCompanion();
+  if(!session?.link.connected||!board||
+      state.installMode!=='update'||state.plan||restoreWorkflowBlocked()||state.verification||state.backupApplicationRequest)return null;
+  const value=$('artifact').value;
+  if(!/^(?:0|[1-9]\d*)$/.test(value))return null;
+  const item=state.items[Number(value)];
+  return item?.project==='MeshCore'&&item.architecture==='nrf52'&&item.hardware===board.hardware&&
+    ['Keymind Cascade','MeshCore'].includes(item.provider)&&['companionFull','companionBle'].includes(item.role)&&
+    item.action==='flash'&&/\.zip$/i.test(item.name)?item:null;
 }
 function bluetoothStatus(session){
   const {device,link,backup}=session;
   const board=bluetoothBoard(device),meshtastic=isMeshtastic(device),family=meshtastic?'Meshtastic':'MeshCore';
   const identity=meshtastic?`!${device.nodeNum.toString(16).padStart(8,'0')}`:device.publicKey.slice(0,12);
   const details=[family,board?.hardware||board?.model||device.model,device.name,device.version,identity].filter(Boolean);
-  const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Backup ready. Select this same radio in USB DFU to use it for an update.':link.connected?'Back up settings before entering USB DFU.':'Reconnect Bluetooth to back up settings.';
+  const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Backup ready.':link.connected?'Back up settings before updating the firmware.':'Reconnect Bluetooth to back up settings.';
   $('bluetooth-status').textContent=`${link.connected?'Bluetooth connected':'Bluetooth disconnected'}: ${details.join(' / ')}. ${next}`;
   updateBluetoothControls();
 }
@@ -1060,7 +1140,7 @@ async function connectBluetoothRadio(){
   const previous=state.bluetooth;
   if(previous?.link.connected){previous.link.close();bluetoothStatus(previous);return;}
   if(continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)fail('Finish the pending USB operation before connecting a Bluetooth radio.');
-  if(!navigator.bluetooth?.requestDevice)fail('Use desktop Chrome or Edge for Bluetooth.');
+  if(!navigator.bluetooth?.requestDevice)fail('Use Bluefy on iPhone or iPad, or a browser with Web Bluetooth on your computer.');
   let selected;
   try{selected=await chooseBluetoothRadio(navigator.bluetooth);}
   catch(error){if(error.name==='NotFoundError'){notice('Bluetooth selection cancelled.');return chooserCancelled;}throw error;}
@@ -1080,7 +1160,7 @@ async function connectBluetoothRadio(){
       applyAutomaticSelections(device);
     }
     bluetoothStatus(state.bluetooth);
-    notice('Bluetooth radio identified. Firmware installation uses the USB bootloader.');
+    notice(bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.':'Bluetooth radio identified. Firmware installation uses the USB bootloader.');
   }catch(error){
     link.close();
     if(state.bluetooth?.link===link)state.bluetooth=previous;
@@ -1100,10 +1180,27 @@ async function captureBluetoothBackup(){
   $('backup-summary').textContent=`Bluetooth backup verified. Download requested: ${filename}. ${coverage.summaryText} ${coverage.notIncludedText} Keep it private.`;
   download(filename,json,'application/json');
   bluetoothStatus(session);
-  notice('Bluetooth backup ready. Keep the JSON private, then connect the same radio in USB DFU.');
+  notice('Bluetooth backup ready. Keep the JSON private.');
 }
 $('connect-bluetooth').onclick=()=>operation(connectBluetoothRadio,{scrollNextStep:false});
 $('backup-bluetooth').onclick=()=>operation(captureBluetoothBackup,{scrollNextStep:false});
+
+async function downloadBluetoothUpdate(){
+  const item=bluetoothUpdateItem(),session=state.bluetooth;
+  if(!item)fail('Connect the intended nRF52 Companion and choose its exact Bluetooth-capable Update build.');
+  let proof;
+  notice('Downloading and checking the selected Companion firmware…');
+  const bytes=await boundedFetch(item.url,{expectedSha256:item.sha256||'',onVerified:result=>{proof=result.sha256;}});
+  if(state.bluetooth!==session||bluetoothUpdateItem()!==item)fail('The Bluetooth radio or firmware changed during the download.');
+  if(!proof||hash(bytes)!==proof)fail('This release has no verified download available for Bluetooth DFU.');
+  const pkg=inspectFirmware(item.name,bytes);
+  if(pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.erase||pkg.destructive)fail('Bluetooth update downloads require an application-only nRF52 ZIP.');
+  const check=assessFirmwareBoard({pkg,hardware:item.hardware,device:session.device,items:state.items});
+  if(check.status==='mismatch')fail(check.reason);
+  download(item.name,bytes,'application/zip');
+  notice('Verified Bluetooth update ZIP downloaded. Disconnect here, then open the ZIP in the Nordic DFU app and choose the same Companion.');
+}
+$('download-bluetooth-update').onclick=()=>operation(downloadBluetoothUpdate,{scrollNextStep:false});
 $('bluetooth-hardware').onclick=()=>{
   if(state.busy||continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)return;
   const hardware=bluetoothBoard()?.hardware;
@@ -3489,10 +3586,14 @@ if ('serial' in navigator) {
 } else {
   const status=$('browser-status');
   status.textContent='Web Serial unavailable';status.href='https://github.com/mikecarper/meshfirmware';status.title='Get the Windows/Linux flasher';status.target='_blank';status.rel='noopener noreferrer';
-  notice('Use a browser with Web Serial support (typically desktop Chrome or Edge), or ',true);
-  const link=document.createElement('a');
-  link.href='https://github.com/mikecarper/meshfirmware';link.textContent='download the Windows/Linux flasher';link.target='_blank';link.rel='noopener noreferrer';
-  $('notice').append(link,'. Catalog browsing and local file inspection still work.');
+  if (navigator.bluetooth?.requestDevice) {
+    notice('For a Bluetooth update, choose the exact hardware and an nRF52 application under Update, then select Update over Bluetooth.');
+  } else {
+    notice('Use a browser with Web Serial support (typically desktop Chrome or Edge), or ',true);
+    const link=document.createElement('a');
+    link.href='https://github.com/mikecarper/meshfirmware';link.textContent='download the Windows/Linux flasher';link.target='_blank';link.rel='noopener noreferrer';
+    $('notice').append(link,'. For Bluetooth updates, use Chrome or Edge on Windows or Mac, or Bluefy on iPhone or iPad. Catalog browsing and local file inspection still work.');
+  }
 }
 getCatalog().then(catalog => {
   state.items=catalog.items.map(item=>{const hardware=canonicalHardware(item.hardware);return hardware===item.hardware?item:{...item,hardware};});state.bootloaderCatalog=catalog.bootloaderCatalog||null;state.recoveryCatalog=catalog.recoveryCatalog||null;updateRecoveryChoices();

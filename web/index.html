@@ -20,6 +20,10 @@
       <div id="bluetooth-radio" hidden>
         <p id="bluetooth-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
         <div class="inline-actions"><button id="bluetooth-hardware" class="secondary" type="button" data-lock hidden>Use detected hardware</button><button id="backup-bluetooth" class="secondary" type="button" data-lock hidden>Back up Bluetooth radio</button></div>
+        <div id="bluetooth-update" hidden>
+          <p id="bluetooth-update-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
+          <div class="inline-actions"><button id="download-bluetooth-update" class="secondary" type="button" data-lock>Download Bluetooth update ZIP</button><a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">Nordic DFU for iPhone</a><a href="https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu">Nordic DFU for Android</a></div>
+        </div>
       </div>
       <p id="usb-workflow-help" class="usb-workflow-help">Firmware downloads automatically. No folders to copy.</p>
       <p id="new-radio-hint" class="hint" hidden>Flash another device, or optionally verify the previous radio’s startup.</p>
@@ -75,6 +79,10 @@
         <p id="older-builds-hint" class="hint" hidden>Unified firmware replaces separate storage and serial-port builds. Ethernet uses full sensors by default. Older files remain available for existing installations.</p>
         <div id="artifact-field" class="artifact-field"><label for="artifact"><span id="artifact-required" class="artifact-step-number" aria-hidden="true" hidden>2.5</span>Firmware build</label><select id="artifact" aria-describedby="artifact-choice-hint" data-lock><option value="">Loading public catalog…</option></select><p id="artifact-choice-hint" class="hint" role="status" aria-live="polite" hidden>Step 2.5: Choose a firmware build to continue.</p><div class="firmware-file-links"><button id="copy-selection-link" class="secondary" type="button" aria-describedby="selection-link-status" disabled>Copy selection link</button><details id="manual-downloads" class="manual-downloads"><summary>Manual downloads — optional</summary><p class="hint">Not needed to flash on this page. If you choose a ZIP on this page, keep it zipped. Do not drag folders onto the radio.</p><div class="manual-download-actions"><a id="firmware-files" class="text-link" href="https://mikecarper.github.io/MeshCore/firmware_picker/#firmware-picker-1-results" target="_blank" rel="noopener noreferrer">Firmware files ↗</a><a id="download-selected-build" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Download selected build ↗</a></div></details></div><p id="selection-link-status" class="hint" role="status" aria-live="polite"></p><div id="selection-link-fallback" class="selection-link-fallback" hidden><label for="selection-link-text">Copy this selection link</label><textarea id="selection-link-text" rows="3" readonly spellcheck="false" aria-describedby="selection-link-status"></textarea></div></div>
       </details>
+      <section id="secure-bluetooth-update" hidden>
+        <button id="flash-secure-bluetooth" class="secondary" type="button" aria-describedby="secure-bluetooth-hint" data-lock>Update over Bluetooth</button>
+        <p id="secure-bluetooth-hint" class="hint"></p>
+      </section>
       <section id="firmware-inspection" class="firmware-inspection" aria-label="Detected firmware layout" hidden><strong id="firmware-inspection-summary"></strong><p id="firmware-inspection-layout" role="status" aria-live="polite"></p><p id="firmware-inspection-board" role="status" aria-live="polite"></p></section>
       <details id="radio-defaults" class="radio-defaults">
         <summary>Radio &amp; MediaMesh settings · optional</summary>

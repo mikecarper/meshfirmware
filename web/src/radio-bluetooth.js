@@ -72,7 +72,10 @@ export class RadioBluetoothLink {
     this.assertConnected();
     const rx = await service.getCharacteristic(profile.write);
     this.assertConnected();
-    const writer = rx.properties.write ? rx.writeValueWithResponse : rx.properties.writeWithoutResponse ? rx.writeValueWithoutResponse : null;
+    let writer;
+    if (rx.properties.write) writer = rx.writeValueWithResponse;
+    if (!writer && rx.properties.writeWithoutResponse) writer = rx.writeValueWithoutResponse;
+    if (!writer && (rx.properties.write || rx.properties.writeWithoutResponse)) writer = rx.writeValue;
     if (!writer) throw new Error('The radio is missing the Bluetooth command characteristic.');
     if (this.protocol === 'meshcore') {
       const tx = await service.getCharacteristic(profile.notify);

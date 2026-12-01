@@ -40,7 +40,33 @@ copies an exact catalog match into the firmware picker.
 
 For a MeshCore Companion, **Back up Bluetooth radio** downloads a verified
 settings JSON from the running firmware. Use **Backup & restore > Import JSON**
-to open the file again. For a matching nRF52 application update in the same tab,
+to open the file again.
+
+For a direct Bluetooth update, open this page in **Chrome or Edge on Windows or
+macOS**, or **Bluefy on iPhone or iPad**. A Bluetooth adapter is sufficient.
+Choose the exact **Hardware**, **Update**, and an nRF52 application build.
+Put the radio in Bluetooth DFU mode, tap **Update over Bluetooth**, choose
+the bootloader name shown on the page, and confirm the application. Keep the
+page in the foreground through the bootloader's final acknowledgement.
+Reconnect to the running radio to check its version. On a T096 with the new
+OTAFIX bootloader, run on battery, hold the user button during reset, and wait
+for `T096_DFU` to appear.
+
+The board must already have an OTAFIX bootloader offering Nordic Secure DFU
+(`FE59`). The page checks the catalog application ZIP and sends its original
+application bytes with an unsigned, board-specific Secure DFU header. This
+works with standard builds that accept unsigned applications. A Legacy-only
+bootloader can use the Nordic phone app with the original Legacy ZIP.
+
+For the Nordic app workflow, connect the running nRF52 Companion, select its
+Bluetooth or Full Companion build under **Update**, and click **Download
+Bluetooth update ZIP**. The flasher checks the file against the release or
+mirror digest. Disconnect the radio in the flasher, then open the ZIP in
+Nordic's **nRF Device Firmware Update** app and select the same radio. The
+Companion must expose Legacy DFU and have a compatible bootloader. Chrome and
+Edge block websites from accessing the Legacy DFU service.
+
+To use a Bluetooth backup with an nRF52 update over USB in the same tab,
 leave **Skip backup** unchecked. With a recognized application USB port selected,
 **Back up & prepare** can use the Bluetooth backup and request DFU entry after
 one confirmation. Select the same radio's new USB DFU port and the flasher
@@ -57,8 +83,8 @@ the cable connected, select the same radio's new DFU port in the browser, and
 review the firmware write. Physical Reset is a fallback if DFU does not appear.
 
 Meshtastic Bluetooth reads the node's local hardware, firmware version and
-role. Use a Meshtastic client to export its settings. Both radio types use USB
-for firmware installation.
+role. Use a Meshtastic client to export its settings, then use USB for firmware
+installation.
 
 ### Nearby MeshCore scopes
 
