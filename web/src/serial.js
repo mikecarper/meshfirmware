@@ -176,7 +176,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     }
   }
   const pages=Math.ceil(pkg.payload.length/4096)+1;
-  const preparationWait=40000;
+  const preparationWait=50000;
   const estimatedEraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7)));
   const activationWait=estimatedEraseWait+Math.ceil(pages*204.8);
   onProgress(0,'Waiting for DFU start…');
