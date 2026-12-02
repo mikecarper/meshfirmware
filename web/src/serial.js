@@ -188,7 +188,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
           const seconds=Math.ceil((startDeadline-time)/1000);
           if(seconds!==secondsShown){
             secondsShown=seconds;
-            onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`);
+            onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`,{preparing:true});
           }
         }
         for(const frame of readFrames(await link.read(Math.min(100,until-time)))){
@@ -201,23 +201,21 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     error.nrfDfu=failureDetail(stage);
     throw error;
   }
-  async function waitWithProgress(milliseconds,fraction,phase){
-    // Unknown bootloaders/components retain the full conservative wait.
-    // Neither transport acknowledgements nor USB disappearance prove startup.
+  async function waitWithProgress(milliseconds,report){
     for(let remaining=milliseconds;remaining>0;){
-      onProgress(fraction,`${phase} · about ${Math.ceil(remaining/1000)}s remaining. Keep USB and power connected.`);
+      report(Math.ceil(remaining/1000));
       const interval=Math.min(1000,remaining);await delay(interval);remaining-=interval;
     }
   }
   const pages=Math.ceil(pkg.payload.length/4096)+1;
   const readinessTimeout=60000;
-  const legacyPreparationWait=14000;
+  const legacyPreparationWait=10000;
   const estimatedEraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7)));
   const activationWait=estimatedEraseWait+Math.ceil(pages*204.8);
   async function waitForDfuStatus(expected,phase,deadline){
     for(let time=now();time<deadline;time=now()){
       const next=Math.min(time+1000,deadline);
-      onProgress(0,`${phase} · checking the bootloader · ${Math.ceil((deadline-time)/1000)}s until timeout.`);
+      onProgress(0,`${phase} · checking the bootloader · ${Math.ceil((deadline-time)/1000)}s until timeout.`,{preparing:true});
       if(await readDfuStatus(Math.min(250,deadline-time))===expected)return;
       await delay(Math.max(0,next-now()));
     }
@@ -225,26 +223,28 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   }
   // Confirm support and an idle session before allowing a readiness reply to
   // shorten the wait. A legacy loader simply stays silent on this request.
+  onProgress(0,'Waiting for DFU start…',{preparing:true});
   const bootloaderStatus=await readDfuStatus();
   if(bootloaderStatus&&bootloaderStatus!=='idle')fail('The bootloader already has a DFU operation in progress. Re-enter DFU mode before trying again.');
-  onProgress(0,'Waiting for DFU start…');
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
     // START may have been accepted and triggered an erase even if the host
     // could not write/read or parse its acknowledgement. Keep the connection
     // stable for the estimated erase time, then report the failure.
-    await waitWithProgress(estimatedEraseWait,0,'Preparation unconfirmed; waiting before closing USB');
+    await waitWithProgress(estimatedEraseWait,seconds=>onProgress(0,`Preparation unconfirmed; waiting before closing USB · about ${seconds}s remaining. Keep USB and power connected.`,{preparing:true}));
     throw uncertainFailure(error,'start');
   }
   const preparationDeadline=now()+readinessTimeout;
   if(bootloaderStatus)await waitForDfuStatus('ready-for-init','Preparing DFU',preparationDeadline);
-  else await waitWithProgress(legacyPreparationWait,0,'Preparing DFU flash space · legacy bootloader wait');
+  else await waitWithProgress(legacyPreparationWait,secondsRemaining=>onProgress(0,'Preparing the radio. Writing starts automatically.',{preparing:true,secondsRemaining}));
+  onProgress(0,'Sending firmware metadata…',{preparing:true});
   const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
   await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
   // Some bootloaders validate INIT before erasing. Be sure they can accept
   // payload data as well as the preceding metadata before transmitting it.
   if(bootloaderStatus)await waitForDfuStatus('ready-for-data','Preparing DFU flash space',preparationDeadline);
   else await delay(205);
+  onProgress(0,'Writing DFU');
   for (let offset = 0; offset < pkg.payload.length; offset += 512) {
     const end = Math.min(offset + 512,pkg.payload.length); await send(Uint8Array.from([...words(4),...pkg.payload.subarray(offset,end)]),'data'); acknowledgedBytes=end;
     onProgress(end / pkg.payload.length * .95,'Writing DFU'); if ((offset / 512 + 1) % 8 === 0) await delay(205);
@@ -256,7 +256,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     // acknowledgement parse, or timeout failed. Keep the link and power
     // stable for the full conservative activation interval; the outcome is
     // still unknown and must not be auto-retried.
-    await waitWithProgress(activationWait,.95,'Activation unconfirmed; waiting before closing USB');
+    await waitWithProgress(activationWait,seconds=>onProgress(.95,`Activation unconfirmed; waiting before closing USB · about ${seconds}s remaining. Keep USB and power connected.`));
     throw uncertainFailure(error,'activate');
   }
   const applicationOnly=pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.expert&&pkg.sdSize===0&&pkg.blSize===0&&pkg.appSize===pkg.payload.length&&!/(?:with[-_]bootloader|bootloader[-_]updater|^R_)/i.test(pkg.name||'');

@@ -21,10 +21,11 @@ function transport({startDelay=0,respond=true,drop=()=>false}={}){
 }
 test('a prompt START acknowledgement shows only the flash preparation countdown',async()=>{
   const io=transport({startDelay:100}),labels=[];
-  await flashNrf(io.link,firmware(600*1024),(_value,label)=>labels.push(label),{delay:async()=>{},now:io.now});
-  assert.equal(labels[0],'Waiting for DFU start…');
-  assert.match(labels[1],/^Preparing DFU flash space · legacy bootloader wait · about 14s remaining/);
-  assert.ok(labels.every(label=>!label.includes('until timeout')));
+  await flashNrf(io.link,firmware(600*1024),(_value,label,options)=>labels.push({label,options}),{delay:async()=>{},now:io.now});
+  assert.equal(labels[0].label,'Waiting for DFU start…');
+  assert.match(labels[1].label,/^Preparing the radio/);
+  assert.equal(labels[1].options.secondsRemaining,10);
+  assert.ok(labels.every(({label})=>!label.includes('until timeout')));
 });
 test('the START timeout countdown appears only for a slow acknowledgement and ends when it arrives',async()=>{
   for(const [startDelay,attempts] of [[7000,1],[24000,3]]){
@@ -34,7 +35,7 @@ test('the START timeout countdown appears only for a slow acknowledgement and en
     const countdown=labels.filter(label=>label.includes('until timeout'));
     assert.match(countdown[0],/29s until timeout/);
     assert.equal(countdown.length,startDelay/1000-1);
-    assert.match(labels[labels.indexOf(countdown.at(-1))+1],/^Preparing DFU flash space/);
+    assert.match(labels[labels.indexOf(countdown.at(-1))+1],/^Preparing the radio/);
   }
 });
 test('no START acknowledgement ends the default countdown at 30 seconds and sends no image',async()=>{

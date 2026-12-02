@@ -406,12 +406,19 @@ function syncDfuActivationNotice(transfer){
   }
   if(transfer.reconnect)updateReconnectCallout();
 }
-function renderFlashProgress(value,message,{complete=false,transferAcknowledged=false}={}){
+function renderFlashProgress(value,message,{complete=false,transferAcknowledged=false,preparing=false,secondsRemaining=0}={}){
   const fraction=Number.isFinite(value)?Math.max(0,Math.min(1,value)):0;
   // A transport callback can reach 1 before its final readback or ACK.
   const shown=complete||transferAcknowledged?1:Math.min(.99,fraction);
-  $('flash-progress').value=shown;
-  $('flash-progress-percent').textContent=Math.floor(shown*100)+'%';
+  const bar=$('flash-progress'),percent=$('flash-progress-percent'),countdown=$('flash-progress-countdown');
+  bar.setAttribute('aria-label',preparing?'Firmware preparation in progress':'Firmware transfer progress');
+  if(preparing)bar.removeAttribute('value');
+  else bar.value=shown;
+  percent.hidden=preparing;
+  percent.textContent=Math.floor(shown*100)+'%';
+  countdown.hidden=!preparing||secondsRemaining<=0;
+  countdown.textContent=countdown.hidden?'':`${secondsRemaining}s`;
+  if(!countdown.hidden)countdown.setAttribute('aria-label',`Preparation wait: ${secondsRemaining} ${secondsRemaining===1?'second':'seconds'} remaining`);
   const stage=complete?(state.flashProgress?.completionPhase==='erase'?'Erase utility transfer finished. MeshCore has NOT been installed yet.':'Transfer stage finished. Application startup remains unverified.'):fraction>=1&&!transferAcknowledged?'Finishing the transfer and final checks…':String(message||'Preparing firmware transfer…');
   if($('flash-progress-stage').textContent!==stage){$('flash-progress-stage').textContent=stage;log(stage);}
   if(transferAcknowledged&&state.flashProgress){
@@ -4129,6 +4136,10 @@ async function runQuickSetting(action){
       for(const command of plan.commands){
         settingLabel=action==='wifi-save'?(command.startsWith('set wifi.pwd')?'Wi-Fi password':'Wi-Fi network name'):plan.label;
         assertCurrent();
+        if(plan.secret){
+          const commandName=command.match(/^(?:password|set wifi\.(?:pwd|ssid))(?= |$)/)?.[0]||'Command';
+          log(`> ${commandName} [redacted]`);
+        }else log(`> ${command}`);
         const reply=await (companion?companion.cli(command):link.command(command));assertCurrent();
         const result=commonCliReplyState(reply,command);
         if(result.state!=='complete')fail(result.state==='unsupported'?`“${settingLabel}” is not supported by the running firmware.`:`The firmware did not confirm “${settingLabel}”.`);
@@ -4136,7 +4147,7 @@ async function runQuickSetting(action){
         const acknowledged=action==='wifi-status'||(action==='password'?/^password now:\s*/i.test(result.text):action==='wifi-ota-ap'?!!hotspotUrl:/^OK\b/i.test(result.text));
         if(!acknowledged)fail(`No setting acknowledgment was received for “${settingLabel}”. Check the USB connection and try again.`);
         completed++;
-        // Do not log requests or raw errors. Even non-secret setters can
+        // Do not log raw replies to setters. Even non-secret setters can
         // include a secret in an unexpected reply from the application.
         log(action==='wifi-status'?`Wi-Fi status: ${result.text}`:`${plan.label}: command accepted.`);
       }

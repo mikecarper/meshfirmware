@@ -1088,7 +1088,16 @@ test('large flashing progress appears only for the scoped write and waits for fi
   ui.evaluate("progress(.4,'Capturing backup');");assert.equal(dialog.open,undefined);assert.equal(ui.evaluate('state.flashProgress'),null);
   let finish;ui.context.transfer=()=>new Promise(resolve=>{finish=resolve;});const pending=ui.evaluate("withFlashProgress('exact-firmware.zip','Preparing DFU',transfer);");
   assert.equal(dialog.open,true);assert.equal(ui.elements.get('flash-progress-file').textContent,'exact-firmware.zip');assert.equal(ui.elements.get('flash-progress-percent').textContent,'0%');assert.deepEqual(nextHighlight(ui),[]);
+  const bar=ui.elements.get('flash-progress'),percent=ui.elements.get('flash-progress-percent'),countdown=ui.elements.get('flash-progress-countdown');
+  bar.setAttribute('value','0');
+  ui.evaluate("progress(0,'Preparing the radio. Writing starts automatically.',{preparing:true,secondsRemaining:10});");
+  assert.equal(bar.getAttribute('value'),null);assert.equal(percent.hidden,true);assert.equal(countdown.hidden,false);assert.equal(countdown.textContent,'10s');
+  ui.evaluate("progress(0,'Preparing the radio. Writing starts automatically.',{preparing:true,secondsRemaining:9});");
+  assert.equal(countdown.textContent,'9s');assert.equal(ui.elements.get('log').textContent.match(/Preparing the radio/g)?.length,1);
+  ui.evaluate("progress(0,'Sending firmware metadata…',{preparing:true});");
+  assert.equal(countdown.hidden,true);assert.equal(percent.hidden,true);assert.equal(bar.getAttribute('value'),null);
   ui.evaluate("progress(.25,'Writing DFU');");assert.equal(ui.elements.get('flash-progress').value,.25);assert.equal(ui.elements.get('flash-progress-percent').textContent,'25%');assert.equal(ui.elements.get('flash-progress-stage').textContent,'Writing DFU');
+  assert.equal(percent.hidden,false);assert.equal(countdown.hidden,true);assert.equal(bar.getAttribute('aria-label'),'Firmware transfer progress');
   ui.evaluate("progress(1,'Writing + verifying application');");assert.equal(ui.elements.get('flash-progress-percent').textContent,'99%');assert.match(ui.elements.get('flash-progress-stage').textContent,/final checks/);assert.equal(dialog.open,true);
   ui.elements.get('flash-progress-close').onclick();assert.equal(dialog.open,true,'Close cannot dismiss a transfer without acknowledgement');
   ui.evaluate("progress(1,'Activating firmware. Keep USB and power connected until Done.',{transferAcknowledged:true});");
@@ -4163,6 +4172,7 @@ test('secret quick setters never display echoed credentials or raw secret errors
     ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){if(failAt==='close')throw Error(secret);}async command(command){ui.calls.push(command);if(failAt==='throw')throw Error('bad '+secret);return failAt==='reply'?'Error: '+secret:'password now: '+secret;}};
     await ui.elements.get('quick-password-save').onclick();
     for(const id of ['notice','log','quick-settings-status']){assert.ok(!ui.elements.get(id).textContent.includes(secret),id);assert.ok(!ui.elements.get(id).textContent.includes('PRIVATE_WIFI'),id);}
+    assert.match(ui.elements.get('log').textContent,/^> password \[redacted\]$/m);
     assert.equal(ui.elements.get('quick-admin-password').value,'');assert.equal(ui.elements.get('quick-wifi-password').value,'');
     for(const field of ['quick-admin-password','quick-wifi-password'])assert.equal(ui.elements.get(field).getAttribute('type'),'password');
     for(const toggle of ['quick-admin-password-toggle','quick-wifi-password-toggle'])assert.equal(ui.elements.get(toggle).getAttribute('aria-pressed'),'false');
@@ -4220,6 +4230,7 @@ test('quick setters require positive firmware acknowledgments rather than unsoli
 test('quick-setting unsupported replies are not reported as saved and Wi-Fi status appears in the console',async()=>{
   const ui=await quickSettingsWorkbench();ui.context.SerialLink=class{async open(){}async close(){}async command(command){ui.calls.push(command);return command==='get wifi.status'?'> wifi.status on, ip=192.0.2.1':'Unknown command';}};
   await ui.elements.get('quick-logging-off').onclick();assert.match(ui.elements.get('notice').textContent,/USB logging off.*not supported/);assert.doesNotMatch(ui.elements.get('log').textContent,/command accepted/);
+  assert.match(ui.elements.get('log').textContent,/^> set usb\.logging off\nStopped: /m);
   await ui.elements.get('quick-wifi-status').onclick();assert.match(ui.elements.get('log').textContent,/192\.0\.2\.1/);assert.match(ui.elements.get('notice').textContent,/shown in the console/);
 });
 
@@ -4230,6 +4241,7 @@ test('a Wi-Fi save failure identifies the rejected field without exposing submit
     await ui.elements.get('quick-wifi-save').onclick();
     assert.ok(ui.elements.get('notice').textContent.includes(field));
     for(const id of ['notice','log','quick-settings-status'])assert.doesNotMatch(ui.elements.get(id).textContent,/PrivateSSID|PrivatePassword/);
+    assert.ok(ui.elements.get('log').textContent.includes(`> ${commandPrefix} [redacted]`));
   }
 });
 
