@@ -2737,6 +2737,84 @@ async function backupJsonWorkbench(){
   return {...ui,native,sentinel,downloads,stored};
 }
 
+async function connectedRepeaterBackupWorkbench(){
+  const ui=await backupJsonWorkbench();
+  const item=xiaoRepeaterItem({hardware:'Heltec Mesh Node T096',provider:'Keymind Cascade',name:'Heltec_t096_repeater-reduced-ota-v1.18.0.2.zip'});
+  const publicKey='11'.repeat(32);
+  ui.context.inventory=[item];ui.context.pkg=fakePackage();
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+  ui.elements.get('auto-detect-board').checked=true;
+  ui.elements.get('backup-role').value='auto';
+  ui.context.detectApplication=async()=>{
+    ui.calls.push('identify');
+    return {firmwareFamily:'meshcore',role:'common-cli',catalogRole:'repeater',model:'Heltec T096',publicKey,version:item.version};
+  };
+  ui.context.verifyBackup=archive=>archive.payload;
+  ui.context.prepareSelectedFirmware=async()=>{
+    ui.calls.push('load-firmware');
+    ui.evaluate('state.pkg=pkg;state.generation++;');
+    await ui.evaluate('ensureBackup()');
+  };
+  ui.context.choose=async title=>{
+    assert.equal(title,'Save settings backup?');
+    ui.calls.push('save-prompt');
+    assert.equal(ui.downloads.length,0);
+    return 'save';
+  };
+  ui.evaluate('state.items=inventory;filterCatalog();');
+  return {...ui,archive:{payload:{role:'common-cli',publicKey}}};
+}
+
+test('USB detection stages the repeater settings and a Review click reuses the completed backup',async()=>{
+  const ui=await connectedRepeaterBackupWorkbench();let finishCapture;
+  ui.context.backupCommonCli=async()=>{
+    ui.calls.push('read-backup');
+    await new Promise(resolve=>{finishCapture=resolve;});
+    return ui.archive;
+  };
+  const connection=ui.elements.get('select-port').onclick();
+  for(let turn=0;!finishCapture&&turn<45;turn++)await Promise.resolve();
+  assert.equal(typeof finishCapture,'function');
+  assert.equal(ui.elements.get('hardware').value,'Heltec Mesh Node T096');
+  assert.match(ui.elements.get('progress-label').textContent,/Reading settings backup/);
+  assert.equal(ui.elements.get('flash').disabled,false);
+  assert.equal(ui.elements.get('backup-json').value,'');
+  assert.equal(ui.downloads.length,0);
+  const review=ui.elements.get('flash').onclick();
+  assert.match(ui.elements.get('progress-label').textContent,/Finishing.*before review/);
+  assert.equal(ui.elements.get('flash').disabled,true);
+  assert.ok(!ui.calls.includes('load-firmware'));
+  finishCapture();await connection;await review;
+  assert.equal(ui.calls.filter(call=>call==='read-backup').length,1);
+  assert.equal(ui.calls.filter(call=>call==='identify').length,1);
+  assert.deepEqual(ui.calls.slice(-3),['close','load-firmware','save-prompt']);
+  assert.equal(ui.downloads.length,1);
+  assert.ok(!ui.stored.some(([,value])=>value.includes(ui.sentinel)));
+});
+
+test('a failed early settings read retries on Review and a disconnected device cancels the queued review',async()=>{
+  for(const disconnect of [false,true]){
+    const ui=await connectedRepeaterBackupWorkbench();let finishCapture,reads=0;
+    ui.context.backupCommonCli=async()=>{
+      if(++reads===1){
+        await new Promise(resolve=>{finishCapture=resolve;});
+        if(!disconnect)throw Error('Temporary connection failure');
+      }
+      return ui.archive;
+    };
+    const connection=ui.elements.get('select-port').onclick();
+    for(let turn=0;!finishCapture&&turn<45;turn++)await Promise.resolve();
+    assert.equal(typeof finishCapture,'function');
+    const review=ui.elements.get('flash').onclick();
+    if(disconnect)ui.serialEvents.disconnect({port:ui.port});
+    finishCapture();await connection;await review;
+    assert.equal(reads,disconnect?1:2);
+    assert.equal(ui.calls.includes('load-firmware'),!disconnect);
+    assert.equal(ui.downloads.length,disconnect?0:1);
+    if(disconnect)assert.equal(ui.evaluate('state.backup'),null);
+  }
+});
+
 test('validated backup JSON is byte-identical to its download, kept as safe text and never automatically copied or persisted',async()=>{
   const ui=await backupJsonWorkbench();let clipboardWrites=0;ui.context.navigator.clipboard={writeText:async()=>{clipboardWrites++;}};
   await ui.elements.get('backup').onclick();
