@@ -122,12 +122,21 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   }
   async function send(payload,stage) {
     sequence = (sequence + 1) & 7; const packet = hciPacket(payload, sequence);
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const attempts=3,startDeadline=stage==='start'?now()+attempts*ackTimeoutMs:Infinity;
+    let secondsShown=null;
+    for (let attempt = 0; attempt < attempts && now()<startDeadline; attempt++) {
       // Match the native CLI's bounded ten-second allowance for old
       // single-bank bootloaders which erase before acknowledging START.
-      await link.write(packet); const until = now() + ackTimeoutMs;
-      while (now() < until) {
-        receive.push(...await link.read(100)); if (receive.length > 4096) fail('DFU reply limit exceeded.');
+      await link.write(packet); const until = Math.min(now()+ackTimeoutMs,startDeadline);
+      for(let time=now();time<until;time=now()){
+        if(stage==='start'){
+          const seconds=Math.ceil((startDeadline-time)/1000);
+          if(seconds!==secondsShown){
+            secondsShown=seconds;
+            onProgress(0,`Waiting for DFU start · up to ${seconds}s remaining.`);
+          }
+        }
+        receive.push(...await link.read(Math.min(100,until-time))); if (receive.length > 4096) fail('DFU reply limit exceeded.');
         for (;;) {
           const start = receive.indexOf(0xc0); if (start < 0) { receive = []; break; }
           if (start > 0) receive.splice(0,start);
@@ -160,7 +169,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     await waitWithProgress(eraseWait,0,'Preparation unconfirmed; waiting before closing USB');
     throw uncertainFailure(error,'start');
   }
-  await waitWithProgress(eraseWait,0,'Preparing DFU');
+  await waitWithProgress(eraseWait,0,'Preparing DFU flash space');
   const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
   await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
   await delay(205);
