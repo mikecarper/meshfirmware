@@ -30,7 +30,7 @@ test('DFU reports 100% as soon as STOP is acknowledged and keeps the full activa
   for(const length of [256,128*1024,900*1024]){
     const pkg=firmware(length),io=transport(),pages=Math.ceil(length/4096)+1;
     const eraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7))),activationWait=eraseWait+Math.ceil(pages*204.8),chunks=Math.ceil(length/512);
-    const preparationSeconds=50,preparationWait=preparationSeconds*1000;
+    const preparationSeconds=60,preparationWait=preparationSeconds*1000;
     const total=preparationWait+205+Math.floor(chunks/8)*205+205+activationWait;
     await flashNrf(io.link,pkg,io.onProgress,{delay:io.delay});
     const writes=io.events.filter(event=>event.type==='write');

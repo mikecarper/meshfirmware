@@ -176,7 +176,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     }
   }
   const pages=Math.ceil(pkg.payload.length/4096)+1;
-  const preparationWait=50000;
+  const preparationWait=60000;
   const estimatedEraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7)));
   const activationWait=estimatedEraseWait+Math.ceil(pages*204.8);
   onProgress(0,'Waiting for DFU start…');
@@ -188,6 +188,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     await waitWithProgress(estimatedEraseWait,0,'Preparation unconfirmed; waiting before closing USB');
     throw uncertainFailure(error,'start');
   }
+  // Legacy serial DFU acknowledges START without a separate erase-ready signal.
   await waitWithProgress(preparationWait,0,'Preparing DFU flash space');
   const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
   await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
