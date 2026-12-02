@@ -25,7 +25,7 @@ import { backupCoverage } from './backup-coverage.js';
 import { commonCliRestorePreview, restoreCommonCli, commonCliReplyState } from './common-cli.js';
 import { quickSettingPlan, quickHotspotUrl } from './quick-settings.js';
 import { advertisedPoint, nodeSetupSteps, nodeSetupReadback, nodeSetupMatches, nodeSetupValue, saveCompanionLocation } from './node-setup.js';
-import { syncVerifiedRadioClock } from './radio-clock.js';
+import { getNetworkClock, checkRadioClock, syncRadioClock } from './radio-clock.js';
 import { mountMeshCoreKeygen } from './meshcore-keygen-ui.js';
 import { assessBoard, rakFamily, endfIdentity } from './board-safety.js';
 import { assessFirmwareBoard } from './firmware-board.js';
@@ -1604,7 +1604,10 @@ async function detectSelectedBoard() {
   const port=state.port,generation=state.generation;clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.device=null;state.boardDetected=false;state.backupApproved=null;
   notice('Reading the node’s USB identity. Keep the radio connected. No reset or firmware write is sent.');
   try {
-    await linkOperation(readApplication,{onOpenRetry:(attempt,total)=>notice(`USB port didn’t open. Retrying the selected port (${attempt} of ${total})…`)});
+    await linkOperation(async link=>{
+      const device=await readApplication(link);
+      await checkConnectedRadioClock(link,device);
+    },{onOpenRetry:(attempt,total)=>notice(`USB port didn’t open. Retrying the selected port (${attempt} of ${total})…`)});
   }
   catch(error){
     if(state.port===port&&state.generation===generation){
@@ -2685,18 +2688,8 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
     assertCurrent();
     await applyQueuedRadioSettings(link,device,expected,port,generation,mc,automaticApproval);
     assertCurrent();
-    if(port&&!automaticApproval){
-      try{
-        const synchronized=await syncVerifiedRadioClock({
-          companion:mc?new MeshCore(link,{timeoutMs:1500}):null,
-          command:command=>link.command(command,800,{framedReply:true}),assertCurrent
-        });
-        if(synchronized)log('Radio clock synchronized to the browser.');
-      }catch{
-        assertCurrent();
-        log('Radio clock could not be synchronized.');
-      }
-    }
+    if(port&&!automaticApproval)await checkConnectedRadioClock(link,device,{synchronize:true,assertCurrent});
+    assertCurrent();
   }finally{await link.close();}
   assertCurrent();
   if(automaticApproval&&state.migrationApproval!==automaticApproval)fail('Automatic continuation was stopped; startup verification remains available manually.');
@@ -4200,8 +4193,101 @@ async function withLiveRadioSettings(callback){
       assertCurrent();return reply;
     };
     const report=message=>{assertCurrent();state.quickSettingsMessage={port,generation,text:message};notice(message);};
-    await callback({device,companion,request,isCurrent,assertCurrent,report});
+    await callback({device,companion,request,isCurrent,assertCurrent,report,link});
   });
+}
+function supportsRadioClock(device){
+  return ['common-cli','companion'].includes(device?.role)&&!isNonMeshCore(device)&&!isRunningWadameshTak(device);
+}
+function clockOptions(link,device,networkClock,assertCurrent){
+  return {
+    companion:device.role==='companion'?new MeshCore(link,{timeoutMs:1500}):null,
+    command:command=>link.command(command,800,{framedReply:true}),assertCurrent,networkClock,
+  };
+}
+async function checkConnectedRadioClock(link,device,{synchronize=false,assertCurrent}={}){
+  if(!supportsRadioClock(device))return;
+  const port=state.port,generation=state.generation;
+  const current=()=>state.port===port&&state.generation===generation&&state.device===device;
+  const assertClockCurrent=assertCurrent||(()=>{if(!current())fail('The selected radio changed during the clock check.');});
+  if(state.quickClockReconnect)state.quickClockReconnect=null;
+  try{
+    const networkClock=await getNetworkClock();
+    const options=clockOptions(link,device,networkClock,assertClockCurrent);
+    const result=await (synchronize?syncRadioClock(options):checkRadioClock(options));
+    if(current())state.quickClock={port,device,...result};
+    if(result.status==='synced')log('Radio clock synchronized to network time.');
+  }catch(error){
+    if(current())state.quickClock={port,device,status:'retry',message:error.message};
+  }
+}
+async function requestRadioClockReset(link,device,assertCurrent){
+  assertCurrent();
+  const pending={port:state.port,device};
+  let reply;
+  try{
+    reply=await link.command('clkreboot',1000,{framedReply:true,onWritten:()=>{
+      state.quickClockReconnect=pending;
+      log('> clkreboot');
+    }});
+  }catch(error){
+    // A successful reset can drop USB before the read completes.
+    if(state.quickClockReconnect!==pending||state.port===pending.port&&pending.port.connected!==false){
+      if(state.quickClockReconnect===pending)state.quickClockReconnect=null;
+      throw error;
+    }
+  }
+  const response=cleanCliReply(reply,'clkreboot');
+  if(response&&!/^OK(?:[ .-]|$)/i.test(response)){
+    state.quickClockReconnect=null;
+    fail('The firmware rejected the clock reset command.');
+  }
+  notice('Clock reset requested. Reconnect the same node over USB, then select Sync clock.');
+}
+async function runQuickClock(resetRequested){
+  const port=state.port,generation=state.generation;
+  try{
+    const networkClock=await getNetworkClock();
+    await withLiveRadioSettings(async({link,device,assertCurrent})=>{
+      if(!supportsRadioClock(device))fail('Clock sync requires a supported MeshCore application.');
+      const options=clockOptions(link,device,networkClock,assertCurrent);
+      const checked=await checkRadioClock(options);
+      state.quickClock={port:state.port,device,...checked};
+      if(checked.status==='ahead'&&resetRequested&&device.role==='common-cli'){
+        await requestRadioClockReset(link,device,assertCurrent);
+      }else if(checked.status==='behind'){
+        const result=await syncRadioClock(options,checked);
+        state.quickClock={port:state.port,device,...result};
+        log('Radio clock synchronized to network time.');
+      }
+    });
+  }catch(error){
+    if(port&&state.port===port&&state.generation===generation&&!state.quickClockReconnect)state.quickClock={port,device:state.device,status:'retry',message:error.message};
+    throw error;
+  }
+}
+function quickClockResult(){
+  return state.quickClock?.port===state.port&&state.quickClock?.device===state.device?state.quickClock:null;
+}
+function updateQuickClockControls(blocked,wadamesh){
+  const button=$('quick-clock-sync'),status=$('quick-clock-status');
+  const result=quickClockResult(),ahead=result?.status==='ahead';
+  const reset=ahead&&state.device?.role==='common-cli';
+  const synchronized=['in-sync','synced'].includes(result?.status);
+  const reconnect=state.quickClockReconnect;
+  const awaitingReconnect=reconnect&&(!state.port||state.port===reconnect.port&&state.device===reconnect.device);
+  $('quick-clock').hidden=wadamesh||!!state.device&&!supportsRadioClock(state.device);
+  button.textContent=synchronized?'Clock is already in sync':reset?'Reset clock & reboot':'Sync clock';
+  button.disabled=blocked||wadamesh||synchronized||!!awaitingReconnect;
+  const precision=result?.precision==='minute'?' The firmware reports hours and minutes.':'';
+  status.textContent=awaitingReconnect?'Clock reset requested. Reconnect the same node over USB, then select Sync clock.'
+    :result?.message?result.message
+    :reset?'The node clock is ahead. Resetting it restarts the node. Reconnect the same node and select Sync clock to set the time.'+precision
+    :ahead?'The node clock is ahead. This Companion firmware has no USB clock reset command.'
+    :result?.status==='synced'?'Clock set and checked against network time.'+precision
+    :synchronized?'The node clock agrees with network time within the firmware’s precision.'+precision
+    :result?.status==='behind'?'The node clock is behind network time.'+precision
+    :state.port?'Checks the node against network time.':'Connect the node’s application USB port to sync its clock.';
 }
 function invalidateSetupBackup(){
   discardEarlyUsbBackup();
@@ -4281,6 +4367,7 @@ function updateQuickSettingsControls(){
   $('quick-wifi-controls').hidden=hideWifi;
   $('quick-wifi-network').hidden=hideWifi;
   const setupDevice=state.device||lastDevice,wadamesh=wadameshConfigTargetCurrent(state.wadameshConfigTarget);
+  updateQuickClockControls(blocked,wadamesh);
   $('quick-node-location').hidden=wadamesh;
   $('quick-owner-settings').hidden=wadamesh||setupDevice?.role!=='common-cli';
   $('quick-cascadia-settings').hidden=wadamesh||setupDevice?.catalogRole!=='repeater';
@@ -4298,6 +4385,7 @@ function updateQuickSettingsControls(){
   $('quick-settings-status').textContent=state.busy?'Working… Keep USB connected.':quickSettingsBlocked()?'Finish the current flash or USB handoff before changing settings.':!state.port?'Connect the radio’s application USB port to change settings.':isNonMeshCore()?'These settings require a running MeshCore application.':bootloader?'Settings are unavailable on this DFU port. Choose the application USB port.':message?.port===state.port&&message.generation===state.generation?message.text:'Buttons send settings over USB. Unsupported features are reported by the firmware.';
 }
 $('quick-node-map-toggle').onclick=toggleNodeLocationMap;
+$('quick-clock-sync').onclick=()=>operation(()=>runQuickClock(quickClockResult()?.status==='ahead'),{scrollNextStep:false});
 $('quick-node-map-center').onclick=()=>nodeLocationMap?.useCenter();
 for(const [control,action] of [['quick-node-location-save','location'],['quick-owner-save','owner'],['quick-cascadia-apply','cascadia']])$(control).onclick=()=>operation(()=>saveQuickNodeSetup(action));
 $('quick-radio-preset').onchange=()=>{commonPresetChosen=true;updateQuickSettingsControls();};

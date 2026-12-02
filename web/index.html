@@ -253,6 +253,11 @@
         <div id="quick-wifi-network" class="quick-setting quick-wifi-network"><h3>Wi-Fi network</h3><div class="quick-network-fields"><div><label for="quick-wifi-ssid">Network name (SSID)</label><input id="quick-wifi-ssid" type="text" maxlength="31" autocomplete="off" data-lock></div><div><label for="quick-wifi-password">Wi-Fi password</label><div class="password-field"><input id="quick-wifi-password" type="password" maxlength="63" autocomplete="new-password" aria-describedby="quick-wifi-password-hint" data-lock><button id="quick-wifi-password-toggle" class="secondary" type="button" aria-controls="quick-wifi-password" aria-pressed="false" aria-label="Show Wi-Fi password">Show</button></div><p id="quick-wifi-password-hint" class="hint">Leave blank to keep the saved password.</p></div></div><div class="inline-actions"><button id="quick-wifi-save" class="secondary" type="button" data-lock disabled>Save Wi-Fi network</button></div></div>
       </div>
       <p class="hint">These buttons keep passwords out of the console.</p>
+      <section id="quick-clock" class="radio-defaults" aria-labelledby="quick-clock-title">
+        <h3 id="quick-clock-title">Node clock</h3>
+        <button id="quick-clock-sync" class="secondary" type="button" aria-describedby="quick-clock-status" data-lock disabled>Sync clock</button>
+        <p id="quick-clock-status" class="hint" role="status" aria-live="polite">Connect the node’s application USB port to sync its clock.</p>
+      </section>
       <details id="meshcore-keygen" class="radio-defaults">
         <summary>Generate a MeshCore identity key</summary>
         <label for="meshcore-key-prefix">Public key prefix (optional)</label>

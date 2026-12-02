@@ -49,6 +49,7 @@ import {postFlashBleAdvice} from '../src/post-flash-advice.js';
 import {browserTimezonePresetSuggestions} from '../src/timezone-presets.js';
 import {ipLocationPresetSuggestions} from '../src/radio-presets.js';
 import {advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation} from '../src/node-setup.js';
+import {checkRadioClock,syncRadioClock} from '../src/radio-clock.js';
 import {hashtagChannel} from '../src/wadamesh-contacts-settings.js';
 import {gzipSync} from 'node:zlib';
 import {zipSync} from 'fflate';
@@ -103,7 +104,8 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.petPanel=()=>({controls(){}});
   context.readerPanel=()=>({controls(){}});
   Object.assign(context,{advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation});
-  context.syncVerifiedRadioClock=async()=>false;
+  context.getNetworkClock=async()=>{throw Error('Network time unavailable in this fixture.');};
+  Object.assign(context,{checkRadioClock,syncRadioClock});
   context.mountMeshCoreKeygen=()=>{};
   vm.runInContext(source,context);
   return {context,elements,calls,port,serialEvents,windowEvents,presetVisibility,publishIpLocation,evaluate:code=>vm.runInContext(code,context)};
@@ -4166,6 +4168,39 @@ async function quickSettingsWorkbench(device={role:'common-cli',publicKey:'11'.r
   ui.evaluate('state.port=selectedPort;state.device=quickDevice;controls();');
   return ui;
 }
+
+test('connected node clock offers a reset only when ahead, then requires a new USB check',async()=>{
+  const ui=await quickSettingsWorkbench();
+  const epoch=Date.UTC(2026,11,2,16,32,27);
+  ui.context.getNetworkClock=async()=>()=>({earliest:epoch,latest:epoch});
+  let clock='16:34 - 2/12/2026 UTC';
+  ui.context.SerialLink.prototype.command=async (command,_timeout,options)=>{
+    ui.calls.push(command);
+    if(command==='clock')return clock;
+    if(command==='clkreboot'){
+      options.onWritten();
+      ui.evaluate('disconnectSelectedPort()');
+      throw Error('Port closed during reboot');
+    }
+    assert.equal(command,`time ${epoch/1000}`);
+    clock='16:32 - 2/12/2026 UTC';
+    return 'OK - clock set: '+clock;
+  };
+  await ui.evaluate('operation(detectSelectedBoard)');
+  assert.equal(ui.elements.get('quick-clock-sync').textContent,'Reset clock & reboot');
+  assert.ok(!ui.calls.includes('clkreboot'));
+  await ui.elements.get('quick-clock-sync').onclick();
+  assert.equal(ui.calls.filter(command=>command==='clkreboot').length,1);
+  assert.match(ui.elements.get('quick-clock-status').textContent,/Reconnect the same node.*Sync clock/);
+  assert.equal(ui.elements.get('quick-clock-sync').disabled,true);
+  clock='16:28 - 2/12/2026 UTC';
+  ui.evaluate('state.port=selectedPort');
+  await ui.evaluate('operation(detectSelectedBoard)');
+  assert.equal(ui.elements.get('quick-clock-sync').disabled,false);
+  await ui.elements.get('quick-clock-sync').onclick();
+  assert.equal(ui.elements.get('quick-clock-sync').textContent,'Clock is already in sync');
+  assert.equal(ui.elements.get('quick-clock-sync').disabled,true);
+});
 
 test('Cascadia defaults review keeps 83 hours, disables zero-hop adverts and sets three-byte hashes',async()=>{
   const ui=await quickSettingsWorkbench({role:'common-cli',catalogRole:'repeater',publicKey:'11'.repeat(32)});
