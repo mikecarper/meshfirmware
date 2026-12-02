@@ -355,8 +355,8 @@ function applicationDetectionProgress(assertCurrent,{afterNrfTransfer=false}={})
   const showMessage=message=>{notice(message);$('progress-label').textContent=message;if($('flash-progress-dialog').open)$('flash-progress-stage').textContent=message;};
   const onProgress=({stage,elapsedSeconds=0,timeoutSeconds=25})=>{
     if(state.applicationDetection!==detection)return;assertCurrent();
-    const startup=stage==='startup',meshtastic=stage==='meshtastic',timed=startup||meshtastic;
-    $('detection-status').hidden=false;$('detection-stage').textContent=startup?'Waiting for radio startup…':meshtastic?'Checking Meshtastic…':'Checking MeshCore…';
+    const opening=stage==='opening',startup=stage==='startup',meshtastic=stage==='meshtastic',timed=opening||startup||meshtastic;
+    $('detection-status').hidden=false;$('detection-stage').textContent=opening?'Retrying the selected application USB port…':startup?'Waiting for radio startup…':meshtastic?'Checking Meshtastic…':'Checking MeshCore…';
     $('detection-timer').hidden=!timed;$('detection-timer').textContent=timed?`${elapsedSeconds}s / ${timeoutSeconds}s`:'';
     if(timed)$('detection-timer').setAttribute('aria-label',`${elapsedSeconds} seconds elapsed; ${timeoutSeconds} second ${startup?'startup readiness ':''}limit`);
     else $('detection-timer').removeAttribute('aria-label');
@@ -1011,6 +1011,17 @@ function disconnectSelectedPort(){
   if(!state.handoff&&!state.recovery&&!state.migration){state.device=null;state.backupApproved=null;}
   $('port-status').textContent='Disconnected';log('Selected USB port disconnected. No different port will be substituted.');controls();
 }
+async function openApplicationLink(link,port,generation,retryOpen=null){
+  if(!retryOpen)return link.open(115200,{application:true});
+  const opening={port,generation,disconnected:port.connected===false};
+  openingApplication=opening;
+  try {
+    await link.open(115200,{application:true,retryOpen});
+  } finally {
+    openingApplication=null;
+    if(opening.disconnected&&state.port===port&&state.generation===generation)disconnectSelectedPort();
+  }
+}
 async function linkOperation(callback,{onOpenRetry}={}) {
   if(state.migration) fail('A partition migration is pending. Application commands and backups are blocked until its final firmware write is verified.');
   if(state.recovery) fail('Finish the pending nRF52 recovery before opening application commands.');
@@ -1019,16 +1030,7 @@ async function linkOperation(callback,{onOpenRetry}={}) {
   if (dfuIds.has(portId(state.port)) || $('already-bootloader').checked || currentManualNrfDfu() || currentAcknowledgedNrfDfu()) fail('Backup/application commands cannot run on a selected DFU port. Choose the running application port instead.');
   const port=state.port,generation=state.generation,assertCurrent=()=>{if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while opening the application. Re-select and detect again.');};
   await closeEsp();assertCurrent();const link = new SerialLink(port);
-  const opening=onOpenRetry?{port,generation,disconnected:port.connected===false}:null;
-  if(opening)openingApplication=opening;
-  try {
-    await link.open(115200,{application:true,retryOpen:opening?{assertCurrent,onRetry:onOpenRetry}:null});
-  } finally {
-    if(opening){
-      openingApplication=null;
-      if(opening.disconnected&&state.port===port&&state.generation===generation)disconnectSelectedPort();
-    }
-  }
+  await openApplicationLink(link,port,generation,onOpenRetry?{assertCurrent,onRetry:onOpenRetry}:null);
   try { assertCurrent();return await callback(link); } finally { await link.close(); }
 }
 function confirmationActionLabel(action,pkg=null,plan=null) {
@@ -2611,8 +2613,23 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   if(expected.startupAdvice)notice('Checking the new application. '+expected.startupAdvice);
   await closeEsp();const port=state.port,generation=state.generation,link=new SerialLink(port),slotBinding=JSON.stringify(expected.espSlot??null);let device,version,layout,legacyLayout=false;
   const assertCurrent=()=>{if(state.port!==port||state.generation!==generation||state.verification!==expected)fail('Application port changed during verification.');if(JSON.stringify(expected.espSlot??null)!==slotBinding)fail('Single-slot verification target changed during verification.');};
+  const openingProgress=!port||automaticApproval||automaticReconnect?null:applicationDetectionProgress(assertCurrent);
+  const openTimeoutMs=30000;
+  let lastRetrySecond=-1;
+  const retryOpen=openingProgress&&{
+    assertCurrent,timeoutMs:openTimeoutMs,
+    onRetry:(_attempt,_total,elapsedMs)=>{
+      const elapsedSeconds=Math.floor(elapsedMs/1000);
+      if(elapsedSeconds===lastRetrySecond)return;
+      lastRetrySecond=elapsedSeconds;
+      openingProgress.onProgress({stage:'opening',elapsedSeconds,timeoutSeconds:openTimeoutMs/1000});
+    }
+  };
   try {
-    try{await link.open(115200,{application:true});assertCurrent();device=await readApplication(link,{verification:expected});}
+    try{
+      await openApplicationLink(link,port,generation,retryOpen).finally(()=>openingProgress?.finish());
+      assertCurrent();device=await readApplication(link,{verification:expected});
+    }
     catch(error){
       // Only read-only startup readiness may be retried. Never retry an access
       // denial, a reset/write, or a responding application's failed proof.

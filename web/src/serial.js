@@ -30,11 +30,13 @@ function completeFramedReply(reply,command){
 
 export class SerialLink {
   constructor(port) { this.port = port; this.buffer = []; this.error = null; this.reader = null; this.readTask = null; this.startupEvidence = null; }
-  async open(baudRate = 115200,{application=false,delay=sleep,retryOpen=null}={}) {
+  async open(baudRate = 115200,{application=false,delay=sleep,retryOpen=null,now=Date.now}={}) {
     if(typeof delay!=='function')fail('Invalid serial startup delay.');
     const uartApplication=application&&chooseConnection({usbInfo:this.port?.getInfo?.()||{}}).source==='uart-usb';
     this.buffer.length=0; this.error=null;this.startupEvidence=null;
-    const retryLimit=10;
+    const retryInterval=250,retryTimeout=retryOpen?.timeoutMs;
+    const retryLimit=retryTimeout===undefined?10:Math.ceil(retryTimeout/retryInterval);
+    const retryStarted=retryTimeout===undefined?null:now();
     for(let retries=0;;retries++){
       retryOpen?.assertCurrent();
       try {
@@ -43,9 +45,11 @@ export class SerialLink {
       } catch(error) {
         if(!retryOpen||error?.name!=='NetworkError')throw error;
         retryOpen.assertCurrent();
-        if(retries===retryLimit)throw new Error(`The selected USB port could not be opened after ${retryLimit} retries. Check the USB connection and close any other app or tab using the port, then select it again.`,{cause:error});
-        retryOpen.onRetry(retries+1,retryLimit);
-        await delay(250);
+        const elapsedMs=retryStarted===null?retries*retryInterval:now()-retryStarted;
+        const remainingMs=retryTimeout===undefined?retryInterval:retryTimeout-elapsedMs;
+        if(retries===retryLimit||remainingMs<=0)throw new Error(`The selected USB port could not be opened after ${retries} retries. Check the USB connection and close any other app or tab using the port, then select it again.`,{cause:error});
+        retryOpen.onRetry(retries+1,retryLimit,elapsedMs);
+        await delay(Math.min(retryInterval,remainingMs));
       }
     }
     try {

@@ -1793,6 +1793,57 @@ test('reselecting the fresh nRF52 application port waits for startup on the conf
   assert.deepEqual(ui.calls,['open','close','open','ver','close']);
 });
 
+test('Verify shows the USB retry timer and checks startup on the selected port as soon as it opens',async()=>{
+  for(const scenario of ['slow-open','timeout','permission']){
+    const ui=workbench();await Promise.resolve();
+    const key='11'.repeat(32),timers=new Set();
+    const port={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x8029}),async setSignals(){},async close(){}};
+    const otherPort={getInfo:port.getInfo,async open(){assert.fail('Never retry a substitute port');}};
+    let attempts=0,checks=0,elapsedMs=0;
+    port.open=async()=>{
+      attempts++;
+      if(scenario==='permission')throw new DOMException('Permission refused','NotAllowedError');
+      if(attempts===1&&scenario==='slow-open')ui.serialEvents.disconnect({port});
+      if(scenario==='timeout'||attempts<18)throw new DOMException('Failed to open serial port.','NetworkError');
+      port.readable=new ReadableStream();
+    };
+    ui.context.navigator.serial.requestPort=async()=>port;
+    ui.context.SerialLink=class extends SerialLink{
+      constructor(selected){assert.equal(selected,port);super(selected);}
+      open(baud,options){return super.open(baud,{...options,now:()=>elapsedMs,delay:async ms=>{
+        assert.equal(ms,250);
+        elapsedMs+=ms;
+        assert.equal(ui.evaluate('state.port'),port);
+        assert.equal(ui.elements.get('detection-status').hidden,false);
+        assert.match(ui.elements.get('detection-stage').textContent,/Retrying the selected application USB port/);
+        timers.add(ui.elements.get('detection-timer').textContent);
+        if(attempts===1)ui.serialEvents.connect({port:otherPort});
+        if(attempts===17&&scenario==='slow-open')ui.serialEvents.connect({port});
+      }});}
+      async command(command){assert.equal(command,'ver');return 'v1.18.0.2';}
+    };
+    ui.context.detectApplication=async()=>{
+      checks++;
+      return {role:'common-cli',catalogRole:'repeater',model:'Heltec T096',publicKey:key};
+    };
+    ui.context.expected={architecture:'nrf52',sha256:'a'.repeat(64),name:'Heltec_t096_repeater.zip',role:'common-cli',version:'v1.18.0.2',publicKey:key};
+    ui.evaluate('state.verification=expected;');
+    await ui.elements.get('select-port').onclick();
+    assert.equal(ui.elements.get('detection-status').hidden,true,scenario);
+    assert.equal(ui.elements.get('detection-timer').textContent,'',scenario);
+    if(scenario==='slow-open'){
+      assert.equal(attempts,18);assert.equal(checks,1);assert.ok(timers.has('4s / 30s'));
+      assert.equal(ui.evaluate('state.finishedFirmware?.verified'),true);
+    }else{
+      assert.equal(checks,0);assert.ok(ui.evaluate('state.verification'));
+      assert.equal(attempts,scenario==='timeout'?121:1);
+      assert.match(ui.elements.get('notice').textContent,scenario==='timeout'?/after 120 retries/:/Permission refused/);
+      if(scenario==='timeout')assert.ok(timers.has('29s / 30s'));
+      else assert.equal(timers.size,0);
+    }
+  }
+});
+
 test('completion makes another device primary while clearly distinguishing optional verification from verified startup',async()=>{
   const ui=workbench();await Promise.resolve();ui.context.pkg=fakePackage();ui.context.selectedPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0044})};ui.evaluate('state.pkg=pkg;state.port=selectedPort;state.verification={sha256:pkg.sha256};controls();');
   assert.equal(ui.elements.get('reconnect-title').textContent,'Firmware transferred');assert.equal(ui.elements.get('select-port-label').textContent,'Verify previous device (optional)');assert.equal(ui.elements.get('reconnect-callout').hidden,false);assert.match(ui.elements.get('reconnect-detail').textContent,/application USB port.*not DFU\/ROM/);assert.match(ui.elements.get('reconnect-detail').textContent,/optionally.*startup has not been verified/);assert.deepEqual(nextHighlight(ui),['start-new-radio']);assert.equal(ui.elements.get('flasher').classList.contains('reconnect-needed'),false);assert.equal(ui.elements.get('flasher').classList.contains('next-device'),true);assert.equal(ui.elements.get('reconnect-callout').getAttribute('role'),'status');assert.equal(ui.elements.get('reconnect-callout').getAttribute('aria-live'),'polite');
