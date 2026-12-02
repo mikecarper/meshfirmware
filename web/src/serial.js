@@ -174,21 +174,25 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   }
   async function send(payload,stage) {
     sequence = (sequence + 1) & 7; const packet = hciPacket(payload, sequence);
-    const attempts=3,startTimeout=attempts*ackTimeoutMs;
-    const startDeadline=stage==='start'?now()+startTimeout:Infinity;
-    // Most bootloaders answer promptly. Only show the timeout countdown after
-    // its first tick, so a quick reply goes straight to flash preparation.
-    let secondsShown=Math.ceil(startTimeout/1000);
-    for (let attempt = 0; attempt < attempts && now()<startDeadline; attempt++) {
+    const firstDataBlock=stage==='data'&&acknowledgedBytes===0;
+    const showTimeout=stage==='start'||firstDataBlock;
+    const attempts=3,totalTimeout=attempts*ackTimeoutMs;
+    const deadline=showTimeout?now()+totalTimeout:Infinity;
+    // A prompt reply advances without briefly flashing a timeout countdown.
+    let secondsShown=Math.ceil(totalTimeout/1000);
+    if(firstDataBlock)onProgress(0,'Sending the first firmware block…',{preparing:true});
+    for (let attempt = 0; attempt < attempts && now()<deadline; attempt++) {
       // Match the native CLI's bounded ten-second allowance for old
       // single-bank bootloaders which erase before acknowledging START.
-      await link.write(packet); const until = Math.min(now()+ackTimeoutMs,startDeadline);
+      await link.write(packet); const until = Math.min(now()+ackTimeoutMs,deadline);
       for(let time=now();time<until;time=now()){
-        if(stage==='start'){
-          const seconds=Math.ceil((startDeadline-time)/1000);
+        if(showTimeout){
+          const seconds=Math.ceil((deadline-time)/1000);
           if(seconds!==secondsShown){
             secondsShown=seconds;
-            onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`,{preparing:true});
+            if(firstDataBlock){
+              onProgress(0,'Waiting for the radio to acknowledge the first block. The flasher retries until the timer runs out.',{preparing:true,secondsRemaining:seconds});
+            }else onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`,{preparing:true});
           }
         }
         for(const frame of readFrames(await link.read(Math.min(100,until-time)))){
@@ -244,7 +248,6 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   // payload data as well as the preceding metadata before transmitting it.
   if(bootloaderStatus)await waitForDfuStatus('ready-for-data','Preparing DFU flash space',preparationDeadline);
   else await delay(205);
-  onProgress(0,'Writing DFU');
   for (let offset = 0; offset < pkg.payload.length; offset += 512) {
     const end = Math.min(offset + 512,pkg.payload.length); await send(Uint8Array.from([...words(4),...pkg.payload.subarray(offset,end)]),'data'); acknowledgedBytes=end;
     onProgress(end / pkg.payload.length * .95,'Writing DFU'); if ((offset / 512 + 1) % 8 === 0) await delay(205);

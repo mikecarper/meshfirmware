@@ -415,10 +415,10 @@ function renderFlashProgress(value,message,{complete=false,transferAcknowledged=
   if(preparing)bar.removeAttribute('value');
   else bar.value=shown;
   percent.hidden=preparing;
-  percent.textContent=Math.floor(shown*100)+'%';
+  percent.textContent=shown>0&&shown<.01?'<1%':Math.floor(shown*100)+'%';
   countdown.hidden=!preparing||secondsRemaining<=0;
   countdown.textContent=countdown.hidden?'':`${secondsRemaining}s`;
-  if(!countdown.hidden)countdown.setAttribute('aria-label',`Preparation wait: ${secondsRemaining} ${secondsRemaining===1?'second':'seconds'} remaining`);
+  if(!countdown.hidden)countdown.setAttribute('aria-label',`${secondsRemaining} ${secondsRemaining===1?'second':'seconds'} remaining`);
   const stage=complete?(state.flashProgress?.completionPhase==='erase'?'Erase utility transfer finished. MeshCore has NOT been installed yet.':'Transfer stage finished. Application startup remains unverified.'):fraction>=1&&!transferAcknowledged?'Finishing the transfer and final checks…':String(message||'Preparing firmware transfer…');
   if($('flash-progress-stage').textContent!==stage){$('flash-progress-stage').textContent=stage;log(stage);}
   if(transferAcknowledged&&state.flashProgress){

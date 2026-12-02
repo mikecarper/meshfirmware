@@ -8,14 +8,14 @@ function firmware(size=256){
   const bin=new Uint8Array(size),dat=new Uint8Array(12),view=new DataView(dat.buffer);view.setUint16(0,0x52,true);view.setUint16(10,crc16(bin),true);
   return nrfPackage('app.zip',zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),'app.bin':bin,'app.dat':dat}));
 }
-function transport({startDelay=0,respond=true,drop=()=>false}={}){
-  let tick=0,ready=0,pending=null,startReady,query=false;const sent=[];
+function transport({startDelay=0,firstDataDelay=0,respond=true,drop=()=>false}={}){
+  let tick=0,ready=0,pending=null,startReady,dataReady,query=false;const sent=[];
   const link={buffer:[],port:{setSignals:async()=>{}},async write(packet){
     const frame=slipDecode(packet.subarray(1,-1));
     query=frame[1]===0x0d;if(query)return;
     const command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
     sent.push(command);pending=drop(command,sent)?null:slipEncode([ack<<3,0,0,(-(ack<<3))&255]);
-    ready=command===3?(startReady??=tick+startDelay):tick;
+    ready=command===3?(startReady??=tick+startDelay):command===4?(dataReady??=tick+firstDataDelay):tick;
   },async read(ms){if(query)return new Uint8Array();tick+=ms;if(respond&&pending&&tick>=ready){const result=pending;pending=null;return result;}return new Uint8Array();}};
   return {link,sent,now:()=>tick};
 }
@@ -44,6 +44,28 @@ test('no START acknowledgement ends the default countdown at 30 seconds and send
   assert.deepEqual(io.sent,[3,3,3]);assert.equal(io.now(),30000);
   const countdown=labels.filter(label=>label.includes('until timeout'));
   assert.equal(countdown.length,29);assert.match(countdown.at(-1),/1s until timeout/);
+});
+
+test('the first firmware block shows a live timeout countdown until it is acknowledged',async()=>{
+  const io=transport({firstDataDelay:24000}),updates=[];
+  await flashNrf(io.link,firmware(),(fraction,label,options)=>updates.push({fraction,label,options}),{delay:async()=>{},now:io.now});
+  const waiting=updates.filter(update=>update.label.includes('acknowledge the first block'));
+  assert.deepEqual(waiting.map(update=>update.options.secondsRemaining),Array.from({length:23},(_,i)=>29-i));
+  assert.ok(waiting.every(update=>update.options.preparing&&update.fraction===0));
+  const writing=updates.findIndex(update=>update.label==='Writing DFU');
+  assert.equal(writing,updates.indexOf(waiting.at(-1))+1);
+  assert.ok(updates[writing].fraction>0);
+  assert.deepEqual(io.sent,[3,1,4,4,4,5]);
+});
+
+test('a silent radio reaches the first-block timeout without showing write progress or activating',async()=>{
+  const io=transport({drop:command=>command===4}),updates=[];
+  await assert.rejects(flashNrf(io.link,firmware(),(fraction,label,options)=>updates.push({fraction,label,options}),{
+    delay:async()=>{},now:io.now
+  }),error=>error.code==='NRF_DFU_ACK_TIMEOUT'&&error.nrfDfu.acknowledgedBytes===0);
+  assert.equal(updates.at(-1).options.secondsRemaining,1);
+  assert.equal(updates.some(update=>update.fraction>0),false);
+  assert.deepEqual(io.sent,[3,1,4,4,4]);
 });
 test('DFU timeout is configurable and remains bounded with no reset or activation after failure',async()=>{
   const io=transport({respond:false});await assert.rejects(flashNrf(io.link,firmware(),()=>{},{delay:async()=>{},now:io.now,ackTimeoutMs:1000}),error=>{

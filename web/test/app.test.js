@@ -1096,6 +1096,8 @@ test('large flashing progress appears only for the scoped write and waits for fi
   assert.equal(countdown.textContent,'9s');assert.equal(ui.elements.get('log').textContent.match(/Preparing the radio/g)?.length,1);
   ui.evaluate("progress(0,'Sending firmware metadata…',{preparing:true});");
   assert.equal(countdown.hidden,true);assert.equal(percent.hidden,true);assert.equal(bar.getAttribute('value'),null);
+  ui.evaluate("progress(.0005,'Writing DFU');");
+  assert.equal(percent.hidden,false);assert.equal(percent.textContent,'<1%');
   ui.evaluate("progress(.25,'Writing DFU');");assert.equal(ui.elements.get('flash-progress').value,.25);assert.equal(ui.elements.get('flash-progress-percent').textContent,'25%');assert.equal(ui.elements.get('flash-progress-stage').textContent,'Writing DFU');
   assert.equal(percent.hidden,false);assert.equal(countdown.hidden,true);assert.equal(bar.getAttribute('aria-label'),'Firmware transfer progress');
   ui.evaluate("progress(1,'Writing + verifying application');");assert.equal(ui.elements.get('flash-progress-percent').textContent,'99%');assert.match(ui.elements.get('flash-progress-stage').textContent,/final checks/);assert.equal(dialog.open,true);
