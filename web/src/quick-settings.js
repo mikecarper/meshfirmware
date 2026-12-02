@@ -27,7 +27,7 @@ export function quickSettingPlan(action, values={}) {
   if(!values || typeof values !== 'object' || Array.isArray(values))throw new Error('Invalid quick-setting values.');
   switch(action) {
     case 'logging-on':
-      return plan(['set usb.logging on'], 'USB logging on', {warning:'USB logging can make the serial console noisy and switch a Companion from binary to text mode.'});
+      return plan(['set usb.logging on'], 'USB logging on', {warning:'USB logging "On" may switch Companion USB from binary to text mode.'});
     case 'logging-off':
       return plan(['set usb.logging off'], 'USB logging off');
     case 'wifi-status':

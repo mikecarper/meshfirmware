@@ -15,7 +15,7 @@ test('logging shortcuts use explicit saved master commands, not reboot or contin
   for(const [action,command] of [['logging-on','set usb.logging on'],['logging-off','set usb.logging off']]){
     const p=quickSettingPlan(action);assert.deepEqual(p.commands,[command]);assert.equal(p.secret,false);
     assert.doesNotMatch(p.commands.join(' '),/reboot|always|stream/);
-    if(action==='logging-on')assert.match(p.warning,/Companion from binary to text mode/);
+    if(action==='logging-on')assert.equal(p.warning,'USB logging "On" may switch Companion USB from binary to text mode.');
   }
 });
 
