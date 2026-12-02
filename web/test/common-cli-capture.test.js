@@ -49,9 +49,20 @@ test('CommonCLI imports fail closed on oversized values, malformed identity or w
 
 test('CommonCLI capture saves a verified typed region tree and selections before final identity stability check',async()=>{
   for(const wrapped of [false,true]){
-    const commands=[],regionReplies={region:wrapped?'region\r\n  -> *^ F\n north F\n  west\n\r\n':'*^ F\n north F\n  west\n','region home':'home is *','region default':'default scope is north','region get *':' * F','region get north':' north F','region get west':' west (north)','region list allowed':'*,north','region list denied':'west'};
-    const link={async command(command){commands.push(command);if(command==='get public.key')return `> ${publicKey}`;if(command==='get prv.key')return `> ${privateHex}`;if(Object.hasOwn(regionReplies,command))return regionReplies[command];return '> value';}};
+    const commands=[],fast=[],regionReplies={region:wrapped?'region\r\n  -> *^ F\n north F\n  west\n\r\n':'*^ F\n north F\n  west\n','region home':'home is *','region default':'default scope is north','region get *':' * F','region get north':' north F','region get west':' west (north)','region list allowed':'*,north','region list denied':'west'};
+    const link={async command(command,_timeout,{framedReply=false}={}){
+      commands.push(command);if(framedReply)fast.push(command);
+      if(command==='get config.cap')return wrapped?'config.cap v1 get=00000FFF set=00000000 fixed=00000000 na=00000000':'Unknown command';
+      if(command==='get public.key')return `> ${publicKey}`;
+      if(command==='get prv.key')return `> ${privateHex}`;
+      if(Object.hasOwn(regionReplies,command))return regionReplies[command];
+      return '> value';
+    }};
     const archive=await backupCommonCli(link),p=verifyBackup(archive);assert.equal(p.regions.state,'complete',wrapped?'framed console':'direct reply');assert.deepEqual(p.regions.data,regionSnapshot());assert.equal(commands.at(-1),'get public.key');
+    if(wrapped){
+      for(const command of ['get tx','get radio.preamble','region home','region get north'])assert.ok(fast.includes(command),command);
+      for(const command of ['get acl','region','get password','get prv.key','get public.key'])assert.ok(!fast.includes(command),command);
+    }else assert.deepEqual(fast,[]);
     for(const command of ['region','region home','region default'])assert.ok(commands.includes(command));assert.ok(!commands.some(command=>/^(?:region (?:put|def|allowf|denyf|save|load|remove)(?: |$)|set |reboot(?: |$))/.test(command)));
   }
 });

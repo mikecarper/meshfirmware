@@ -5,7 +5,7 @@ import { companionContactCapacity, isLargeWadameshLayout, isWadameshProtocolProf
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { fail, hash, words, text } from './firmware.js';
-import { COMMON_CLI_COMMANDS, commonCliReplyState } from './common-cli.js';
+import { COMMON_CLI_COMMANDS, commonCliReplyState, isCommonCliScalarBackupQuery } from './common-cli.js';
 import { captureRegions, validateRegions } from './regions.js';
 import { captureSettingCapabilities, validateSettingCapabilityRecord, shouldSkipSetting, settingCapability } from './setting-capabilities.js';
 
@@ -481,8 +481,14 @@ export async function backupCommonCli(link, progress = () => {}) {
   const key=/(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])/i.exec(replies['get public.key'])?.[0].toLowerCase();
   if(!key)fail('No MeshCore CommonCLI public identity response. A connected DFU/ROM port cannot provide a configuration backup.');
   const capabilities=await captureSettingCapabilities(link);
-  for (const [i,command] of commands.entries()) { if(!shouldSkipSetting(capabilities,command))replies[command] = await link.command(command,600); progress(.85*(i+1)/commands.length,command); }
-  const regions=await captureRegions(link,{},(value,message)=>progress(.85+.14*value,message));
+  const framedReplies=capabilities.state==='complete';
+  for (const [i,command] of commands.entries()) {
+    if(!shouldSkipSetting(capabilities,command)){
+      replies[command]=await link.command(command,600,{framedReply:framedReplies&&isCommonCliScalarBackupQuery(command)});
+    }
+    progress(.85*(i+1)/commands.length,command);
+  }
+  const regions=await captureRegions(link,{framedReplies},(value,message)=>progress(.85+.14*value,message));
   const final=/(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])/i.exec(await link.command('get public.key',600))?.[0].toLowerCase();
   if(final!==key)fail('CommonCLI identity changed during backup.');
   const privateHex=/(?<![a-f0-9])[a-f0-9]{128}(?![a-f0-9])/i.exec(replies['get prv.key'])?.[0];

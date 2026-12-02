@@ -81,7 +81,15 @@ function parseEntry(text){
   const match=/^(\S+?)(?: \((\S+)\))?(?: (F))?$/.exec(text.trim());if(!match)fail('Region entry response is not recognized.');
   return {name:canonicalName(match[1]),parent:match[2]?canonicalName(match[2]):'*',floodAllowed:!!match[3]};
 }
-function requests(link,assertCurrent){return async command=>{assertCurrent();let reply;try{reply=await link.command(command,900);}catch{fail('A region serial request failed. No automatic retry or restart was sent.');}assertCurrent();return reply;};}
+function requests(link,assertCurrent,{framedReplies=false}={}){
+  return async command=>{
+    assertCurrent();let reply;
+    const scalarRead=command==='region home'||command==='region default'||command.startsWith('region get ');
+    try{reply=await link.command(command,900,{framedReply:framedReplies&&scalarRead});}
+    catch{fail('A region serial request failed. No automatic retry or restart was sent.');}
+    assertCurrent();return reply;
+  };
+}
 async function readSnapshot(request,progress){
   progress?.(0,'Reading public region hierarchy');const parsed=treeSnapshot(await request('region'));
   const home=parseHome(unwrap(await request('region home'),'region home')),defaultName=parseDefault(unwrap(await request('region default'),'region default'));
@@ -96,8 +104,8 @@ async function readSnapshot(request,progress){
   return snapshot;
 }
 
-export async function captureRegions(link,{assertCurrent=()=>{}}={},progress=()=>{}){
-  try{return {state:'complete',data:await readSnapshot(requests(link,assertCurrent),progress)};}
+export async function captureRegions(link,{assertCurrent=()=>{},framedReplies=false}={},progress=()=>{}){
+  try{return {state:'complete',data:await readSnapshot(requests(link,assertCurrent,{framedReplies}),progress)};}
   catch(error){return {state:error.regionsUnsupported?'unsupported':'error',reason:error.regionsUnsupported?error.message:'Region capture did not complete or remain stable; no region settings were written.'};}
 }
 function mergeSnapshots(target,source){

@@ -109,6 +109,9 @@ const specs=[
   ...['usb.logging.always','usb.debug','usb.logging'].map(id=>scalar(id,id,value=>flag(one(value).replace(new RegExp('^'+id.replaceAll('.','\\.')+'\\s+','i'),'')))),
 ];
 const specByQuery=new Map(specs.map(spec=>[spec.get,spec]));
+export function isCommonCliScalarBackupQuery(command){
+  return (specByQuery.has(command)&&!credentialQueries.has(command))||['ver','board','get role','get radio.preamble'].includes(command);
+}
 function sourceRole(p){const raw=p.replies?.['get role'],status=commonCliReplyState(raw,'get role'),role=status.state==='complete'?status.text:p.nativeSource?.role;return role?role.toLowerCase().replace(/[- ]/g,''):'commoncli';}
 function privateIdentity(p){
   const status=commonCliReplyState(p.replies?.['get prv.key'],'get prv.key');if(status.state!=='complete')return null;

@@ -32,6 +32,40 @@ function assertPassiveUart(f){
 }
 async function close(f){await f.link.close();assert.equal(f.port.readable.locked,false);assert.equal(f.link.reader,null);}
 
+test('a reviewed serial getter resumes as soon as its echoed reply and full line ending arrive',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const link=new SerialLink({});
+  link.write=async bytes=>assert.equal(new TextDecoder().decode(bytes),'get tx\r\n');
+  let complete=false;
+  const response=link.command('get tx',600,{framedReply:true}).then(value=>{complete=true;return value;});
+  await settle();
+  for(const fragment of ['get tx\r\n','  -> 2','0\r']){
+    link.buffer.push(...encode(fragment));t.mock.timers.tick(10);await settle();
+    assert.equal(complete,false);
+  }
+  link.buffer.push(10);t.mock.timers.tick(10);await settle();
+  assert.equal(complete,true);
+  assert.equal(await response,'get tx\r\n  -> 20\r\n');
+  assert.deepEqual(link.buffer,[]);
+});
+
+test('unrecognized output and multiline serial replies keep the original collection window',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  for(const [command,framedReply,first,last] of [
+    ['get tx',true,'> 20\n','unsolicited output\r\n'],
+    ['get acl',false,'get acl\r\n  -> ACL:\r\n','03 abc\r\n'],
+  ]){
+    const link=new SerialLink({});link.write=async()=>{};
+    let complete=false;
+    const response=link.command(command,600,{framedReply}).then(value=>{complete=true;return value;});
+    await settle();
+    link.buffer.push(...encode(first));t.mock.timers.tick(10);await settle();assert.equal(complete,false);
+    link.buffer.push(...encode(last));t.mock.timers.tick(20);await settle();assert.equal(complete,false);
+    t.mock.timers.tick(570);await settle();assert.equal(complete,true);
+    assert.equal(await response,first+last);
+  }
+});
+
 test('fragmented ROM prefixes capture immutable startup evidence after only the passive UART guard',async()=>{
   for(const chunks of [['ESP-','ROM:esp32s3-20210327\r\n'],['\r\net','s Jun  8 2016 00:22:57\r\n']]){
     const f=fixture({onDelay:async(_ms,current)=>{

@@ -22,6 +22,12 @@ function hasEspStartupBanner(buffer){
   return /(?:^|[\r\n])(?:ESP-ROM:|ets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s)/.test(new TextDecoder().decode(Uint8Array.from(buffer.slice(0,4096))));
 }
 
+function completeFramedReply(reply,command){
+  const frame=reply.replace(/^[\r\n]+/,'');
+  const prefix=`${command}\r\n  -> `;
+  return frame.startsWith(prefix)&&frame.endsWith('\r\n')&&/^[^\r\n\0]+$/.test(frame.slice(prefix.length,-2));
+}
+
 export class SerialLink {
   constructor(port) { this.port = port; this.buffer = []; this.error = null; this.reader = null; this.readTask = null; this.startupEvidence = null; }
   async open(baudRate = 115200,{application=false,delay=sleep}={}) {
@@ -49,7 +55,25 @@ export class SerialLink {
   async write(data) { const writer = this.port.writable.getWriter(); try { await writer.write(data); } finally { writer.releaseLock(); } }
   async read(ms = 500, maxBytes = Infinity) { const until = Date.now() + ms; while (!this.buffer.length && !this.error && Date.now() < until) await sleep(10); if (this.error && !this.buffer.length) throw this.error; return Uint8Array.from(this.buffer.splice(0,maxBytes)); }
   async close() { if (this.reader) await this.reader.cancel().catch(() => {}); await this.readTask; await this.port.close().catch(() => {}); }
-  async command(command, ms = 800) { this.buffer.length = 0; await this.write(new TextEncoder().encode(command + '\r\n')); await sleep(ms); return new TextDecoder().decode(await this.read(50)); }
+  async command(command, ms = 800, {framedReply=false}={}) {
+    this.buffer.length=0;
+    await this.write(new TextEncoder().encode(command+'\r\n'));
+    const decoder=new TextDecoder();
+    if(framedReply){
+      // Only opt in for reviewed single-line getters. An echo by itself,
+      // an incomplete reply or an unknown format uses the original timeout.
+      const deadline=Date.now()+ms;
+      let seen=0;
+      for(let remaining=ms;remaining>0;remaining=deadline-Date.now()){
+        const length=this.buffer.length;
+        if(length!==seen&&length<=8192&&this.buffer[length-1]===10&&
+          completeFramedReply(decoder.decode(Uint8Array.from(this.buffer)),command))return decoder.decode(await this.read(0));
+        seen=length;
+        await sleep(Math.min(10,remaining));
+      }
+    }else await sleep(ms);
+    return decoder.decode(await this.read(50));
+  }
 }
 
 export function slipEncode(data) { const out = [0xc0]; for (const b of data) out.push(...(b === 0xc0 ? [0xdb,0xdc] : b === 0xdb ? [0xdb,0xdd] : [b])); return Uint8Array.from([...out,0xc0]); }
