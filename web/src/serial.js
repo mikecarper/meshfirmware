@@ -122,8 +122,11 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   }
   async function send(payload,stage) {
     sequence = (sequence + 1) & 7; const packet = hciPacket(payload, sequence);
-    const attempts=3,startDeadline=stage==='start'?now()+attempts*ackTimeoutMs:Infinity;
-    let secondsShown=null;
+    const attempts=3,startTimeout=attempts*ackTimeoutMs;
+    const startDeadline=stage==='start'?now()+startTimeout:Infinity;
+    // Most bootloaders answer promptly. Only show the timeout countdown after
+    // its first tick, so a quick reply goes straight to flash preparation.
+    let secondsShown=Math.ceil(startTimeout/1000);
     for (let attempt = 0; attempt < attempts && now()<startDeadline; attempt++) {
       // Match the native CLI's bounded ten-second allowance for old
       // single-bank bootloaders which erase before acknowledging START.
@@ -133,7 +136,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
           const seconds=Math.ceil((startDeadline-time)/1000);
           if(seconds!==secondsShown){
             secondsShown=seconds;
-            onProgress(0,`Waiting for DFU start · up to ${seconds}s remaining.`);
+            onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`);
           }
         }
         receive.push(...await link.read(Math.min(100,until-time))); if (receive.length > 4096) fail('DFU reply limit exceeded.');
@@ -160,7 +163,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     }
   }
   const pages = Math.ceil(pkg.payload.length / 4096) + 1, eraseWait = Math.min(30000,Math.max(500,Math.ceil(pages * 89.7))), activationWait=eraseWait+Math.ceil(pages*204.8);
-  onProgress(0,'Preparing DFU');
+  onProgress(0,'Waiting for DFU start…');
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
     // START may have been accepted and triggered an erase even if the host

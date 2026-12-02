@@ -17,14 +17,21 @@ function transport({startDelay=0,respond=true,drop=()=>false}={}){
   },async read(ms){tick+=ms;if(respond&&pending&&tick>=ready){const result=pending;pending=null;return result;}return new Uint8Array();}};
   return {link,sent,now:()=>tick};
 }
-test('the 30-second START countdown ends when the acknowledgement arrives',async()=>{
+test('a prompt START acknowledgement shows only the flash preparation countdown',async()=>{
+  const io=transport({startDelay:100}),labels=[];
+  await flashNrf(io.link,firmware(600*1024),(_value,label)=>labels.push(label),{delay:async()=>{},now:io.now});
+  assert.equal(labels[0],'Waiting for DFU start…');
+  assert.match(labels[1],/^Preparing DFU flash space · about 14s remaining/);
+  assert.ok(labels.every(label=>!label.includes('until timeout')));
+});
+test('the START timeout countdown appears only for a slow acknowledgement and ends when it arrives',async()=>{
   for(const [startDelay,attempts] of [[7000,1],[24000,3]]){
     const io=transport({startDelay}),labels=[];
     await flashNrf(io.link,firmware(),(_value,label)=>labels.push(label),{delay:async()=>{},now:io.now});
     assert.deepEqual(io.sent,[...Array(attempts).fill(3),1,4,5]);assert.equal(io.now(),startDelay+300);
-    const countdown=labels.filter(label=>label.startsWith('Waiting for DFU start'));
-    assert.match(countdown[0],/30s remaining/);
-    assert.equal(countdown.length,startDelay/1000);
+    const countdown=labels.filter(label=>label.includes('until timeout'));
+    assert.match(countdown[0],/29s until timeout/);
+    assert.equal(countdown.length,startDelay/1000-1);
     assert.match(labels[labels.indexOf(countdown.at(-1))+1],/^Preparing DFU flash space/);
   }
 });
@@ -32,8 +39,8 @@ test('no START acknowledgement ends the default countdown at 30 seconds and send
   const io=transport({respond:false}),labels=[];
   await assert.rejects(flashNrf(io.link,firmware(),(_value,label)=>labels.push(label),{delay:async()=>{},now:io.now}),{code:'NRF_DFU_ACK_TIMEOUT'});
   assert.deepEqual(io.sent,[3,3,3]);assert.equal(io.now(),30000);
-  const countdown=labels.filter(label=>label.startsWith('Waiting for DFU start'));
-  assert.equal(countdown.length,30);assert.match(countdown.at(-1),/1s remaining/);
+  const countdown=labels.filter(label=>label.includes('until timeout'));
+  assert.equal(countdown.length,29);assert.match(countdown.at(-1),/1s until timeout/);
 });
 test('DFU timeout is configurable and remains bounded with no reset or activation after failure',async()=>{
   const io=transport({respond:false});await assert.rejects(flashNrf(io.link,firmware(),()=>{},{delay:async()=>{},now:io.now,ackTimeoutMs:1000}),error=>{
