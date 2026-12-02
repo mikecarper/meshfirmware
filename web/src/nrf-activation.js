@@ -50,7 +50,7 @@ function defaultDelay(ms,{signal}={}){
   });
 }
 
-export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardware,expectedRole,expectedCatalogRole,dfuDisconnected,modelMatches,readApplication,isCurrent,delay=defaultDelay,now=Date.now,log=()=>{}}={}){
+export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardware,expectedRole,expectedCatalogRole,dfuDisconnected,selectedApplicationPort,modelMatches,readApplication,isCurrent,delay=defaultDelay,now=Date.now,log=()=>{}}={}){
   if(!pkg||pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.sdSize!==0||pkg.blSize!==0||pkg.erase||pkg.expert||pkg.destructive||
     !Number.isInteger(pkg.appSize)||pkg.appSize<=0||pkg.appSize>(1<<20)||typeof pkg.name!=='string'||componentName.test(pkg.name)||
     ['includesBootloader','containsBootloader','embeddedBootloader','includesSoftdevice','containsSoftdevice','embeddedSoftdevice'].some(name=>pkg[name]===true))return null;
@@ -81,7 +81,14 @@ export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardwa
         pkg.architecture==='nrf52'&&pkg.kind==='application'&&pkg.mode===4&&pkg.sdSize===0&&pkg.blSize===0&&!pkg.erase&&!pkg.expert&&!pkg.destructive&&
         link.port===dfuPort&&usbId(dfuPort)===dfuUsbId&&knownApplicationPort.port===appPort&&key(knownApplicationPort.publicKey)===publicKey&&usbId(appPort)===appUsbId;}catch{return false;}
     };
-    const applicationReturned=()=>qualifiedT1000||(dfuDisconnected()===true&&knownApplicationPort.available===true);
+    function returningPort(){
+      const selected=selectedApplicationPort?.();
+      if(selected){
+        const id=usbId(selected);
+        return dfuDisconnected?.()===true&&selected!==dfuPort&&id&&!nrfDfuUsbIds.includes(id)?selected:null;
+      }
+      return qualifiedT1000||(dfuDisconnected()===true&&knownApplicationPort.available===true)?appPort:null;
+    }
     // Abort the adapter's read on its own deadline. Never start another probe
     // after racing an adapter which has not returned; it may still be closing.
     async function bounded(action,timeoutMs){
@@ -96,26 +103,31 @@ export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardwa
     }
     try{
       if(!current())return false;
-      if(!qualifiedT1000){
-        // Wait for the actual DFU disconnect and the same authorized app port.
-        // A shared USB ID or a missing DFU port alone is insufficient.
-        while(!applicationReturned()){
-          if(!current()||deadline-now()<READ_MS+RETRY_MS)return false;
-          await delay(RETRY_MS);
-        }
+      // Wait for the actual DFU disconnect and an authorized application
+      // port. A shared USB ID or a missing DFU port alone is insufficient.
+      while(!returningPort()){
+        if(!current()||deadline-now()<READ_MS+RETRY_MS)return false;
+        await delay(RETRY_MS);
       }
       if(!current())return false;
       const closed=await bounded(()=>link.close(),Math.min(CLOSE_MS,deadline-now()));
       if(closed.type!=='value'||!current())return false;
       for(let attempt=0;attempt<MAX_ATTEMPTS;attempt++){
-        if(!current()||!applicationReturned()||deadline-now()<READ_MS)return false;
+        const candidate=returningPort();
+        if(!current()||!candidate||deadline-now()<READ_MS)return false;
         onProgress(.96,'Waiting for the same radio’s application USB connection…');
         if(!current())return false;
-        const result=await bounded(signal=>readApplication(appPort,{timeoutMs:READ_MS,signal}),READ_MS);
+        const result=await bounded(signal=>readApplication(candidate,{timeoutMs:READ_MS,signal}),READ_MS);
         if(!current())return false;
+        if(candidate!==returningPort()){
+          // A new selection may supersede an automatic read. Never overlap
+          // a pending read or attempt to verify the previous port's reply.
+          if(result.type!=='value'&&result.type!=='error')return false;
+          continue;
+        }
         if(result.type==='value'){
           const fresh=result.value;
-          if(fresh?.firmwareFamily==='meshtastic'||fresh?.role!==expectedRole||key(fresh?.publicKey)!==publicKey||!applicationReturned())return false;
+          if(fresh?.firmwareFamily==='meshtastic'||fresh?.role!==expectedRole||key(fresh?.publicKey)!==publicKey)return false;
           const sameModel=qualifiedT1000?models.has(fresh.model):fresh.model&&
             (modelMatches?modelMatches(fresh)===true:fresh.model===device.model);
           if(!sameModel||(commonCli&&fresh.catalogRole!==expectedCatalogRole)||version(fresh.version,commonCli?commonCliVersion:companionVersion)!==wantedVersion)return false;

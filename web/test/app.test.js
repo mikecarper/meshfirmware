@@ -1343,6 +1343,37 @@ test('the T096 activation adapter reads version and identity from the authorized
   assert.deepEqual(ui.calls,['application-open','get public.key','board','get role','ver','application-close']);
 });
 
+test('Reconnect to verify opens the chooser as soon as acknowledged DFU disconnects and queues the selected app port',async()=>{
+  for(const dismiss of [false,true]){
+    const ui=await nrfActivationWorkbench();let activated,finishActivation;
+    const activation=new Promise(resolve=>{activated=resolve;});
+    const replacement={getInfo:ui.appPort.getInfo};
+    ui.context.flashNrf=async(_link,_pkg,onProgress)=>{
+      onProgress(1,'Activating firmware…',{transferAcknowledged:true});
+      assert.equal(ui.elements.get('flash-progress-reconnect').hidden,true);
+      ui.serialEvents.disconnect({port:ui.port});
+      await new Promise(resolve=>{finishActivation=resolve;activated();});
+    };
+    ui.context.navigator.serial.requestPort=async()=>{ui.calls.push('chooser');return replacement;};
+    ui.context.verifyApplication=async()=>{
+      ui.context.expectedPort=replacement;
+      assert.equal(ui.evaluate('state.port===expectedPort'),true);
+      assert.ok(ui.evaluate('state.verification'));
+      ui.calls.push('verify');
+    };
+    const flashing=ui.elements.get('flash').onclick();await activation;
+    if(dismiss)ui.elements.get('flash-progress-close').onclick();
+    const reconnect=ui.elements.get(dismiss?'select-port':'flash-progress-reconnect');
+    assert.equal(reconnect.disabled,false);assert.equal(reconnect.hidden,false);
+    const selection=reconnect.onclick();
+    assert.equal(ui.calls.at(-1),'chooser','USB selection must start during the click');
+    await selection;
+    assert.ok(!ui.calls.includes('verify'));assert.equal(reconnect.disabled,true);
+    finishActivation();await flashing;
+    assert.deepEqual(ui.calls,['dfu-open','chooser','dfu-close','verify']);
+  }
+});
+
 test('a proven app-port availability hint lets normal post-transfer startup verification finish without another chooser',async()=>{
   const ui=await nrfActivationWorkbench();ui.context.pkg.firmwareIdentity.versionText='v1.18.0.1';
   ui.activationCallback=async()=>{assert.equal(ui.evaluate('state.verification'),null);ui.calls.push('activation-proof');return true;};

@@ -382,17 +382,29 @@ function syncFlashStop(){
   const available=!!state.flashProgress&&!!state.migrationApproval;
   $('flash-stop-auto').hidden=!available;$('flash-stop-auto').disabled=!available;$('flash-stop-auto-note').hidden=!available;
 }
+function activationReconnect(){
+  const transfer=state.flashProgress;
+  return navigator.serial?.requestPort&&transfer?.transferAcknowledged&&transfer.usbDisconnected?transfer.reconnect:null;
+}
+function syncFlashReconnect(){
+  const reconnect=activationReconnect();
+  const complete=!!(navigator.serial?.requestPort&&!state.busy&&state.flashResult?.reconnect&&state.verification&&!state.autoVerificationRunning);
+  const button=$('flash-progress-reconnect');
+  button.hidden=!reconnect&&!complete;
+  button.disabled=button.hidden||!!(reconnect?.request||reconnect?.applicationPort);
+}
 function syncDfuActivationNotice(transfer){
   if(!transfer?.transferAcknowledged)return;
-  const message=transfer.usbDisconnected
+  const message=transfer.reconnect?.message||(transfer.reconnect?.applicationPort?'Application USB port selected. Verification will start as soon as activation finishes.':transfer.usbDisconnected
     ?'The DFU USB port disconnected during activation. Keep USB and power connected while activation finishes.'
-    :'Firmware transferred. Activation is still in progress. Keep USB and power connected.';
+    :'Firmware transferred. Activation is still in progress. Keep USB and power connected.');
   if(transfer.dismissed)notice(message);
   else{
     $('flash-progress-close').hidden=false;
     $('flash-progress-close').disabled=false;
     $('flash-progress-warning').textContent=message;
   }
+  if(transfer.reconnect)updateReconnectCallout();
 }
 function renderFlashProgress(value,message,{complete=false,transferAcknowledged=false}={}){
   const fraction=Number.isFinite(value)?Math.max(0,Math.min(1,value)):0;
@@ -453,14 +465,15 @@ function markFlashResultStartupVerified(expected){
   $('flash-progress-warning').textContent='Firmware transfer and application startup verified. Close this window to continue.';
   const advice=flashCompletionAdvice(result);$('flash-progress-advice').textContent=advice;$('flash-progress-advice').hidden=!advice;
 }
-async function withFlashProgress(name,initialStage,callback,{keepOpen=true,completionAdvice='',startupAdvice='',completionPhase='transfer',nextFirmwareName='',sha256=null}={}){
+async function withFlashProgress(name,initialStage,callback,{keepOpen=true,completionAdvice='',startupAdvice='',completionPhase='transfer',nextFirmwareName='',sha256=null,reconnect=null}={}){
   if(state.flashProgress)fail('Another firmware transfer is already active.');
-  const transfer={name,completionAdvice,startupAdvice,completionPhase:completionPhase==='erase'?'erase':'transfer',sha256:typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)?sha256:null},dialog=$('flash-progress-dialog');state.flashProgress=transfer;state.flashResult=null;let complete=false;
+  const transfer={name,completionAdvice,startupAdvice,reconnect,completionPhase:completionPhase==='erase'?'erase':'transfer',sha256:typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)?sha256:null},dialog=$('flash-progress-dialog');state.flashProgress=transfer;state.flashResult=null;let complete=false;
   try{
     dialog.classList.toggle('flash-complete',false);dialog.classList.toggle('flash-result-error',false);dialog.setAttribute('closedby','none');
     $('flash-progress-title').textContent='Flashing firmware';$('flash-progress-warning').textContent='Keep this tab open. Do not unplug the radio or turn off power.';
     $('flash-progress-advice').hidden=true;$('flash-progress-advice').textContent='';updatePostFlashAdvice();
     $('flash-progress-close').textContent='Close';$('flash-progress-close').hidden=true;$('flash-progress-close').disabled=true;
+    syncFlashReconnect();
     $('flash-progress-file').textContent=name;progress(0,initialStage);setNextAction(null);
     if(!dialog.open)dialog.showModal();syncFlashConsole({follow:true});
     const result=await callback();
@@ -482,6 +495,7 @@ async function withFlashProgress(name,initialStage,callback,{keepOpen=true,compl
       state.flashProgress=null;syncFlashStop();
       if(!complete||!keepOpen){state.flashResult=null;try{if(dialog.open)dialog.close();}catch(error){log(`Progress window close: ${error.message}`);}}
       updatePostFlashAdvice();updateNextAction();
+      syncFlashReconnect();
     }
   }
 }
@@ -666,6 +680,13 @@ function updateReconnectCallout(){
     $('reconnect-callout').hidden=false;$('reconnect-title').textContent='Reconnect to finish radio settings';$('reconnect-detail').textContent='Choose this same radio’s application USB port. The page checks startup, applies your selected radio/MediaMesh settings, and reads them back. No further flashing is needed.';
     if(!state.port||dfuIds.has(portId(state.port)))$('select-port-label').textContent='Reconnect to apply settings';
   }
+  const reconnect=activationReconnect();
+  if(reconnect){
+    const label=reconnect.applicationPort?'USB port selected for verification':'Reconnect to verify';
+    $('select-port-label').textContent=label;$('select-port').setAttribute('aria-label',label);
+    $('select-port').disabled=!!(reconnect.request||reconnect.applicationPort);
+  }
+  syncFlashReconnect();
 }
 function canPrepareSelectedFirmware(){
   const selected=$('artifact').value,hasImage=!!state.pkg||!!(selected&&state.items[Number(selected)]);
@@ -3072,7 +3093,39 @@ async function identifyAndStageUsbBackup(callback,reportStage){
   const device=await operation(callback,{reportStage});
   if(device&&device===state.device)await startEarlyUsbBackup();
 }
-$('select-port').onclick = () => identifyAndStageUsbBackup(async () => {
+function chooseActivationApplicationPort(reconnect){
+  if(reconnect.request||reconnect.applicationPort)return;
+  const transfer=state.flashProgress;
+  reconnect.message='';
+  reconnect.request=(async()=>{
+    try{
+      const port=await navigator.serial.requestPort();
+      if(port===reconnect.dfuPort||dfuIds.has(portId(port))){
+        reconnect.message='Choose the same radio’s running application USB port. Keep the radio powered.';
+        return;
+      }
+      reconnect.applicationPort=port;
+      if(state.flashProgress===transfer&&state.knownApplicationPort?.port===port)state.knownApplicationPort.available=true;
+    }catch(error){
+      reconnect.message=error?.name==='NotFoundError'?'USB selection cancelled. You can choose the application port again.':'USB selection failed. Choose the application port again.';
+    }
+  })().finally(()=>{
+    reconnect.request=null;
+    if(state.flashProgress===transfer)syncDfuActivationNotice(transfer);
+  });
+  syncDfuActivationNotice(transfer);
+  return reconnect.request;
+}
+async function verifySelectedUsbPort(port){
+  if(!state.verification||state.port!==port)fail('The application USB port changed before verification. Choose the same radio again.');
+  state.backupApproved=null;
+  if(!state.verification.publicKey&&!await confirm('Confirm application interface',state.verification.name,'The previous write may have replaced the node identity. Confirm this is the same physical device.','SAME DEVICE')){
+    state.port=null;fail('Application verification port confirmation cancelled.');
+  }
+  $('already-bootloader').checked=false;notice('Application port selected. Verifying running firmware…');
+  await verifyApplication();
+}
+async function selectUsbPort(){
   let port;
   try{port = await navigator.serial.requestPort();} // Must remain the first awaited browser operation after the click.
   catch(error){
@@ -3145,7 +3198,7 @@ if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery
     }
   }
   if(state.handoff&&previousApproval)state.backupApproved={...previousApproval,port};
-  if(state.verification){state.backupApproved=null;if(!state.verification.publicKey&&!await confirm('Confirm application interface',state.verification.name,'The previous write may have replaced the node identity. Confirm this is the same physical device; Web Serial cannot read its USB serial.','SAME DEVICE')){state.port=null;fail('Application verification port confirmation cancelled.');}$('already-bootloader').checked=false;notice('Application port selected. Verifying running firmware without resetting it…');await verifyApplication();return;}
+  if(state.verification){await verifySelectedUsbPort(port);return;}
   updateConnectionChoice();
   if(queuedPreparation){
     // Consume once. Reopening the review never approves a write.
@@ -3161,7 +3214,11 @@ if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery
   }
   if($('auto-detect-board').checked&&!state.handoff&&!state.migration)return detectSelectedBoard();
   notice('Port selected. No reset, flash or application probe was sent.');
-},'USB selection or identification');
+}
+$('select-port').onclick = () => {
+  const reconnect=activationReconnect();
+  return reconnect?chooseActivationApplicationPort(reconnect):identifyAndStageUsbBackup(selectUsbPort,'USB selection or identification');
+};
 $('transport-mode').onchange = () => operation(async () => { state.nrfPrepareResume=null;await closeEsp(); state.generation++;state.transportModePort=state.port;updateConnectionChoice(); });
 $('already-bootloader').onchange=()=>operation(async()=>{const pending=state.nrfPrepareResume;state.nrfPrepareResume=null;await closeEsp();state.generation++;updateConnectionChoice();if(pending)notice($('already-bootloader').checked?'Manual bootloader selection accepted. Review & flash checks the new port without another reset.':'Automatic DFU preparation cancelled. Review the selected port before preparing again.');});
 $('show-all-nrf').onchange=()=>operation(async()=>{
@@ -3617,7 +3674,7 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
   }
 }
 $('prepare').onclick = () => operation(prepareSelectedFirmware,{reportStage:'Backup and preparation'});
-function nrfApplicationActivationCheck(pkg){
+function nrfApplicationActivationCheck(pkg,reconnect=null){
   const port=state.port,generation=state.generation,plan=state.plan,device=state.device,item=state.item,known=state.knownApplicationPort,installMode=state.installMode,sha256=pkg?.sha256,publicKey=known?.publicKey;
   if(pkg?.architecture!=='nrf52'||pkg.kind!=='application'||pkg.destructive||pkg.erase||pkg.expert||installMode!=='update'||!port||!plan||plan.port!==port||plan.generation!==generation||plan.sha256!==sha256||plan.erasePkg||state.recovery||state.migration||state.migrationApproval||state.espRecovery||state.verification||state.backupApplicationRequest||state.esp||state.nrfPrepareResume||!known?.port||!/^[a-f0-9]{64}$/i.test(publicKey||'')||device?.publicKey!==publicKey)return null;
   const isCurrent=()=>{
@@ -3635,8 +3692,9 @@ function nrfApplicationActivationCheck(pkg){
   const check=createNrfActivationCheck({pkg,device,knownApplicationPort:known,hardware,expectedRole,expectedCatalogRole,isCurrent,log:message=>log('Activation check: '+message),
     modelMatches:fresh=>verificationModelMatches({model:device.model,hardware,publicKey},fresh),
     dfuDisconnected:()=>state.flashProgress?.usbDisconnected===true&&state.port===null&&state.generation===generation+1,
+    selectedApplicationPort:()=>reconnect?.applicationPort,
     readApplication:async(applicationPort,{timeoutMs=700,signal}={})=>{
-      if(applicationPort!==known.port||!isCurrent())fail('The application activation-check context changed.');
+      if((applicationPort!==known.port&&applicationPort!==reconnect?.applicationPort)||!isCurrent())fail('The application activation-check context changed.');
       const aborted=()=>Object.assign(new Error('Application activation check was cancelled.'),{name:'AbortError'});
       if(signal?.aborted)throw aborted();
       const link=new SerialLink(applicationPort);let opened=false,closing=null;
@@ -3668,10 +3726,10 @@ function nrfApplicationActivationCheck(pkg){
   if(typeof check!=='function')return null;
   return async args=>{
     if(await check(args)!==true||!isCurrent())return false;
-    // A fresh reply proves this exact previously authorized app port is
-    // available again. Full startup verification still runs only after the
-    // transfer finishes, through the normal identity/version checks.
-    known.available=true;return true;
+    // The regular startup check follows the proof of a returning application.
+    // A newly selected port is handled by the explicit reconnect flow.
+    if(!reconnect?.applicationPort||reconnect.applicationPort===known.port)known.available=true;
+    return true;
   };
 }
 async function flashPreparedFirmware() {
@@ -3769,11 +3827,13 @@ async function flashPreparedFirmware() {
     if((approval||$('auto-finish').checked)&&!pkg.expert)await finishVerifiedEsp();
   }
   else {
-    const activationCheck=nrfApplicationActivationCheck(pkg),port=state.port,generation=state.generation,link=new SerialLink(port);let transferStarted=false;
+    const port=state.port,generation=state.generation,link=new SerialLink(port);let transferStarted=false;
+    const reconnect=pkg.kind==='application'&&!pkg.erase?{dfuPort:port,request:null,applicationPort:null,message:''}:null;
+    const activationCheck=nrfApplicationActivationCheck(pkg,reconnect);
     try {
       await link.open();
       log('Serial DFU port: '+portId(port));
-      try{await withFlashProgress(pkg.name,'Preparing DFU…',()=>{transferStarted=true;return activationCheck?flashNrf(link,pkg,progress,{activationCheck}):flashNrf(link,pkg,progress);},{completionAdvice:postFlashBleAdvice(pkg,state.item),startupAdvice:firstStartupAdvice(pkg),sha256:pkg.sha256});}
+      try{await withFlashProgress(pkg.name,'Preparing DFU…',()=>{transferStarted=true;return activationCheck?flashNrf(link,pkg,progress,{activationCheck}):flashNrf(link,pkg,progress);},{completionAdvice:postFlashBleAdvice(pkg,state.item),startupAdvice:firstStartupAdvice(pkg),sha256:pkg.sha256,reconnect});}
       catch(error){
         // A prior ACK is a hint about this port during this one attempt, not
         // proof of board identity, current boot mode, or permission to retry.
@@ -3787,6 +3847,13 @@ async function flashPreparedFirmware() {
       }
       state.nrfSoftDeviceInfo=null;completeNrfTransfer(pkg);state.nrfDfuEvidence=null;state.nrfLastAttempt=null;state.nrfManualDfu=null;state.nrfDfuHelpVisible=false;$('nrf-dfu-help').hidden=true;
     } finally { await link.close(); state.plan = null; }
+    if(reconnect?.request)await reconnect.request;
+    const applicationPort=reconnect?.applicationPort;
+    if(applicationPort&&state.pkg===pkg&&state.verification?.sha256===pkg.sha256){
+      state.port=applicationPort;state.generation++;state.portLabelEvidence=null;
+      $('port-status').textContent='Port selected';
+      await verifySelectedUsbPort(applicationPort);
+    }
   }
 }
 async function reviewAndFlashSelectedFirmware(){
@@ -4195,6 +4262,10 @@ $('clear-log').onclick = () => { $('log').textContent = 'Log cleared locally.';s
 $('flash-progress-dialog').addEventListener('cancel',event=>{if(state.flashProgress)event.preventDefault();});
 $('flash-progress-dialog').addEventListener('keydown',event=>{if(state.flashProgress&&event.key==='Escape'){event.preventDefault();event.stopPropagation();}});
 $('flash-progress-close').onclick=closeFlashResult;
+$('flash-progress-reconnect').onclick=()=>{
+  if(!state.flashProgress)closeFlashResult();
+  return $('select-port').onclick();
+};
 $('flash-progress-dialog').addEventListener('close',()=>{if(!state.flashProgress){state.flashResult=null;updatePostFlashAdvice();updateNextAction();}});
 window.addEventListener('beforeunload',event => { if (state.busy||state.flashProgress||state.migrationApproval) { event.preventDefault(); event.returnValue = ''; } });
 window.addEventListener('hashchange',openLinkedPanel);openLinkedPanel();

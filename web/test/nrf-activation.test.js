@@ -117,6 +117,22 @@ test('returning application checks also work with other board, role and USB desc
   }
 });
 
+test('an explicitly chosen returning application port can provide early proof after re-enumeration',async()=>{
+  const io=t096RepeaterFixture();
+  const replacement=port(0x239a,0x8029);
+  io.options.dfuDisconnected=()=>io.clock.now()>=1250;
+  io.options.selectedApplicationPort=()=>io.clock.now()>=750?replacement:null;
+  io.options.readApplication=async actual=>{
+    assert.equal(actual,replacement);
+    assert.equal(io.clock.now(),1250);
+    io.calls.push({kind:'read'});
+    return io.fresh;
+  };
+  assert.equal(await settle(io.invoke(),io.clock),true);
+  assert.equal(io.calls.filter(call=>call.kind==='read').length,1);
+  assert.equal(io.known.available,false);
+});
+
 test('only reviewed native T1000 application and bootloader contexts qualify, never version-as-bank evidence',()=>{
   const mutations=[
     io=>{io.options.pkg=null;},io=>{io.pkg.architecture='esp32';},io=>{io.pkg.kind='bootloader';},io=>{io.pkg.kind='softdevice';},
