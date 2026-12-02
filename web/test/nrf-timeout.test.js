@@ -21,7 +21,7 @@ test('a prompt START acknowledgement shows only the flash preparation countdown'
   const io=transport({startDelay:100}),labels=[];
   await flashNrf(io.link,firmware(600*1024),(_value,label)=>labels.push(label),{delay:async()=>{},now:io.now});
   assert.equal(labels[0],'Waiting for DFU start…');
-  assert.match(labels[1],/^Preparing DFU flash space · about 30s remaining/);
+  assert.match(labels[1],/^Preparing DFU flash space · about 40s remaining/);
   assert.ok(labels.every(label=>!label.includes('until timeout')));
 });
 test('the START timeout countdown appears only for a slow acknowledgement and ends when it arrives',async()=>{
