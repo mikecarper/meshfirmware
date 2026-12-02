@@ -2815,6 +2815,30 @@ test('a failed early settings read retries on Review and a disconnected device c
   }
 });
 
+test('cancelling a USB update keeps the captured backup for the next review without downloading or resetting',async()=>{
+  const ui=await connectedRepeaterBackupWorkbench();let reads=0;
+  ui.context.backupCommonCli=async()=>{reads++;return ui.archive;};
+  await ui.elements.get('select-port').onclick();
+  const captured=ui.evaluate('state.backup');
+  assert.ok(captured?.json);
+  ui.context.choose=async()=> 'stop';
+  ui.context.touch1200=async()=>assert.fail('Cancelling must not reset the radio');
+  ui.context.flashNrf=async()=>assert.fail('Cancelling must not flash the radio');
+  await ui.elements.get('flash').onclick();
+  assert.equal(ui.evaluate('state.backup'),captured);
+  assert.equal(ui.evaluate('state.backupApproved'),null);
+  assert.equal(ui.evaluate('state.plan'),null);
+  assert.equal(ui.downloads.length,0);
+  assert.equal(ui.elements.get('backup-json').value,'');
+  assert.match(ui.elements.get('notice').textContent,/Update cancelled.*backup kept in this tab/);
+  assert.equal(ui.elements.get('notice').classList.contains('error'),false);
+  ui.context.choose=async()=> 'save';
+  await ui.elements.get('flash').onclick();
+  assert.equal(reads,1);
+  assert.equal(ui.downloads.length,1);
+  assert.equal(ui.downloads[0].json,captured.json);
+});
+
 test('validated backup JSON is byte-identical to its download, kept as safe text and never automatically copied or persisted',async()=>{
   const ui=await backupJsonWorkbench();let clipboardWrites=0;ui.context.navigator.clipboard={writeText:async()=>{clipboardWrites++;}};
   await ui.elements.get('backup').onclick();
@@ -2992,7 +3016,11 @@ test('Stop or Escape on either complete or partial backup prevents preparation a
   for(const complete of [true,false])for(const answer of ['stop','cancel']){
     const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
     ui.context.backupSummary=()=>({complete,privateIdentity:true,reasons:[]});ui.context.choose=async()=>answer;ui.context.confirm=async()=>{throw Error('Stop must not open another confirmation');};
-    await assert.rejects(ui.evaluate('ensureBackup();'),/Backup stopped/);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
+    await assert.rejects(ui.evaluate('ensureBackup();'),{code:'BACKUP_REVIEW_CANCELLED'});
+    assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
+    assert.ok(ui.evaluate('state.backup.json'));assert.equal(ui.downloads.length,0);
+    ui.context.choose=async()=> 'save';await ui.evaluate('ensureBackup();');
+    assert.deepEqual(ui.calls,['open','capture-backup','close']);assert.equal(ui.downloads.length,1);
   }
 });
 
@@ -3007,7 +3035,7 @@ test('nRF52 backup Continue enters DFU once without another typed prompt and Sto
     assert.deepEqual(ui.calls,answer==='continue'?['open','capture-backup','close','enter-dfu']:['open','capture-backup','close'],answer);
     assert.equal(ui.evaluate('state.plan'),null,answer);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg,answer);
     if(answer==='continue'){assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.handoff'),true);assert.match(ui.elements.get('notice').textContent,/same radio.*DFU serial port/i);}
-    else{assert.equal(ui.evaluate('state.port'),ui.port);assert.match(ui.elements.get('notice').textContent,/Backup stopped/);}
+    else{assert.equal(ui.evaluate('state.port'),ui.port);assert.match(ui.elements.get('notice').textContent,/Update cancelled.*backup kept/);}
   }
 });
 
@@ -3451,6 +3479,29 @@ test('Bluefy updates the selected verified application without Web Serial or a r
   assert.deepEqual(ui.calls,[]);
   assert.equal(ui.elements.get('flash-progress').value,1);
   assert.match(ui.elements.get('notice').textContent,/transfer complete.*reconnect/i);
+});
+
+test('cancelling Bluetooth update review retains the backup without approving a transfer',async()=>{
+  const ui=await wirelessUpdateWorkbench();
+  const publicKey='11'.repeat(32),downloads=[];
+  const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey},backup:null};
+  ui.context.session=session;
+  ui.evaluate('state.bluetooth=session;controls();');
+  let captures=0;
+  ui.context.MeshCore=class{async backup(){captures++;return {payload:{role:'companion',publicKey}};}};
+  ui.context.verifyBackup=archive=>archive.payload;
+  ui.context.download=(_name,json)=>downloads.push(json);
+  ui.context.choose=async title=>{assert.equal(title,'Save settings backup?');return 'stop';};
+  await ui.elements.get('flash-secure-bluetooth').onclick();
+  const retained=session.pendingBackup;
+  assert.ok(retained?.json);
+  assert.equal(session.backup,null);
+  assert.equal(session.reviewedUpdate,undefined);
+  assert.deepEqual(downloads,[]);assert.deepEqual(ui.events,[]);
+  ui.context.choose=async()=> 'save';
+  await ui.elements.get('flash-secure-bluetooth').onclick();
+  assert.deepEqual(downloads,[retained.json]);assert.deepEqual(ui.events,[]);
+  assert.equal(captures,1);assert.equal(session.backup,retained);
 });
 
 test('Windows and Mac browsers with Web Serial use the same Bluetooth update without a USB connection',async()=>{

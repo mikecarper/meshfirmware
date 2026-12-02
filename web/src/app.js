@@ -921,6 +921,7 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
   let outcome;
   try { outcome=await callback(); }
   catch (error) {
+    if(error?.code==='BACKUP_REVIEW_CANCELLED'){notice(error.message);return;}
     const nrfDfuDetail=nrfDfuFailureDetail(error);
     if(reportStage){
       const port=state.port||startingPort;
@@ -1198,6 +1199,8 @@ async function updateOverSecureBluetooth() {
     const saved=await askToSaveBackup(result,()=>{
       if(selectedSecureBleItem()!==item||state.bluetooth!==session||!session.link.connected)fail('The Bluetooth radio or firmware changed. Review the update again.');
     },{label:'Bluetooth backup'});
+    if(saved===null)keepBluetoothBackupAndCancel(session,result);
+    session.pendingBackup=null;
     if(saved)session.backup=result;
     session.reviewedUpdate=item;
     bluetoothStatus(session);
@@ -1255,7 +1258,7 @@ function bluetoothStatus(session){
   const board=bluetoothBoard(device),meshtastic=isMeshtastic(device),family=meshtastic?'Meshtastic':'MeshCore';
   const identity=meshtastic?`!${device.nodeNum.toString(16).padStart(8,'0')}`:device.publicKey.slice(0,12);
   const details=[family,board?.hardware||board?.model||device.model,device.name,device.version,identity].filter(Boolean);
-  const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Settings backup available.':'';
+  const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Settings backup available.':session.pendingBackup?'Settings backup kept in this tab.':'';
   $('bluetooth-status').textContent=`${link.connected?'Bluetooth connected':'Bluetooth disconnected'}: ${details.join(' / ')}. ${next}`;
   updateBluetoothControls();
   syncRadioCheck();
@@ -1300,12 +1303,15 @@ function contactNameRepairNote(payload){
 async function captureBluetoothBackup({downloadFile=true}={}){
   const session=state.bluetooth;
   if(continuingDeviceFlow()||restoreWorkflowBlocked()||!session?.link.connected||isMeshtastic(session.device))fail('Connect a running MeshCore Companion over Bluetooth before backing up.');
-  const archive=await new MeshCore(session.link).backup(progress),payload=verifyBackup(archive);
-  if(!session.link.connected||state.bluetooth!==session||payload.publicKey!==session.device.publicKey)fail('Bluetooth identity or connection changed during backup. Reconnect the intended Companion.');
-  const filename=`mc.config_backup.bluetooth.${new Date().toISOString().replace(/[:.]/g,'-')}.json`,json=JSON.stringify(archive,null,2);
-  const coverage=backupCoverage(archive);
-  const result={archive,filename,coverage,json};
+  let result=session.pendingBackup;
+  if(!result){
+    const archive=await new MeshCore(session.link).backup(progress),payload=verifyBackup(archive);
+    if(!session.link.connected||state.bluetooth!==session||payload.publicKey!==session.device.publicKey)fail('Bluetooth identity or connection changed during backup. Reconnect the intended Companion.');
+    const filename=`mc.config_backup.bluetooth.${new Date().toISOString().replace(/[:.]/g,'-')}.json`;
+    result={archive,filename,coverage:backupCoverage(archive),json:JSON.stringify(archive,null,2)};
+  }
   if(downloadFile){
+    session.pendingBackup=null;
     session.backup=result;
     downloadSettingsBackup(result,'Bluetooth backup');
     bluetoothStatus(session);
@@ -1838,7 +1844,7 @@ async function captureBackup({wadamesh=false,downloadFile=true,detectedDevice=nu
 }
 function earlyUsbBackupCurrent(backup=state.earlyUsbBackup){
   return !!backup&&state.earlyUsbBackup===backup&&backup.port===state.port&&backup.device===state.device&&
-    currentApplicationEvidence()&&$('backup-role').value==='auto'&&!directFlashSelected()&&!$('already-bootloader').checked&&
+    !continuingDeviceFlow()&&$('backup-role').value===backup.role&&!directFlashSelected()&&!$('already-bootloader').checked&&
     !currentManualNrfDfu()&&!currentAcknowledgedNrfDfu();
 }
 function discardEarlyUsbBackup(){
@@ -1846,6 +1852,7 @@ function discardEarlyUsbBackup(){
   state.earlyUsbBackup=null;
   if(backup?.result&&state.backup===backup.result){
     state.backup=null;
+    if($('backup-summary').textContent===keptUsbBackupSummary)$('backup-summary').textContent='';
     if($('progress-label').textContent===earlyUsbBackupReady)progress(0,'Review your selection before flashing.');
   }
 }
@@ -1854,11 +1861,12 @@ function canQueueUsbBackupReview(){
   return !!backup?.reading&&!backup.reviewQueued&&earlyUsbBackupCurrent(backup)&&canPrepareSelectedFirmware()&&!missingCatalogErase();
 }
 const earlyUsbBackupReady='Settings backup ready. Review & flash to continue.';
+const keptUsbBackupSummary='Settings backup kept in this tab. Review & flash to save it.';
 function startEarlyUsbBackup(){
   const {port,device}=state;
   if(state.busy||state.earlyUsbBackup||!state.boardDetected||!canPrepareSelectedFirmware()||device?.firmwareFamily!=='meshcore'||
-    !['common-cli','companion'].includes(device.role)||!/^[a-f0-9]{64}$/i.test(device.publicKey||''))return;
-  const backup={port,device,reading:true,reviewQueued:false,result:null,task:null};
+    !currentApplicationEvidence()||$('backup-role').value!=='auto'||!['common-cli','companion'].includes(device.role)||!/^[a-f0-9]{64}$/i.test(device.publicKey||''))return;
+  const backup={port,device,role:'auto',reading:true,reviewQueued:false,result:null,task:null};
   state.earlyUsbBackup=backup;
   if(!earlyUsbBackupCurrent(backup)||dfuIds.has(portId(port))){discardEarlyUsbBackup();return;}
   backup.task=operation(async()=>{
@@ -1890,8 +1898,17 @@ async function askToSaveBackup(result,assertCurrent,{detail='',label='Backup'}={
   if(answer==='save'){
     downloadSettingsBackup(result,label);
     if(result.archive.payload.wadamesh)rememberWadameshBackup(result);
-  }else if(answer!=='continue')fail('Backup stopped. Preparation cancelled before reset or flash.');
-  return answer==='save';
+    return true;
+  }
+  return answer==='continue'?false:null;
+}
+function stopUpdateWithBackup(){
+  throw Object.assign(new Error('Update cancelled. Settings backup kept in this tab.'),{code:'BACKUP_REVIEW_CANCELLED'});
+}
+function keepBluetoothBackupAndCancel(session,result){
+  session.pendingBackup=result;
+  bluetoothStatus(session);
+  stopUpdateWithBackup();
 }
 function backupBeforeBootloaderWrite(pkg=state.pkg){
   return pkg?.architecture==='nrf52'&&['bootloader','softdevice','softdevice_bootloader'].includes(pkg.kind)
@@ -1949,11 +1966,14 @@ async function ensureBackup() {
           `${next} The flasher will download the verified backup first.`,
           [['stop','Cancel update'],['continue',action]]);
         assertCurrent();
-        if(answer!=='continue')fail('Preparation stopped before flashing.');
+        if(answer!=='continue')keepBluetoothBackupAndCancel(bluetooth,result);
         downloadSettingsBackup(result,'Bluetooth backup');
         saved=true;
       }else saved=await askToSaveBackup(result,assertCurrent,{label:'Bluetooth backup',detail:next});
-      if(saved){bluetooth.backup=result;state.backup={...result,port};bluetoothStatus(bluetooth);}
+      if(saved===null)keepBluetoothBackupAndCancel(bluetooth,result);
+      bluetooth.pendingBackup=null;
+      if(saved){bluetooth.backup=result;state.backup={...result,port};}
+      bluetoothStatus(bluetooth);
     }
     state.backupApproved={sha256:pkg.sha256,port,publicKey:device.publicKey,sourceFirmware:'meshcore-bluetooth',...(!saved?{skipped:true}:{})};
     return;
@@ -2004,20 +2024,29 @@ async function ensureBackup() {
   }
   assertCurrent();
   if(result){
+    const device=state.device,role=$('backup-role').value;
     try{
       const label=result.archive.payload.wadamesh?'Wadamesh backup':'Backup';
       const assertBackupCurrent=()=>{
         assertCurrent();
-        if(state.backup!==result||result.port!==port)fail('The current backup changed. Review again.');
+        if(state.backup!==result||result.port!==port||state.device!==device||$('backup-role').value!==role)fail('The current backup changed. Review again.');
       };
       if(saveAutomatically){
         assertBackupCurrent();
         downloadSettingsBackup(result,label);
         if(result.archive.payload.wadamesh)rememberWadameshBackup(result);
         saved=true;
-      }else saved=await askToSaveBackup(result,assertBackupCurrent,{label});
+      }else{
+        saved=await askToSaveBackup(result,assertBackupCurrent,{label});
+        if(saved===null){
+          state.earlyUsbBackup={port,device,role,result};
+          $('backup-summary').textContent=keptUsbBackupSummary;
+          progress(1,earlyUsbBackupReady);
+          stopUpdateWithBackup();
+        }
+      }
     }finally{
-      if(!saved&&state.backup===result){
+      if(!saved&&state.backup===result&&state.earlyUsbBackup?.result!==result){
         state.backup=null;
         $('backup-summary').textContent='No backup file was saved.';
       }
