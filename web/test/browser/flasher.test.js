@@ -104,10 +104,11 @@ test('built flasher keeps advanced controls out of the default desktop and phone
   }
 });
 
-test('Apple mobile browsers without Bluetooth get separate Bluefy launch and install links', {timeout: 30000}, async t => {
+test('Apple mobile browsers offer collapsed Bluetooth help and show Bluefy links when needed', {timeout: 30000}, async t => {
   const address = new URL('https://mikecarper.github.io/meshfirmware/?hardware=LilyGo+T-Echo#flasher');
   for (const [platform, maxTouchPoints, bluetooth] of [['iPhone', 5, false], ['MacIntel', 5, false], ['iPhone', 5, true], ['MacIntel', 0, false]]) {
     const {page, verifyTraffic} = await openSite(t, address);
+    if (maxTouchPoints) await page.setViewportSize({width: 390, height: 844});
     await page.addInitScript(({platform, maxTouchPoints, bluetooth}) => {
       delete Navigator.prototype.serial;
       delete Navigator.prototype.bluetooth;
@@ -126,6 +127,18 @@ test('Apple mobile browsers without Bluetooth get separate Bluefy launch and ins
     assert.equal(await get.isVisible(), showLinks);
     assert.equal(await page.locator('#select-port').isVisible(), !appleMobile);
     assert.equal(await page.locator('#connect-bluetooth').isVisible(), bluetooth);
+    const help = page.locator('#iphone-bluetooth-help');
+    const directions = help.locator('fieldset');
+    assert.equal(await help.isVisible(), appleMobile);
+    assert.equal(await directions.isVisible(), false);
+    if (appleMobile) {
+      await help.locator('summary').click();
+      assert.equal(await directions.isVisible(), true);
+      assert.match(await directions.locator('li').first().textContent(), /Disconnect the radio in the MeshCore app/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await help.locator('summary').click();
+      assert.equal(await directions.isVisible(), false);
+    }
     if (showLinks) {
       const target = new URL(await open.getAttribute('href'));
       assert.equal(target.protocol, 'bluefy:');

@@ -24,6 +24,20 @@
         <p id="bluetooth-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
         <div class="inline-actions"><button id="bluetooth-hardware" class="secondary" type="button" data-lock hidden>Use detected hardware</button></div>
       </div>
+      <details id="iphone-bluetooth-help" hidden>
+        <summary>How to flash over Bluetooth</summary>
+        <fieldset>
+          <legend>iPhone and iPad</legend>
+          <p>Use a supported nRF52 radio with an OTAFIX bootloader that accepts unsigned application updates over Nordic Secure DFU (FE59).</p>
+          <ol>
+            <li>Disconnect the radio in the MeshCore app or any other app using it. Leave Bluetooth on and keep the pairing.</li>
+            <li>Open this flasher in Bluefy and allow Bluetooth access. Under <strong>Update</strong>, select your exact hardware and its application build.</li>
+            <li>To back up Companion settings, connect here and choose <strong>Prepare Bluetooth update</strong>. Then put the radio in Bluetooth DFU mode. The restart drops the flasher's connection to the running firmware.</li>
+            <li>Tap <strong>Update over Bluetooth</strong>, select the bootloader name shown, and confirm. Keep Bluefy open and the radio powered until the transfer finishes. Reconnect to check the new version.</li>
+          </ol>
+          <p>For a Legacy-only bootloader, use the board's original Legacy application ZIP with Nordic's <a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">nRF Device Firmware Update</a> app. Disconnect the flasher from the radio first.</p>
+        </fieldset>
+      </details>
       <p id="new-radio-hint" class="hint" hidden>Flash another device, or optionally verify the previous radio’s startup.</p>
     </header>
     <div id="notice" class="notice" role="status" aria-live="polite">Choose a USB port to detect your board. Nothing is flashed automatically.</div>

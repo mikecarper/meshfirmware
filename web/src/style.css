@@ -191,6 +191,14 @@ details { margin-top: 14px; border-top: 1px solid #e3eaee; padding-top: 12px; }
 summary { font-size: 12px; font-weight: 600; color: #526b7d; cursor: pointer; line-height: 1.6; }
 summary:hover { color: var(--teal); }
 details[open] > summary { margin-bottom: 10px; }
+#iphone-bluetooth-help { width: min(100%, 680px); margin: 0; padding: 0; border: 0; }
+#iphone-bluetooth-help > summary { min-height: 44px; padding: 9px 0; font-size: 16.8px; }
+#iphone-bluetooth-help fieldset { min-width: 0; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 7px; line-height: 1.55; }
+#iphone-bluetooth-help legend { padding: 0 4px; font-weight: 650; }
+#iphone-bluetooth-help p { margin: 0; }
+#iphone-bluetooth-help ol { margin: 8px 0; padding-inline-start: 24px; }
+#iphone-bluetooth-help li + li { margin-top: 6px; }
+#iphone-bluetooth-help a { text-decoration: underline; }
 .primary-inputs { margin: 0; padding: 0; border: 0; }
 .primary-inputs > summary { color: #203044; font-size: 13px; }
 .primary-inputs[open] > summary { margin-bottom: 3px; }
