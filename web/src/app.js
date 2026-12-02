@@ -965,7 +965,19 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
     }
   }
 }
-async function linkOperation(callback) {
+let openingApplication=null;
+function disconnectSelectedPort(){
+  if(state.flashProgress){
+    state.flashProgress.usbDisconnected=true;
+    syncDfuActivationNotice(state.flashProgress);
+  }
+  clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.port=null;state.generation++;state.plan=null;state.boardDetected=false;
+  state.recoveryManual=false;state.recoveryDetectionRequested=false;$('recovery-profile').value='';$('installed-identity').value='';$('recovery-detection').textContent='';
+  $('board-detection').textContent='Selected port disconnected; detect again after selecting the same radio.';
+  if(!state.handoff&&!state.recovery&&!state.migration){state.device=null;state.backupApproved=null;}
+  $('port-status').textContent='Disconnected';log('Selected USB port disconnected. No different port will be substituted.');controls();
+}
+async function linkOperation(callback,{onOpenRetry}={}) {
   if(state.migration) fail('A partition migration is pending. Application commands and backups are blocked until its final firmware write is verified.');
   if(state.recovery) fail('Finish the pending nRF52 recovery before opening application commands.');
   if(state.espRecovery) fail('An ESP32 write retry is pending. Re-select the same ROM radio and finish or explicitly discard its retry record before application commands.');
@@ -973,7 +985,17 @@ async function linkOperation(callback) {
   if (dfuIds.has(portId(state.port)) || $('already-bootloader').checked || currentManualNrfDfu() || currentAcknowledgedNrfDfu()) fail('Backup/application commands cannot run on a selected DFU port. Choose the running application port instead.');
   const port=state.port,generation=state.generation,assertCurrent=()=>{if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while opening the application. Re-select and detect again.');};
   await closeEsp();assertCurrent();const link = new SerialLink(port);
-  try { await link.open(115200,{application:true});assertCurrent();return await callback(link); } finally { await link.close(); }
+  const opening=onOpenRetry?{port,generation,disconnected:port.connected===false}:null;
+  if(opening)openingApplication=opening;
+  try {
+    await link.open(115200,{application:true,retryOpen:opening?{assertCurrent,onRetry:onOpenRetry}:null});
+  } finally {
+    if(opening){
+      openingApplication=null;
+      if(opening.disconnected&&state.port===port&&state.generation===generation)disconnectSelectedPort();
+    }
+  }
+  try { assertCurrent();return await callback(link); } finally { await link.close(); }
 }
 function confirmationActionLabel(action,pkg=null,plan=null) {
   if(action==='WIPE WITHOUT BACKUP'&&pkg?.architecture==='nrf52'&&!pkg.erase&&!plan?.erasePkg){
@@ -1531,7 +1553,9 @@ async function detectSelectedBoard() {
   }
   const port=state.port,generation=state.generation;clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.device=null;state.boardDetected=false;state.backupApproved=null;
   notice('Reading the node’s USB identity. Keep the radio connected. No reset or firmware write is sent.');
-  try { await linkOperation(readApplication); }
+  try {
+    await linkOperation(readApplication,{onOpenRetry:(attempt,total)=>notice(`USB port didn’t open. Retrying the selected port (${attempt} of ${total})…`)});
+  }
   catch(error){
     if(state.port===port&&state.generation===generation){
       state.applicationProbeFailed=error?.code==='APPLICATION_UNIDENTIFIED';
@@ -4056,6 +4080,7 @@ if ('serial' in navigator) {
   $('browser-status').textContent = 'Web Serial available';
   navigator.serial.addEventListener('connect',event=>{
     const port=event.port||event.target;
+    if(openingApplication?.port===port)openingApplication.disconnected=false;
     if(state.knownApplicationPort?.port===port){state.knownApplicationPort.available=true;requestAutomaticVerification();}
     // Only the exact already user-granted object can resume itself. A changed
     // interface needs requestPort from a user click; never enumerate/guess a radio.
@@ -4068,13 +4093,14 @@ if ('serial' in navigator) {
     const disconnected=event.port||event.target;
     if(state.espChipFilter?.port===disconnected&&!(state.chipInspection?.port===disconnected&&state.chipInspection.finishing))state.espChipFilter=null;
     if(state.knownApplicationPort?.port===disconnected)state.knownApplicationPort.available=false;
-    if(event.target===state.port||event.port===state.port){
-      if(state.flashProgress){
-        state.flashProgress.usbDisconnected=true;
-        syncDfuActivationNotice(state.flashProgress);
-      }
-      clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.port=null;state.generation++;state.plan=null;state.boardDetected=false;state.recoveryManual=false;state.recoveryDetectionRequested=false;$('recovery-profile').value='';$('installed-identity').value='';$('recovery-detection').textContent='';$('board-detection').textContent='Selected port disconnected; detect again after selecting the same radio.';if(!state.handoff&&!state.recovery&&!state.migration){state.device=null;state.backupApproved=null;}$('port-status').textContent='Disconnected';log('Selected USB port disconnected. No different port will be substituted.');controls();
+    if(disconnected!==state.port)return;
+    // A brief disconnect during identification may clear during the open retry.
+    // Only the same selected SerialPort can continue during that window.
+    if(openingApplication?.port===disconnected&&openingApplication.generation===state.generation){
+      openingApplication.disconnected=true;
+      return;
     }
+    disconnectSelectedPort();
   });
 } else {
   const status=$('browser-status');

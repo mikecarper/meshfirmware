@@ -272,6 +272,8 @@ test('built radio check uses read-only serial commands and shares only support f
   await page.waitForFunction(() => /Last failed step: USB connection/.test(document.getElementById('radio-report-text').value));
   assert.doesNotMatch(await page.locator('#radio-report-text').inputValue(), /Private USB driver detail|Heltec Mesh Node T096/);
   await page.locator('#probe').click();
+  await page.waitForFunction(() => /Retrying the selected port/.test(document.getElementById('notice').textContent));
+  assert.equal(await page.locator('#notice').evaluate(el=>el.classList.contains('error')),false);
   await page.locator('#check-radio').click();
   await page.waitForFunction(() => /Last failed step: Application identification/.test(document.getElementById('radio-report-text').value));
   assert.doesNotMatch(await page.locator('#radio-report-text').inputValue(), /Private USB driver detail/);
@@ -280,6 +282,6 @@ test('built radio check uses read-only serial commands and shares only support f
   await page.locator('#select-port').click();
   await page.locator('#check-radio').click();
   await page.waitForFunction(() => /Radio state: DFU port/.test(document.getElementById('radio-report-text').value));
-  assert.deepEqual(await page.evaluate(() => window.testRadio.signals.filter(value => typeof value === 'number')), [115200, 115200, 115200, 115200]);
+  assert.deepEqual(await page.evaluate(() => window.testRadio.signals.filter(value => typeof value === 'number')), Array(14).fill(115200));
   verifyTraffic();
 });

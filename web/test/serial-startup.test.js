@@ -32,6 +32,49 @@ function assertPassiveUart(f){
 }
 async function close(f){await f.link.close();assert.equal(f.port.readable.locked,false);assert.equal(f.link.reader,null);}
 
+test('selected USB opening retries only native open failures and continues as soon as the port opens',async()=>{
+  const f=fixture({usbInfo:{usbVendorId:0x239a,usbProductId:0x8029}});
+  const open=f.port.open;let attempts=0;
+  f.port.open=async options=>{
+    if(++attempts<3)throw new DOMException('Failed to open serial port.','NetworkError');
+    await open(options);
+  };
+  const waits=[],retries=[];
+  await f.link.open(115200,{application:true,delay:async ms=>waits.push(ms),retryOpen:{
+    assertCurrent(){},onRetry:(attempt,total)=>retries.push([attempt,total])
+  }});
+  assert.equal(attempts,3);
+  assert.deepEqual(waits,[250,250]);
+  assert.deepEqual(retries,[[1,10],[2,10]]);
+  assert.deepEqual(f.calls.map(([kind])=>kind),['open','signals']);
+  assert.deepEqual(f.written,[]);
+  await close(f);
+});
+
+test('serial open retry is bounded, stops for permission errors and never repeats setup after opening',async()=>{
+  for(const [stage,name,attempts,waits] of [['open','NetworkError',11,10],['open','NotAllowedError',1,0],['signals','NetworkError',1,0]]){
+    const f=fixture();const error=new DOMException('Test port error',name);
+    const open=f.port.open;let opens=0,delays=0;
+    f.port.open=async options=>{opens++;if(stage==='open')throw error;await open(options);};
+    f.port.setSignals=async()=>{throw error;};
+    await assert.rejects(f.link.open(115200,{application:true,delay:async ms=>{assert.equal(ms,250);delays++;},retryOpen:{
+      assertCurrent(){},onRetry(){}
+    }}),actual=>waits?actual.cause===error&&/after 10 retries/.test(actual.message):actual===error);
+    assert.equal(opens,attempts);
+    assert.equal(delays,waits);
+    assert.deepEqual(f.written,[]);
+  }
+});
+
+test('serial open retries stop before trying a superseded selection',async()=>{
+  const f=fixture();let opens=0,current=true;
+  f.port.open=async()=>{opens++;throw new DOMException('Failed to open serial port.','NetworkError');};
+  await assert.rejects(f.link.open(115200,{application:true,delay:async()=>{current=false;},retryOpen:{
+    assertCurrent(){if(!current)throw new Error('Selected port changed');},onRetry(){}
+  }}),/Selected port changed/);
+  assert.equal(opens,1);
+});
+
 test('a reviewed serial getter resumes as soon as its echoed reply and full line ending arrive',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date']});
   const link=new SerialLink({});

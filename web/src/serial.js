@@ -30,11 +30,24 @@ function completeFramedReply(reply,command){
 
 export class SerialLink {
   constructor(port) { this.port = port; this.buffer = []; this.error = null; this.reader = null; this.readTask = null; this.startupEvidence = null; }
-  async open(baudRate = 115200,{application=false,delay=sleep}={}) {
+  async open(baudRate = 115200,{application=false,delay=sleep,retryOpen=null}={}) {
     if(typeof delay!=='function')fail('Invalid serial startup delay.');
     const uartApplication=application&&chooseConnection({usbInfo:this.port?.getInfo?.()||{}}).source==='uart-usb';
     this.buffer.length=0; this.error=null;this.startupEvidence=null;
-    await this.port.open({ baudRate, flowControl: 'none', bufferSize: 65536 });
+    const retryLimit=10;
+    for(let retries=0;;retries++){
+      retryOpen?.assertCurrent();
+      try {
+        await this.port.open({ baudRate, flowControl: 'none', bufferSize: 65536 });
+        break;
+      } catch(error) {
+        if(!retryOpen||error?.name!=='NetworkError')throw error;
+        retryOpen.assertCurrent();
+        if(retries===retryLimit)throw new Error(`The selected USB port could not be opened after ${retryLimit} retries. Check the USB connection and close any other app or tab using the port, then select it again.`,{cause:error});
+        retryOpen.onRetry(retries+1,retryLimit);
+        await delay(250);
+      }
+    }
     try {
       await this.port.setSignals({ dataTerminalReady: applicationDtr(this.port,baudRate,application), requestToSend: false });
       this.reader = this.port.readable.getReader();

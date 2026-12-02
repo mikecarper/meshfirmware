@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import {detectBoard,detectRecoveryProfile} from '../src/board-detection.js';
 import {detectMeshtasticBoard} from '../src/meshtastic-boards.js';
 import {detectMeshtastic} from '../src/meshtastic.js';
+import {SerialLink} from '../src/serial.js';
 import {canonicalHardware} from '../src/hardware-aliases.js';
 import {nrfDfuUsbIds,nrfApplicationUsbIds} from '../src/nrf-usb-ids.js';
 import {nrfBoardCandidates} from '../src/nrf-board-candidates.js';
@@ -620,6 +621,40 @@ test('Nano G2 Ultra and Muzi Base factory DFU IDs skip application probes withou
     const ui=workbench({productionDefaults:true});await Promise.resolve();ui.port.getInfo=()=>({usbVendorId,usbProductId});ui.context.detectApplication=async()=>{throw Error('A DFU port must not be probed as an application');};
     await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('already-bootloader').checked,true);assert.equal(ui.evaluate('state.device'),null);assert.equal(ui.elements.get('hardware').value,'');assert.equal(ui.evaluate('state.connection.mode'),'nrf52');assert.deepEqual(ui.calls,['chooser']);
     await ui.elements.get('backup').onclick();assert.match(ui.elements.get('notice').textContent,/DFU|bootloader/);assert.deepEqual(ui.calls,['chooser']);
+  }
+});
+
+test('the USB picker retries a brief disconnect on the selected port and ignores a different port',async()=>{
+  for(const samePort of [true,false]){
+    const ui=await meshtasticWorkbench();
+    const {port}=ui;const anotherPort={getInfo:port.getInfo};
+    let ready=false,attempts=0,probes=0;
+    port.open=async()=>{
+      if(++attempts===1)ui.serialEvents.disconnect({port});
+      if(!ready)throw new DOMException('Failed to open serial port.','NetworkError');
+      port.readable=new ReadableStream();
+    };
+    port.setSignals=async()=>{};port.close=async()=>{};
+    ui.context.SerialLink=class extends SerialLink{
+      open(baud,options){return super.open(baud,{...options,delay:async ms=>{
+        assert.equal(ms,250);
+        const notice=ui.elements.get('notice');
+        assert.match(notice.textContent,/Retrying the selected port/);
+        assert.equal(notice.classList.contains('error'),false);
+        assert.equal(ui.evaluate('state.port'),port);
+        if(attempts===1){ui.serialEvents.connect({port:samePort?port:anotherPort});ready=samePort;}
+      }});}
+    };
+    ui.context.detectApplication=async()=>{probes++;return meshtasticDevice();};
+    await ui.elements.get('select-port').onclick();
+    assert.deepEqual(ui.calls,['chooser']);
+    assert.equal(attempts,samePort?2:11);
+    assert.equal(probes,samePort?1:0);
+    assert.equal(ui.evaluate('state.port'),samePort?port:null);
+    const notice=ui.elements.get('notice');
+    assert.match(notice.textContent,samePort?/Meshtastic detected/:/after 10 retries/);
+    assert.equal(notice.classList.contains('error'),!samePort);
+    if(!samePort)assert.equal(ui.elements.get('port-status').textContent,'Disconnected');
   }
 });
 
