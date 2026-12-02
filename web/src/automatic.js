@@ -1,6 +1,7 @@
 // Selection suggestions only. This module never fetches firmware, opens USB,
 // resets a device, or authorizes a write. Byte/chip/partition checks still run.
 import {catalogProvider,catalogItemKey,compareVersions} from './catalog.js';
+import {recommendedBuild} from './catalog-choices.js';
 import {canonicalHardware} from './hardware-aliases.js';
 import {isWadamesh,wadameshDisplayAssessment} from './wadamesh.js';
 
@@ -108,7 +109,7 @@ function exactTargets(item){
   for(const match of text(item.releaseNotes).matchAll(/(?:^|\n)\s*EXACT TARGET\s*-\s*([A-Za-z0-9_-]+)(?:[.\s]|$)/g))targets.add(match[1]);
   if(targets.size)return targets.size===1?targets:new Set();
   // Build names can supply an exact full environment target, never a prefix.
-  const name=/^(.+?)(?:-full(?:-[A-Za-z0-9_]+)*|-v\d)/.exec(item.name)?.[1];
+  const name=/^(.+?)(?:-(?:full|reduced-ota)(?:-[A-Za-z0-9_]+)*|-v\d)/.exec(item.name)?.[1];
   if(name&&/^[A-Za-z0-9_]+$/.test(name))targets.add(name);
   return targets;
 }
@@ -237,6 +238,8 @@ export function chooseFirmware({items=[],device={},hardware='',provider='',role=
   if(universalDefault)candidates=universalDefault;
   const fullDefault=candidates.length>1?migrationFullProfileDefault(candidates,selections,exactTarget,migrating):null;
   if(fullDefault)candidates=fullDefault;
+  const preferred=candidates.length>1?recommendedBuild(candidates.map(({item})=>item)):null;
+  if(preferred)candidates=candidates.filter(({item})=>item===preferred);
   if(candidates.length!==1)return result('Multiple exact-board builds remain (for example a different display, storage or Full profile). Choose the exact artifact or supply its exact running build target; no first-match guess was made.',candidates.map(({index})=>index));
   const migrationNote=meshtastic?'Meshtastic detected. The selected MeshCore role is a new installation choice, not a conversion of Meshtastic settings or identity. ':bootloader?'Bootloader-file identity matched. The selected Companion is a new application choice; the file does not prove physical hardware, the previous role or a configuration backup. ':t096FullCompanion?'Keymind Full Companion is the T096 update for both Bluetooth and USB Companion. ':'';
   return result(migrationNote+(universalDefault?`Universal ${selections.hardware.includes('3401')?'RAK3401':'RAK4631'} Full OTA profile selected. `:fullDefault?'Standard Full OTA profile selected for this exact hardware. ':'')+(installMode==='install'?'Newest matching erase/new install selected. Erasing removes application settings and identity; nRF52 requires a separately validated erase ZIP. Firmware bytes, chip identity and partition compatibility still require inspection; nothing has been loaded or written.':'Newest matching write-only application selected. Firmware bytes, chip identity and partition compatibility still require inspection; nothing has been loaded or written.'),[candidates[0].index],candidates[0].index);

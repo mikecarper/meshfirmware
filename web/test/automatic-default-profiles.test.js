@@ -17,7 +17,7 @@ test('new Meshtastic/bootloader installations prefer reviewed same-target Full O
     const full=item(hardware,target,'full-ota',role),reduced=item(hardware,target,'reduced-ota',role);
     for(const items of [[full,reduced],[reduced,full]]){
       const result=chooseFirmware({items,hardware,device:origin,role});assert.equal(items[result.artifactIndex].name,full.name);assert.match(result.reason,/Standard Full OTA/);
-      const explicit=chooseFirmware({items,hardware,device:{...origin,exactTarget:target},role});assert.equal(explicit.artifactIndex,null);
+      const explicit=chooseFirmware({items,hardware,device:{...origin,exactTarget:target},role});assert.equal(items[explicit.artifactIndex],reduced);
     }
   }
 });
@@ -26,10 +26,10 @@ test('profile defaults do not change a running MeshCore target, choose a differe
   for(const [hardware,target,role] of cases){
     const full=item(hardware,target,'full-ota',role),reduced=item(hardware,target,'reduced-ota',role);
     const choose=(items,more={})=>chooseFirmware({items,hardware,device,role,...more});
-    assert.equal(choose([full,reduced],{device:{firmwareFamily:'meshcore',role:'common-cli'}}).artifactIndex,null);
+    assert.equal(choose([full,reduced],{device:{firmwareFamily:'meshcore',role:'common-cli'}}).artifactIndex,1);
     assert.equal(choose([full,reduced,item(hardware,target+'_different_radio','full-ota',role)]).artifactIndex,null);
     assert.equal(choose([full,{...full,url:'https://example.test/conflicting-payload.zip'},reduced]).artifactIndex,null);
-    assert.equal(choose([full,reduced].map(i=>({...i,provider:'MeshCore'})),{provider:'MeshCore'}).artifactIndex,null);
+    assert.equal(choose([full,reduced].map(i=>({...i,provider:'MeshCore'})),{provider:'MeshCore'}).artifactIndex,1);
     assert.equal(choose([full,reduced],{version:'v9.0.0'}).artifactIndex,null);
   }
 });

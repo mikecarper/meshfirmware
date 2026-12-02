@@ -20,7 +20,7 @@ import {lookupUsbConnectionMap} from '../src/usb-connection-map.js';
 import {createNextStepScroller} from '../src/next-step-scroll.js';
 import {tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
 import {catalogProvider,catalogItemKey} from '../src/catalog.js';
-import {firmwareChoices,firmwareChoiceLabel} from '../src/catalog-choices.js';
+import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from '../src/catalog-choices.js';
 import {rakCatalogItems,rakHardware,rakVersion,rakLegacy} from './fixtures/rak-catalog.js';
 import {hash as firmwareHash,md5hex,partitionTable as parsePartitionTable,crc32,inspectFirmware as inspectFirmwareBytes,nrfSoftDeviceWarning} from '../src/firmware.js';
 import {assessFirmwareBoard} from '../src/firmware-board.js';
@@ -80,6 +80,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   });
   context.assessFirmwareBoard=()=>({status:'match',requiresOverride:false,reason:'Test board identity.'});context.espSlotChoices=espSlotChoices;context.isRunningWadameshTak=isRunningWadameshTak;context.rememberPagerVariant=rememberPagerVariant;context.recallPagerVariant=recallPagerVariant;context.forgetPagerVariant=forgetPagerVariant;
   context.quickHotspotUrl=quickHotspotUrl;context.postFlashBleAdvice=postFlashBleAdvice;context.createNrfActivationCheck=()=>null;context.captureNrfDfuEvidence=captureNrfDfuEvidence;context.nrfDfuEvidenceCurrent=nrfDfuEvidenceCurrent;
+  Object.assign(context,{isRecommendedBuild,recommendedBuild});
   context.inspectRadioDefaults=inspectRadioDefaults;context.customizeRadioDefaults=customizeRadioDefaults;
   context.browserTimezonePresetSuggestions=browserTimezonePresetSuggestions;
   context.ipLocationPresetSuggestions=ipLocationPresetSuggestions;
@@ -109,7 +110,7 @@ test('RAK dropdown defaults to three merged choices and the older-build switch r
   await new Promise(resolve=>setImmediate(resolve));
   const choices=()=>ui.elements.get('artifact').options.filter(option=>option.value!=='');
   assert.equal(choices().length,3);
-  assert.equal(choices().filter(option=>option.text.startsWith('(PICK THIS) ')).length,1);
+  assert.match(choices()[0].text,/^\(PICK THIS\) /);
   assert(choices().find(option=>option.text.includes('Ethernet')).text.includes('Full sensors'));
   assert(choices().every(option=>/Repeater \/ (Unified|Ethernet) - /.test(option.text)));
   assert(choices().every(option=>!option.text.includes('RAK_4631')),'normal labels describe the choices without repeating filenames');
@@ -4583,10 +4584,30 @@ test('nRF52 firmware choices contain only the two application profiles in both U
   for(const [id,value]of [['provider','MeshCore'],['hardware',full.hardware],['role','repeater'],['version',full.version]])ui.elements.get(id).value=value;
   for(const mode of ['update','install','update']){
     await ui.evaluate(`setInstallMode('${mode}');`);ui.evaluate('filterCatalog();');
-    assert.deepEqual(artifactChoices(ui),['0','1'],mode);assert.equal(ui.elements.get('provider').value,'MeshCore');assert.equal(ui.elements.get('hardware').value,full.hardware);assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('version').value,full.version);
+    assert.deepEqual(artifactChoices(ui),['1','0'],mode);assert.equal(ui.elements.get('artifact').value,'1');assert.equal(ui.elements.get('provider').value,'MeshCore');assert.equal(ui.elements.get('hardware').value,full.hardware);assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('version').value,full.version);
     assert.equal(ui.evaluate('state.items[0].sha256'),full.sha256);assert.equal(ui.evaluate('state.items[1].url'),reduced.url);assert.ok(!ui.elements.get('artifact').options.some(option=>/with.bootloader/i.test(option.text)));assert.equal(ui.evaluate('state.pkg'),null);
   }
   assert.deepEqual(ui.calls,[]);
+});
+
+test('the T096 repeater recommendation is preselected during DFU handoff and Full stays selectable',async()=>{
+  const hardware='Heltec Mesh Node T096',provider='Keymind Cascade',version='v1.18.0.2',target='Heltec_t096_repeater_lora_ota_no_external_sensors';
+  const full=xiaoRepeaterItem({hardware,provider,version,name:`${target}-full-ota-${version}.zip`});
+  const reduced={...full,name:`${target}-reduced-ota-${version}.zip`,url:'https://example.test/t096-reduced.zip'};
+  const companion={...full,role:'companionFull',name:`Heltec_t096_companion_radio_full_femon-${version}.zip`,url:'https://example.test/t096-companion.zip'};
+  const ui=workbench({productionDefaults:true,search:'?'+new URLSearchParams({hardware,provider}),
+    catalogPromise:{items:[companion,full,reduced],warnings:[],generatedAt:new Date().toISOString()}});
+  await new Promise(resolve=>setImmediate(resolve));
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x0071});ui.context.selectedPort=ui.port;
+  ui.evaluate(`state.port=selectedPort;state.handoff=true;state.detectedHardware='${hardware}';state.device={role:'companion',catalogRole:'companionFull',exactTarget:'Heltec_t096_companion_radio_full_femon'};controls();`);
+  ui.elements.get('role').value='repeater';await ui.elements.get('role').onchange();
+  const picker=ui.elements.get('artifact');
+  assert.deepEqual(picker.options.map(option=>option.value),['2','1']);
+  assert.match(picker.options[0].text,/^\(PICK THIS\).*reduced-ota/);assert.equal(picker.value,'2');assert.equal(picker.disabled,false);
+  assert.equal(ui.elements.get('flash').disabled,false);
+  picker.value='1';await picker.onchange();ui.evaluate("filterCatalog('version',{preserveArtifact:true});");
+  assert.equal(picker.value,'1');assert.equal(ui.elements.get('download-selected-build').href,full.url);
+  assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,[]);
 });
 
 async function bootloaderOfferWorkbench({reported='0.11.0-OTAFIX2.4.10',role='common-cli',protocol=14,model='Seeed Tracker T1000-E',hardware='Seeed Studio SenseCAP T1000-E',cached=false,bootloaderInfo={}}={}){

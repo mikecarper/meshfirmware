@@ -49,8 +49,23 @@ export function firmwareChoices(items,{showOlder=false,installedTarget='',keepNa
   })};
 }
 
+const reducedOtaProfile=/-reduced-ota-(?=v\d)/i;
+
+export function isRecommendedBuild(item) {
+  return reducedOtaProfile.test(item?.name||'');
+}
+
+export function recommendedBuild(items) {
+  const [first,second]=items;
+  if(items.length===1)return isRecommendedBuild(first)?first:null;
+  if(items.length!==2)return null;
+  const [reduced,full]=isRecommendedBuild(first)?[first,second]:[second,first];
+  return isRecommendedBuild(reduced)&&reduced.name.replace(reducedOtaProfile,'-full-ota-')===full.name&&
+    ['hardware','provider','role','architecture','action','version'].every(field=>reduced[field]===full[field])?reduced:null;
+}
+
 export function firmwareChoiceLabel(item,{showHardware=false,showVersion=false}={}) {
-  const profile=rakProfile(item),recommendation=/-reduced-ota-v\d/i.test(item.name||'')?'(PICK THIS) ':'';
+  const profile=rakProfile(item),recommendation=isRecommendedBuild(item)?'(PICK THIS) ':'';
   if(profile&&['unified_lora_ota','ethernet'].includes(profile.variant)){
     const kind=profile.variant==='unified_lora_ota'?'Unified':'Ethernet';
     const sensors=profile.sensors==='full'?'Full sensors':'Reduced optional sensors';

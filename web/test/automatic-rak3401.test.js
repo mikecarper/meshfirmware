@@ -41,7 +41,7 @@ test('a RAK3401 canonical default never defeats explicit target, version, provid
   const alternate=item('RAK_3401_repeater_rak13302_w25q16_lora_ota');
   const exact=choose([...variants()],{device:{...device,exactTarget:'RAK_3401_repeater_rak13302_w25q16_lora_ota'}});assert.equal(variants()[exact.artifactIndex].name,alternate.name);
   const conflicting=choose(variants(),{device:{...device,exactTarget:'missing_target'}});assert.equal(conflicting.artifactIndex,null);assert.match(conflicting.reason,/exact build target/);
-  const profileStillExplicit=choose(variants(),{device:{...device,exactTarget:unified}});assert.equal(profileStillExplicit.artifactIndex,null,'an explicitly reported exact target does not authorize a different profile choice');
+  const exactPair=choose(variants(),{device:{...device,exactTarget:unified}});assert.equal(variants()[exactPair.artifactIndex].name,item(unified,'reduced-ota').name);
   const old=item(unified,'full-ota',{version:'v1.17.0'}),oldReduced=item(unified,'reduced-ota',{version:'v1.17.0'}),inventory=[...variants(),old,oldReduced];
   const selectedOld=choose(inventory,{version:'v1.17.0'});assert.equal(inventory[selectedOld.artifactIndex].name,old.name);assert.equal(selectedOld.selections.version,'v1.17.0');
   const stock=choose(variants().map(candidate=>({...candidate,provider:'MeshCore'})),{provider:'MeshCore'});assert.equal(stock.artifactIndex,null,'the Keymind preference must not guess a stock feature variant');

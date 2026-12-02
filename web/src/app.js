@@ -42,7 +42,7 @@ import { assessBootloaderVersion } from './bootloader-version.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { firmwareFilesLinks } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
-import {firmwareChoices,firmwareChoiceLabel} from './catalog-choices.js';
+import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from './catalog-choices.js';
 import { canonicalHardware } from './hardware-aliases.js';
 import { nrfDfuUsbIds, nrfApplicationUsbIds } from './nrf-usb-ids.js';
 import { nrfBoardCandidates } from './nrf-board-candidates.js';
@@ -555,7 +555,7 @@ async function setInstallMode(mode,{automatic=false}={}){
   if(pairs.length===1&&[...$('artifact').options].some(option=>option.value===String(pairs[0].index))){
     $('artifact').value=String(pairs[0].index);updateDownload();updateFirmwareSelectionSummary({item:pairs[0].item});
   }else if(!previous&&!automatic&&$('auto-detect-board').checked)applyAutomaticSelections();
-  else updateFirmwareSelectionSummary({item:null,reason:'Choose the exact build for this installation mode. No different screen, radio or storage profile was substituted.'});
+  else updateFirmwareSelectionSummary({reason:'Choose the exact build for this installation mode. No different screen, radio or storage profile was substituted.'});
   controls();
 }
 function assertInstallModePackage(pkg){
@@ -1420,7 +1420,7 @@ function applyAutomaticSelections(device=state.device){
   }
   for(const id of ['provider','hardware','role','version']){
     const value=result.selections[id];$(id).value=[...$(id).options].some(o=>o.value===value)?value:'';
-    filterCatalog(id);
+    filterCatalog(id,{suggestedBuild:id==='version'&&isRecommendedBuild(selected)?selected:null});
   }
   if(result.artifactIndex!==null&&[...$('artifact').options].some(o=>o.value===String(result.artifactIndex)))$('artifact').value=String(result.artifactIndex);
   const item=result.artifactIndex===null?null:state.items[result.artifactIndex];
@@ -2698,7 +2698,7 @@ function pagerModelCandidates(){
 function showAllChipBoards(){return catalogArchitecture()==='nrf52'?$('show-all-nrf').checked:$('show-all-esp').checked;}
 function catalogScopeKey(){const scope=catalogCandidates();return catalogArchitecture()?JSON.stringify([catalogArchitecture(),showAllChipBoards()?'all':scope.source,showAllChipBoards()?[]:scope.candidates]):'';}
 function catalogHardwareAllowed(hardware){const candidates=catalogCandidates().candidates;return state.items.some(item=>item.hardware===hardware&&item.architecture===catalogArchitecture())&&(showAllChipBoards()||(!candidates.length&&catalogCandidates().source!=='pager-model')||candidates.includes(hardware));}
-function filterCatalog(changed = 'project',{preserveArtifact=false}={}) {
+function filterCatalog(changed = 'project',{preserveArtifact=false,suggestedBuild}={}) {
   const architecture=catalogArchitecture(),priorArtifact=$('artifact').value,candidateScope=catalogCandidates(),candidates=candidateScope.candidates,narrow=architecture&&!showAllChipBoards()&&(candidates.length>0||candidateScope.source==='pager-model');
   let items = state.items.filter(i => i.project === $('project').value&&(!architecture||i.architecture===architecture)&&(!narrow||candidates.includes(i.hardware)));
   const compatibleHardware=new Set(items.map(item=>item.hardware));
@@ -2719,10 +2719,19 @@ function filterCatalog(changed = 'project',{preserveArtifact=false}={}) {
   $('older-builds-option').hidden=choices.olderCount===0;
   $('older-builds-hint').hidden=choices.olderCount===0;
   items=choices.items;
-  items.sort((a,b)=>compareVersions(a.version,b.version));
+  items.sort((a,b)=>Number(isRecommendedBuild(b))-Number(isRecommendedBuild(a))||compareVersions(a.version,b.version));
+  let recommended=items.includes(suggestedBuild)?suggestedBuild:null;
+  if(suggestedBuild===undefined&&['provider','hardware','role'].every(id=>$(id).value)&&
+    !state.pkg&&!state.plan&&!state.recovery&&!state.espRecovery&&!state.migration&&!state.migrationApproval&&!state.verification){
+    const newest=$('version').value||items.map(item=>item.version).sort(compareVersions)[0];
+    recommended=recommendedBuild(items.filter(item=>item.version===newest));
+  }
   const labelOptions={showHardware:!$('hardware').value,showVersion:!$('version').value};
-  $('artifact').replaceChildren(new Option(`${items.length} builds - choose firmware`,''),...items.map(item => new Option(firmwareChoiceLabel(item,labelOptions),String(state.items.indexOf(item)))));
+  const buildOptions=items.map(item=>new Option(firmwareChoiceLabel(item,labelOptions),String(state.items.indexOf(item))));
+  if(!recommended)buildOptions.unshift(new Option(`${items.length} builds - choose firmware`,''));
+  $('artifact').replaceChildren(...buildOptions);
   if(preserveArtifact&&[...$('artifact').options].some(option=>option.value===priorArtifact))$('artifact').value=priorArtifact;
+  else if(recommended)$('artifact').value=String(state.items.indexOf(recommended));
   try{localStorage.setItem('meshfirmware.selections',JSON.stringify({...Object.fromEntries(['provider','hardware','role','version'].map(id=>[id,$(id).value])),providerExplicit:!!state.manualSelections.provider,versionExplicit:Object.hasOwn(state.manualSelections,'version')}));}catch{}
   updateDownload(); controls();
 }
@@ -3215,7 +3224,9 @@ for (const id of ['project','provider','hardware','role','version']) $(id).oncha
     const newest=[...$('version').options].map(o=>o.value).filter(Boolean).sort(compareVersions)[0];
     if(newest){$('version').value=newest;filterCatalog('version');}
   }
-  if($('auto-detect-board').checked)applyAutomaticSelections();else updateFirmwareSelectionSummary();
+  // The previous application's role can be stale during a DFU handoff.
+  const manualDfuBuild=state.handoff&&id==='role'&&isRecommendedBuild(state.items[$('artifact').value]);
+  if($('auto-detect-board').checked&&!manualDfuBuild)applyAutomaticSelections();else updateFirmwareSelectionSummary();
 });
 for(const [id,mode]of [['install-mode-update','update'],['install-mode-install','install']])$(id).onchange=()=>$(id).checked?operation(()=>setInstallMode(mode)):undefined;
 async function fetchSelectedFirmware(){
@@ -4100,13 +4111,14 @@ getCatalog().then(catalog => {
   if(typeof selections.version==='string'&&selections.version&&(linked.version||(!hasLinked&&saved.versionExplicit===true)))state.manualSelections.version=selections.version;
   if(linked.mode&&installModeSource===null){state.installMode=linked.mode;installModeSource={kind:'manual',port:state.port};syncInstallMode();}
   let filtersMatched=true;
-  filterCatalog();
+  const suggestedBuild=linked.build?null:undefined;
+  filterCatalog('project',{suggestedBuild});
   for(const id of ['provider','hardware','role','version']){
     if([...$(id).options].some(o=>o.value===selections[id])){
       $(id).value=selections[id];
       if((id==='provider'&&!hasLinked&&savedProviderExplicit)||Object.hasOwn(linked,id)||(id==='version'&&saved.versionExplicit===true&&!hasLinked))state.manualSelections[id]=selections[id];
       if(id==='provider'&&state.manualSelections.provider)applyWadameshInstallDefault({explicitMode:!!linked.mode});
-      filterCatalog(id);
+      filterCatalog(id,{suggestedBuild});
     }else if(Object.hasOwn(linked,id))filtersMatched=false;
   }
   applyDefaultProvider();
@@ -4114,7 +4126,8 @@ getCatalog().then(catalog => {
     const matches=[...$('artifact').options].filter(o=>o.value&&state.items[Number(o.value)].name===linked.build);
     if(matches.length===1)$('artifact').value=matches[0].value;
   }
-  if(hasLinked){revealPanel('firmware-choices');updateDownload();updateFirmwareSelectionSummary();controls();}
+  if(hasLinked)revealPanel('firmware-choices');
+  if(hasLinked||$('artifact').value){updateDownload();updateFirmwareSelectionSummary();controls();}
   if(state.boardDetected&&state.device)selectDetectedBoard();
   else if(state.recoveryDetectionRequested&&!state.recoveryManual&&!state.migration&&!state.recovery&&!state.espRecovery&&(state.port||$('installed-identity').value.trim()))matchInstalledRecovery($('installed-identity').value.trim());
 }).catch(error=>{$('artifact').replaceChildren(new Option('Catalog unavailable · choose local firmware',''));$('catalog-status').textContent=error.message;controls();});
