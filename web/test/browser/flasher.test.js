@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {after, before, test} from 'node:test';
 import {chromium} from 'playwright';
 import {nrfPackage} from '../../src/firmware.js';
+import {publicFromPrivate} from '../../src/meshcore.js';
 import {legacyZip} from '../fixtures/legacy-dfu.js';
 
 const dist = new URL('../../dist/', import.meta.url);
@@ -36,6 +37,11 @@ async function openSite(t, address = site) {
     if (get && url.href === ipLookup) {
       // Nearby scopes can request approximate location independently of signing.
       await route.fulfill({status: 503, headers: {'access-control-allow-origin': '*'}});
+    } else if (get && url.href === 'https://api.meshcore.nz/api/v1/config') {
+      await route.fulfill({status: 503, headers: {'access-control-allow-origin': '*'}});
+    } else if (get && url.origin === 'https://tile.openstreetmap.org' && /^\/\d+\/\d+\/\d+\.png$/.test(url.pathname)) {
+      const clearTile = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=', 'base64');
+      await route.fulfill({contentType:'image/png',body:clearTile});
     } else if (get && url.origin === address.origin && url.pathname.startsWith(address.pathname) &&
       (!url.search || (relative === 'index.html' && url.search === address.search)) && siteFiles.has(relative)) {
       await route.fulfill({path: fileURLToPath(new URL(relative, dist))});
@@ -74,6 +80,45 @@ async function downloadFrom(page, selector) {
   const [file] = await Promise.all([page.waitForEvent('download'), page.locator(selector).click()]);
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
+
+test('the flasher generates and exports a MeshCore identity locally', async t => {
+  const {page, verifyTraffic} = await openSite(t);
+  await visit(page);
+  await page.locator('#meshcore-keygen > summary').click();
+  await page.locator('#meshcore-key-prefix').fill('F8');
+  await page.locator('#meshcore-key-generate').click();
+  await page.locator('#meshcore-key-output').waitFor({state:'visible'});
+  const {bytes} = await downloadFrom(page, '#meshcore-key-download');
+  const identity = JSON.parse(bytes);
+  assert.match(identity.public_key, /^f8[a-f0-9]{62}$/);
+  assert.match(identity.private_key, /^[a-f0-9]{128}$/);
+  assert.equal(publicFromPrivate(Buffer.from(identity.private_key, 'hex')), identity.public_key);
+  assert.equal(await page.locator('#meshcore-key-private').getAttribute('type'), 'password');
+  await page.locator('#meshcore-key-reveal').click();
+  assert.equal(await page.locator('#meshcore-key-private').getAttribute('type'), 'text');
+  await page.locator('#meshcore-key-clear').click();
+  assert.equal(await page.locator('#meshcore-key-private').inputValue(), '');
+  await page.locator('#meshcore-key-prefix').fill('AAAAFFFF');
+  await page.locator('#meshcore-key-generate').click();
+  await page.locator('#meshcore-key-clear').click();
+  assert.equal(await page.locator('#meshcore-key-status').textContent(), 'Key search canceled.');
+  verifyTraffic([identity.private_key]);
+});
+
+test('the map fills the advertised location without connecting to a radio', async t => {
+  const {page, verifyTraffic} = await openSite(t);
+  await visit(page);
+  await page.locator('#quick-node-map-toggle').click();
+  await page.locator('#quick-node-map .leaflet-tile').first().waitFor({state:'attached'});
+  await page.locator('#quick-node-map-center').click();
+  const latitude = await page.locator('#quick-node-latitude').inputValue();
+  const longitude = await page.locator('#quick-node-longitude').inputValue();
+  assert.ok(latitude && Math.abs(Number(latitude) - 20) < 0.4);
+  assert.ok(longitude && Math.abs(Number(longitude)) < 0.4);
+  assert.ok(await page.locator('#quick-node-location-save').isDisabled());
+  assert.ok(await page.locator('#quick-radio-settings').evaluate(element => element === element.parentElement.lastElementChild));
+  verifyTraffic();
+});
 
 async function verifySignature(page, publicKey, payload) {
   const {name, bytes} = await downloadFrom(page, '#dfu-key-sign');

@@ -24,6 +24,9 @@ import { exportNativeBackup } from './backup-native.js';
 import { backupCoverage } from './backup-coverage.js';
 import { commonCliRestorePreview, restoreCommonCli, commonCliReplyState } from './common-cli.js';
 import { quickSettingPlan, quickHotspotUrl } from './quick-settings.js';
+import { advertisedPoint, nodeSetupSteps, nodeSetupReadback, nodeSetupMatches, nodeSetupValue, saveCompanionLocation } from './node-setup.js';
+import { syncVerifiedRadioClock } from './radio-clock.js';
+import { mountMeshCoreKeygen } from './meshcore-keygen-ui.js';
 import { assessBoard, rakFamily, endfIdentity } from './board-safety.js';
 import { assessFirmwareBoard } from './firmware-board.js';
 import { BrowserPlanner } from './planner.js';
@@ -195,9 +198,9 @@ function fillRadioDefaults(settings){
 function radioPresetLabel(preset) {
   return `${preset.title} · ${preset.frequencyHz / 1e6} MHz / ${preset.bandwidthHz / 1000} kHz / SF${preset.spreadingFactor} / CR4/${preset.codingRate}`;
 }
-function setRadioPresetOptions(id, presets) {
+function setRadioPresetOptions(id, presets, placeholder = new Option('Custom', 'custom')) {
   const select = $(id), prior = select.value;
-  select.replaceChildren(new Option('Custom', 'custom'), ...presets.map(preset => new Option(radioPresetLabel(preset), preset.id)));
+  select.replaceChildren(placeholder, ...presets.map(preset => new Option(radioPresetLabel(preset), preset.id)));
   if ([...select.options].some(option => option.value === prior)) select.value = prior;
 }
 const radioPresetLocationHelp = 'The flasher uses approximate IP location to suggest presets when this control comes into view.';
@@ -207,7 +210,11 @@ function refreshRadioPresetSuggestions(selectId, hintId) {
   const presets = (state.radioPresets ?? []).filter(preset => optionIds.has(preset.id));
   const presetsById = new Map(presets.map(preset => [preset.id, preset]));
   const usingIp = Boolean(presetIpLocation?.countryCode);
-  const suggestions = usingIp ? ipLocationPresetSuggestions(presets, presetIpLocation) : browserTimezonePresetSuggestions(presets);
+  const timezoneSuggestions = browserTimezonePresetSuggestions(presets);
+  const timezoneIds = new Set(timezoneSuggestions.map(preset => preset.id));
+  const ipSuggestions = usingIp ? ipLocationPresetSuggestions(presets, presetIpLocation) : [];
+  const shared = ipSuggestions.filter(preset => timezoneIds.has(preset.id));
+  const suggestions = usingIp ? [...shared, ...ipSuggestions.filter(preset => !timezoneIds.has(preset.id))] : timezoneSuggestions;
   const suggestedIds = new Set(suggestions.map(preset => preset.id));
   for (const option of options) {
     const preset = presetsById.get(option.value);
@@ -219,11 +226,12 @@ function refreshRadioPresetSuggestions(selectId, hintId) {
     hint.textContent = usingIp && presets.length
       ? 'No preset suggestion for this approximate IP location. Choose the preset used by your local mesh.'
       : radioPresetLocationHelp;
-    return;
+    return {suggestions,basis:''};
   }
   hint.textContent = usingIp
     ? `Possible presets based on approximate IP location: ${names}. Choose the preset used by your local mesh.`
     : `Possible presets based on this browser's time zone: ${names}. A time zone does not identify your location. Choose the correct local preset above.`;
+  return {suggestions,basis:usingIp?(shared.length?'approximate IP location and browser time zone':'approximate IP location'):'browser time zone'};
 }
 async function inspectSelectedRadioDefaults(){
   if(wadameshSelected())fail('Configure Wadamesh TAK radio and MediaMesh settings on the device. MeshCore USB settings are not applied to this standalone firmware.');
@@ -2677,6 +2685,18 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
     assertCurrent();
     await applyQueuedRadioSettings(link,device,expected,port,generation,mc,automaticApproval);
     assertCurrent();
+    if(port&&!automaticApproval){
+      try{
+        const synchronized=await syncVerifiedRadioClock({
+          companion:mc?new MeshCore(link,{timeoutMs:1500}):null,
+          command:command=>link.command(command,800,{framedReply:true}),assertCurrent
+        });
+        if(synchronized)log('Radio clock synchronized to the browser.');
+      }catch{
+        assertCurrent();
+        log('Radio clock could not be synchronized.');
+      }
+    }
   }finally{await link.close();}
   assertCurrent();
   if(automaticApproval&&state.migrationApproval!==automaticApproval)fail('Automatic continuation was stopped; startup verification remains available manually.');
@@ -4108,6 +4128,148 @@ $('cancel-backup-application').onclick=()=>{
 };
 function restoreWorkflowBlocked(){return !!(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.esp||state.plan?.written||state.handoff);}
 function quickSettingsBlocked(){return restoreWorkflowBlocked()||!!state.verification;}
+let commonPresetsLoaded=false,commonPresetChosen=false,nodeLocationMap=null;
+function selectedCommonPreset(){
+  return state.radioPresets?.find(preset=>preset.id===$('quick-radio-preset').value);
+}
+function refreshCommonRadioPreset(){
+  if(!commonPresetsLoaded)return;
+  const {suggestions,basis}=refreshRadioPresetSuggestions('quick-radio-preset','quick-radio-preset-location');
+  const suggested=suggestions[0];
+  if(!commonPresetChosen)$('quick-radio-preset').value=suggested?.id??'';
+  const hint=$('quick-radio-preset-location');
+  if(suggested)hint.textContent=`Suggested ${suggested.title} using ${basis}. Confirm the preset used by your local mesh.`;
+  if(state.radioPresetsWarning)hint.textContent+=' '+state.radioPresetsWarning;
+  updateQuickSettingsControls();
+}
+async function showCommonRadioPresets(){
+  if(!state.radioPresets){
+    $('quick-radio-preset-location').textContent='Loading community radio presets…';
+    const loaded=await loadRadioPresets();
+    if(!state.radioPresets){
+      state.radioPresets=loaded.presets;
+      state.radioPresetsSource=loaded.source;
+      state.radioPresetsWarning=loaded.warning;
+    }
+  }
+  setRadioPresetOptions('quick-radio-preset',state.radioPresets,new Option('Choose a preset',''));
+  commonPresetsLoaded=true;refreshCommonRadioPreset();
+}
+function quickSetupCoordinates(){
+  return {lat:$('quick-node-latitude').value,lon:$('quick-node-longitude').value};
+}
+async function toggleNodeLocationMap(){
+  const panel=$('quick-node-map-panel'),button=$('quick-node-map-toggle');
+  panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));
+  if(panel.hidden)return;
+  try{
+    if(!nodeLocationMap){
+      const {createNodeLocationMap}=await import('./node-location-map.js');
+      if(panel.hidden||nodeLocationMap)return;
+      const {lat,lon}=quickSetupCoordinates();
+      nodeLocationMap=createNodeLocationMap($('quick-node-map'),{
+        center:advertisedPoint(lat,lon),approximate:presetIpLocation,
+        onPick:point=>{
+          if(state.busy)return;
+          $('quick-node-latitude').value=point.lat.toFixed(6);
+          $('quick-node-longitude').value=point.lon.toFixed(6);
+        },
+        onTileError:()=>notice('Map tiles are unavailable. You can still enter latitude and longitude.'),
+      });
+    }
+    nodeLocationMap.resize();
+  }catch{
+    panel.hidden=true;button.setAttribute('aria-expanded','false');
+    notice('The map could not load. You can still enter latitude and longitude.',true);
+  }
+}
+async function withLiveRadioSettings(callback){
+  requireMeshCoreApplication();
+  if(!state.port||quickSettingsBlocked())fail('Choose the radio’s running USB application before changing settings.');
+  const port=state.port,generation=state.generation,key=state.device?.publicKey;
+  const isCurrent=()=>state.port===port&&state.generation===generation&&!quickSettingsBlocked();
+  const assertCurrent=()=>{if(!isCurrent())fail('The selected radio changed. No further settings were sent.');};
+  await linkOperation(async link=>{
+    const device=await readApplication(link);assertCurrent();requireMeshCoreApplication();
+    if(!['common-cli','companion'].includes(device.role)||!/^[a-f0-9]{64}$/i.test(device.publicKey||'')||
+      key&&device.publicKey.toLowerCase()!==key.toLowerCase())fail('Could not confirm the selected MeshCore application identity.');
+    const companion=device.role==='companion'?new MeshCore(link):null;
+    const request=async command=>{
+      assertCurrent();
+      const reply=await (companion?companion.cli(command):link.command(command,1200,{framedReply:true}));
+      assertCurrent();return reply;
+    };
+    const report=message=>{assertCurrent();state.quickSettingsMessage={port,generation,text:message};notice(message);};
+    await callback({device,companion,request,isCurrent,assertCurrent,report});
+  });
+}
+function invalidateSetupBackup(){
+  discardEarlyUsbBackup();
+  clearBackupJson();state.backup=null;state.backupApproved=null;state.nrfPrepareResume=null;
+}
+async function applyCommonRadioPreset(){
+  const selected=selectedCommonPreset();if(!selected)fail('Choose a radio preset first.');
+  commonPresetChosen=true;
+  const {frequencyHz,bandwidthHz,spreadingFactor,codingRate}=selected;
+  const plan=createPostFlashSettingsPlan({primary:{enabled:true,frequencyHz,bandwidthHz,spreadingFactor,codingRate}});
+  await withLiveRadioSettings(async({device,companion,request,isCurrent,assertCurrent,report})=>{
+    const approved=await confirm('Apply this radio preset?',radioPresetLabel(selected),
+      'Confirm these radio values match your local mesh. Some firmware needs a manual restart to use the saved values.','APPLY SETTINGS',{primaryAction:true});
+    assertCurrent();if(!approved)return;
+    if(selectedCommonPreset()!==selected)fail('The selected radio preset changed. Review it again.');
+    const transport=companion?createPostFlashCompanionRequest(companion,device,{isCurrent}):request;
+    let restartRequired=false;
+    const result=await applyPostFlashSettings(plan,{isCurrent,log,request:async command=>{
+      const write=command.startsWith('set radio ');
+      if(write){invalidateSetupBackup();log(`> ${command}`);}
+      const reply=await transport(command);
+      if(write&&cleanCliReply(reply,command)==='OK - reboot to apply'){restartRequired=true;return 'OK';}
+      return reply;
+    }});
+    if(!result.complete)fail([...result.errors,...result.skipped].map(row=>row.reason).join(' ')||'The radio preset could not be verified.');
+    report(result.applied[0]?.unchanged?'The radio already matches the selected preset.':
+      `Radio preset saved and read back. ${restartRequired?'Restart the radio to apply it.':''}`.trim());
+  });
+}
+async function saveQuickNodeSetup(action){
+  const steps=nodeSetupSteps(action,{...quickSetupCoordinates(),owner:$('quick-owner-info').value});
+  await withLiveRadioSettings(async({device,companion,request,assertCurrent,report})=>{
+    if(action==='cascadia'&&device.catalogRole!=='repeater')fail('Cascadia repeater defaults require a running repeater.');
+    if(action==='owner'&&device.role!=='common-cli')fail('Owner info requires an infrastructure radio.');
+    const title=action==='location'?'Save this advertised location?':action==='owner'?'Save this owner info?':'Apply Cascadia repeater defaults?';
+    const warning=action==='cascadia'?'Changes the repeater’s own adverts. Settings are read back after saving.':'Other mesh users may be able to see this information.';
+    const review=async changes=>{
+      const details=changes.map(({step,before})=>`${step.label}\nCurrent: ${nodeSetupValue(step,before)}\nNew: ${nodeSetupValue(step,step.value)}`).join('\n\n');
+      const accepted=await confirm(title,details,warning,'APPLY SETTINGS',{detailLines:true,primaryAction:true});
+      assertCurrent();return accepted;
+    };
+    if(action==='location'&&companion){
+      const result=await saveCompanionLocation({steps,companion,publicKey:device.publicKey,assertCurrent,review,beforeWrite:invalidateSetupBackup});
+      if(result==='saved')report('Advertised location saved and read back.');
+      if(result==='unchanged')report('The radio already matches the selected location.');
+      return;
+    }
+    const read=async step=>nodeSetupReadback(step,await request(`get ${step.key}`));
+    const changes=[];
+    for(const step of steps){
+      const before=await read(step);
+      if(!nodeSetupMatches(step,before))changes.push({step,before});
+    }
+    if(!changes.length){report('The radio already matches the selected settings.');return;}
+    if(!await review(changes))return;
+    for(const {step,before} of changes){
+      if(await read(step)!==before)fail(`${step.label} changed during review. Review the settings again.`);
+    }
+    invalidateSetupBackup();
+    for(const {step} of changes){
+      const command=`set ${step.key} ${step.value}`;
+      log(step.key==='owner.info'?'> set owner.info [redacted]':`> ${command}`);
+      const reply=commonCliReplyState(await request(command),command);
+      if(reply.state!=='complete'||reply.text!=='OK'||!nodeSetupMatches(step,await read(step)))fail(`${step.label} could not be verified. Earlier settings may already have changed.`);
+    }
+    report(action==='cascadia'?'Cascadia repeater settings saved and read back.':'Settings saved and read back.');
+  });
+}
 function updateQuickSettingsControls(){
   const bootloader=$('already-bootloader').checked||dfuIds.has(portId(state.port))||currentManualNrfDfu()||currentAcknowledgedNrfDfu();
   const blocked=state.busy||!state.port||isNonMeshCore()||quickSettingsBlocked()||bootloader;
@@ -4118,6 +4280,16 @@ function updateQuickSettingsControls(){
   const hideWifi=architecture==='nrf52';
   $('quick-wifi-controls').hidden=hideWifi;
   $('quick-wifi-network').hidden=hideWifi;
+  const setupDevice=state.device||lastDevice,wadamesh=wadameshConfigTargetCurrent(state.wadameshConfigTarget);
+  $('quick-node-location').hidden=wadamesh;
+  $('quick-owner-settings').hidden=wadamesh||setupDevice?.role!=='common-cli';
+  $('quick-cascadia-settings').hidden=wadamesh||setupDevice?.catalogRole!=='repeater';
+  $('quick-node-location-save').disabled=blocked||wadamesh;
+  $('quick-owner-save').disabled=blocked||$('quick-owner-settings').hidden;
+  $('quick-cascadia-apply').disabled=blocked||$('quick-cascadia-settings').hidden;
+  $('quick-radio-settings').hidden=wadamesh;
+  $('quick-radio-preset').disabled=state.busy||!commonPresetsLoaded;
+  $('quick-radio-apply').disabled=blocked||wadamesh||!selectedCommonPreset();
   for(const id of [...quickSettingButtons,...quickSettingFields])$(id).disabled=blocked;
   // start ota means BLE DFU on nRF52. Only a fresh application identity can
   // expose the ESP32 Wi-Fi hotspot shortcut, never the hardware picker alone.
@@ -4125,6 +4297,11 @@ function updateQuickSettingsControls(){
   const message=state.quickSettingsMessage;
   $('quick-settings-status').textContent=state.busy?'Working… Keep USB connected.':quickSettingsBlocked()?'Finish the current flash or USB handoff before changing settings.':!state.port?'Connect the radio’s application USB port to change settings.':isNonMeshCore()?'These settings require a running MeshCore application.':bootloader?'Settings are unavailable on this DFU port. Choose the application USB port.':message?.port===state.port&&message.generation===state.generation?message.text:'Buttons send settings over USB. Unsupported features are reported by the firmware.';
 }
+$('quick-node-map-toggle').onclick=toggleNodeLocationMap;
+$('quick-node-map-center').onclick=()=>nodeLocationMap?.useCenter();
+for(const [control,action] of [['quick-node-location-save','location'],['quick-owner-save','owner'],['quick-cascadia-apply','cascadia']])$(control).onclick=()=>operation(()=>saveQuickNodeSetup(action));
+$('quick-radio-preset').onchange=()=>{commonPresetChosen=true;updateQuickSettingsControls();};
+$('quick-radio-apply').onclick=()=>operation(applyCommonRadioPreset);
 async function runQuickSetting(action){
   requireMeshCoreApplication();
   if(!state.port)fail('Choose a MeshCore application USB port first.');
@@ -4446,8 +4623,14 @@ subscribeIpLocation(location => {
   presetIpLocation = location;
   if (radioSettingsAvailable()) refreshRadioPresetSuggestions('radio-preset', 'radio-preset-location');
   if (wadameshConfigTargetCurrent(state.wadameshConfigTarget)) refreshRadioPresetSuggestions('wadamesh-config-preset', 'wadamesh-config-timezone');
+  refreshCommonRadioPreset();
 });
-for (const id of ['radio-preset', 'wadamesh-config-preset']) {
+for (const id of ['radio-preset', 'wadamesh-config-preset', 'quick-node-map-toggle']) {
   whenVisible($(id), () => { void requestIpLocation().catch(() => {}); });
 }
+whenVisible($('quick-radio-preset'), () => {
+  void requestIpLocation().catch(() => {});
+  void showCommonRadioPresets().catch(error=>notice(error.message,true));
+});
+mountMeshCoreKeygen($, download);
 controls();

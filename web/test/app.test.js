@@ -48,6 +48,7 @@ import {commonCliReplyState} from '../src/common-cli.js';
 import {postFlashBleAdvice} from '../src/post-flash-advice.js';
 import {browserTimezonePresetSuggestions} from '../src/timezone-presets.js';
 import {ipLocationPresetSuggestions} from '../src/radio-presets.js';
+import {advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation} from '../src/node-setup.js';
 import {hashtagChannel} from '../src/wadamesh-contacts-settings.js';
 import {gzipSync} from 'node:zlib';
 import {zipSync} from 'fflate';
@@ -101,6 +102,9 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
   context.petPanel=()=>({controls(){}});
   context.readerPanel=()=>({controls(){}});
+  Object.assign(context,{advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation});
+  context.syncVerifiedRadioClock=async()=>false;
+  context.mountMeshCoreKeygen=()=>{};
   vm.runInContext(source,context);
   return {context,elements,calls,port,serialEvents,windowEvents,presetVisibility,publishIpLocation,evaluate:code=>vm.runInContext(code,context)};
 }
@@ -4162,6 +4166,27 @@ async function quickSettingsWorkbench(device={role:'common-cli',publicKey:'11'.r
   ui.evaluate('state.port=selectedPort;state.device=quickDevice;controls();');
   return ui;
 }
+
+test('Cascadia defaults review keeps 83 hours, disables zero-hop adverts and sets three-byte hashes',async()=>{
+  const ui=await quickSettingsWorkbench({role:'common-cli',catalogRole:'repeater',publicKey:'11'.repeat(32)});
+  const radio=new Map([['path.hash.mode','0'],['advert.interval','30'],['flood.advert.interval','48']]);
+  ui.context.SerialLink.prototype.command=async command=>{
+    ui.calls.push(command);
+    const [verb,key,value]=command.split(' ');
+    if(verb==='get')return '> '+radio.get(key);
+    radio.set(key,value);return 'OK';
+  };
+  ui.context.confirm=async(title,details)=>{
+    assert.match(title,/Cascadia/);
+    assert.match(details,/Current: 48 h\nNew: 83 h/);
+    assert.match(details,/Current: 1-byte\nNew: 3-byte/);
+    assert.ok(!ui.calls.some(command=>command.startsWith('set ')));
+    return true;
+  };
+  await ui.evaluate('saveQuickNodeSetup("cascadia")');
+  assert.deepEqual([...radio.values()],['2','0','83']);
+  assert.equal(ui.elements.get('notice').textContent,'Cascadia repeater settings saved and read back.');
+});
 
 test('common settings are disabled without an application port and never send commands on page load',async()=>{
   const ui=workbench();await Promise.resolve();

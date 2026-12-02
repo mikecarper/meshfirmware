@@ -16,6 +16,8 @@ Runtime dependencies are pinned in package.json / pnpm-lock.yaml:
     https://github.com/paulmillr/noble-hashes
   fflate 0.8.3 — Arjun Barrett — MIT
     https://github.com/101arrowz/fflate
+  Leaflet 1.9.4 — Volodymyr Agafonkin and contributors — BSD-2-Clause
+    https://github.com/Leaflet/Leaflet
   Pyodide 0.29.3 — Pyodide contributors — MPL-2.0
     https://github.com/pyodide/pyodide/tree/0.29.3
     Bundled CPython and standard library: Python Software Foundation license.

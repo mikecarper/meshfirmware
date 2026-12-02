@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data: https://tile.openstreetmap.org; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="description" content="Connect a MeshCore radio, choose firmware, and flash over USB. Backups and checks stay on your computer.">
   <title>Mesh Firmware · USB flasher</title>
 </head>
@@ -245,36 +245,67 @@
     <section id="quick-settings" class="card quick-settings" aria-labelledby="quick-settings-title">
       <h2 id="quick-settings-title">Common settings</h2>
       <p id="quick-settings-status" class="hint" role="status" aria-live="polite">Connect the radio’s application USB port to change settings.</p>
+      <div class="quick-settings-grid">
+        <div class="quick-setting"><h3>USB logging</h3><div class="inline-actions"><button id="quick-logging-on" class="secondary" type="button" aria-label="Enable USB logging" data-lock disabled>On</button><button id="quick-logging-off" class="secondary" type="button" aria-label="Disable USB logging" data-lock disabled>Off</button></div><p class="hint">USB logging "On" may switch Companion USB from binary to text mode.</p></div>
+        <div id="quick-wifi-controls" class="quick-setting"><h3>Wi-Fi</h3><div class="inline-actions"><button id="quick-wifi-status" class="secondary" type="button" aria-label="Read Wi-Fi status" data-lock disabled>Status</button><button id="quick-wifi-on" class="secondary" type="button" aria-label="Enable Wi-Fi" data-lock disabled>On</button><button id="quick-wifi-off" class="secondary" type="button" aria-label="Disable Wi-Fi" data-lock disabled>Off</button><button id="quick-wifi-ota-ap" class="secondary" type="button" data-lock disabled>Start update hotspot</button></div><p class="hint">Changes may restart Wi-Fi or need a reboot.</p></div>
+        <div class="quick-setting"><label for="quick-name">Node name</label><div class="quick-setting-input"><input id="quick-name" type="text" maxlength="31" autocomplete="off" data-lock><button id="quick-name-save" class="secondary" type="button" data-lock disabled>Save name</button></div></div>
+        <div class="quick-setting"><label for="quick-admin-password">Admin password</label><div class="quick-setting-input"><div class="password-field"><input id="quick-admin-password" type="password" maxlength="15" autocomplete="new-password" data-lock><button id="quick-admin-password-toggle" class="secondary" type="button" aria-controls="quick-admin-password" aria-pressed="false" aria-label="Show admin password">Show</button></div><button id="quick-password-save" class="secondary" type="button" data-lock disabled>Save password</button></div></div>
+        <div id="quick-wifi-network" class="quick-setting quick-wifi-network"><h3>Wi-Fi network</h3><div class="quick-network-fields"><div><label for="quick-wifi-ssid">Network name (SSID)</label><input id="quick-wifi-ssid" type="text" maxlength="31" autocomplete="off" data-lock></div><div><label for="quick-wifi-password">Wi-Fi password</label><div class="password-field"><input id="quick-wifi-password" type="password" maxlength="63" autocomplete="new-password" aria-describedby="quick-wifi-password-hint" data-lock><button id="quick-wifi-password-toggle" class="secondary" type="button" aria-controls="quick-wifi-password" aria-pressed="false" aria-label="Show Wi-Fi password">Show</button></div><p id="quick-wifi-password-hint" class="hint">Leave blank to keep the saved password.</p></div></div><div class="inline-actions"><button id="quick-wifi-save" class="secondary" type="button" data-lock disabled>Save Wi-Fi network</button></div></div>
+      </div>
+      <p class="hint">These buttons keep passwords out of the console.</p>
+      <details id="meshcore-keygen" class="radio-defaults">
+        <summary>Generate a MeshCore identity key</summary>
+        <label for="meshcore-key-prefix">Public key prefix (optional)</label>
+        <input id="meshcore-key-prefix" type="text" maxlength="8" autocomplete="off" spellcheck="false" placeholder="For example F8" aria-describedby="meshcore-key-hint">
+        <p id="meshcore-key-hint" class="hint">Use up to 8 hex digits. Two digits set the node’s short ID. Longer prefixes take longer to find.</p>
+        <div class="inline-actions">
+          <button id="meshcore-key-generate" class="secondary" type="button">Generate key</button>
+          <button id="meshcore-key-clear" class="secondary" type="button" hidden>Cancel</button>
+        </div>
+        <p id="meshcore-key-status" class="hint" role="status"></p>
+        <div id="meshcore-key-output" hidden>
+          <label for="meshcore-key-public">Public key</label>
+          <input id="meshcore-key-public" type="text" autocomplete="off" spellcheck="false" readonly>
+          <label for="meshcore-key-private">Private key</label>
+          <div class="quick-setting-input">
+            <input id="meshcore-key-private" type="password" autocomplete="off" spellcheck="false" readonly>
+            <button id="meshcore-key-reveal" class="secondary" type="button" aria-controls="meshcore-key-private">Show</button>
+          </div>
+          <p class="hint">Keep the private key and JSON file private. To use the key, import it through Manage Identity Key in the MeshCore app.</p>
+          <button id="meshcore-key-download" class="secondary" type="button">Download identity JSON</button>
+        </div>
+      </details>
+      <section id="quick-node-location" class="radio-defaults" aria-labelledby="quick-node-location-title">
+        <h3 id="quick-node-location-title">Advertised location</h3>
+        <div class="quick-network-fields">
+          <div><label for="quick-node-latitude">Latitude</label><input id="quick-node-latitude" type="number" min="-90" max="90" step="any" data-lock></div>
+          <div><label for="quick-node-longitude">Longitude</label><input id="quick-node-longitude" type="number" min="-180" max="180" step="any" data-lock></div>
+        </div>
+        <div class="inline-actions">
+          <button id="quick-node-map-toggle" class="secondary" type="button" aria-expanded="false" aria-controls="quick-node-map-panel" data-lock>Pick on map</button>
+          <button id="quick-node-location-save" class="secondary" type="button" data-lock disabled>Review and save location</button>
+        </div>
+        <div id="quick-node-map-panel" hidden>
+          <div id="quick-node-map" aria-label="Pick the radio’s advertised location"></div>
+          <button id="quick-node-map-center" class="secondary" type="button" data-lock>Use map center</button>
+        </div>
+        <p class="hint">Choose the location you want other mesh users to see.</p>
+      </section>
+      <section id="quick-owner-settings" class="radio-defaults" aria-labelledby="quick-owner-title" hidden>
+        <h3 id="quick-owner-title">Owner info</h3>
+        <label class="sr-only" for="quick-owner-info">Owner info</label>
+        <div class="quick-setting-input">
+          <input id="quick-owner-info" type="text" maxlength="119" autocomplete="off" placeholder="Callsign or contact details" data-lock>
+          <button id="quick-owner-save" class="secondary" type="button" data-lock disabled>Review and save owner info</button>
+        </div>
+      </section>
+      <section id="quick-cascadia-settings" class="radio-defaults" aria-labelledby="quick-cascadia-title" hidden>
+        <h3 id="quick-cascadia-title">Cascadia repeater defaults</h3>
+        <p class="hint">Zero-hop adverts off · Flood adverts every 83 hours · 3-byte path hashes</p>
+        <button id="quick-cascadia-apply" class="secondary" type="button" data-lock disabled>Review and apply defaults</button>
+      </section>
       <section id="wadamesh-live-config" class="radio-defaults" hidden aria-label="Wadamesh settings">
         <h3>Configure Wadamesh</h3>
-        <p class="hint">Choose only the settings you want to change. The radio settings may require a restart; the page does not restart the radio automatically. Check the settings for your region.</p>
-        <label for="wadamesh-config-preset">Primary radio preset</label><select id="wadamesh-config-preset" aria-describedby="wadamesh-config-timezone" data-lock><option value="custom">Custom</option></select>
-        <p id="wadamesh-config-timezone" class="hint" role="status" aria-live="polite">The flasher uses approximate IP location to suggest presets when this control comes into view.</p>
-        <p class="hint">Presets fill the primary radio fields only. Other network settings, including path hash size, are not changed.</p>
-        <p id="wadamesh-config-preset-status" class="hint" role="status" aria-live="polite">Community presets from api.meshcore.nz, or enter custom values.</p>
-        <label><input id="wadamesh-config-primary" type="checkbox" autocomplete="off" data-lock> Change primary radio</label>
-        <div class="radio-defaults-fields">
-          <div><label for="wadamesh-config-frequency">Frequency (MHz)</label><input id="wadamesh-config-frequency" type="number" min="150" max="2500" step="0.001" placeholder="For example 910.525" data-lock></div>
-          <div><label for="wadamesh-config-bandwidth">Bandwidth (kHz)</label><select id="wadamesh-config-bandwidth" data-lock><option value="62500">62.5</option><option value="125000" selected>125</option><option value="250000">250</option><option value="500000">500</option></select></div>
-          <div><label for="wadamesh-config-sf">Spreading factor</label><select id="wadamesh-config-sf" data-lock><option value="5">SF5</option><option value="6">SF6</option><option value="7" selected>SF7</option><option value="8">SF8</option><option value="9">SF9</option><option value="10">SF10</option><option value="11">SF11</option><option value="12">SF12</option></select></div>
-          <div><label for="wadamesh-config-cr">Coding rate</label><select id="wadamesh-config-cr" data-lock><option value="5">4/5</option><option value="6">4/6</option><option value="7">4/7</option><option value="8">4/8</option></select></div>
-          <div><label for="wadamesh-config-tx">TX power (dBm, optional)</label><input id="wadamesh-config-tx" type="number" min="-9" max="40" step="1" placeholder="Leave unchanged" data-lock></div>
-        </div>
-        <div class="radio-defaults-fields">
-          <div><label for="wadamesh-config-media">MediaMesh (radio2)</label><select id="wadamesh-config-media" data-lock><option value="unchanged">Leave unchanged</option><option value="off">Off</option><option value="mediamesh">MediaMesh · 911.150 / 250 / SF7</option><option value="mediamesh-range">MediaMesh range · 911.150 / 125 / SF7</option><option value="custom">Custom MediaMesh settings</option></select></div>
-          <div><label for="wadamesh-config-cross">Crossing between radio profiles</label><select id="wadamesh-config-cross" data-lock><option value="unchanged">Leave unchanged</option><option value="off">Off</option><option value="on">On</option><option value="auto">Automatic</option></select></div>
-        </div>
-        <p class="hint">Standard MediaMesh presets set crossing to Off. Choose custom MediaMesh to change crossing.</p>
-        <div id="wadamesh-config-custom" class="radio-defaults-fields" hidden>
-          <div><label for="wadamesh-config-media-frequency">MediaMesh frequency (MHz)</label><input id="wadamesh-config-media-frequency" type="number" min="150" max="2500" step="0.001" value="911.150" data-lock></div>
-          <div><label for="wadamesh-config-media-bandwidth">MediaMesh bandwidth (kHz)</label><select id="wadamesh-config-media-bandwidth" data-lock><option value="62500">62.5</option><option value="125000">125</option><option value="250000" selected>250</option><option value="500000">500</option></select></div>
-          <div><label for="wadamesh-config-media-sf">MediaMesh spreading factor</label><select id="wadamesh-config-media-sf" data-lock><option value="5">SF5</option><option value="6">SF6</option><option value="7" selected>SF7</option><option value="8">SF8</option><option value="9">SF9</option><option value="10">SF10</option><option value="11">SF11</option><option value="12">SF12</option></select></div>
-          <div><label for="wadamesh-config-media-cr">MediaMesh coding rate</label><select id="wadamesh-config-media-cr" data-lock><option value="5">4/5</option><option value="6">4/6</option><option value="7">4/7</option><option value="8">4/8</option></select></div>
-          <div><label for="wadamesh-config-media-mode">MediaMesh mode</label><select id="wadamesh-config-media-mode" data-lock><option value="rxtx">Receive &amp; transmit</option><option value="rx">Receive only</option></select></div>
-          <div><label for="wadamesh-config-media-preamble">MediaMesh preamble (0 = auto)</label><input id="wadamesh-config-media-preamble" type="number" min="0" max="65528" step="1" value="0" data-lock></div>
-        </div>
-        <button id="wadamesh-config-apply" type="button" class="secondary" data-lock>Review and apply settings</button>
-        <p id="wadamesh-config-status" class="hint" role="status" aria-live="polite">No settings have been changed.</p>
         <details id="wadamesh-manage-channels">
           <summary>Channels</summary>
           <p class="hint">Read the pager's channels, then choose one to edit. Channel keys are hidden; leave the key blank to keep it.</p>
@@ -321,15 +352,42 @@
           <button id="wadamesh-manage-autoadd-apply" type="button" class="secondary" data-lock>Review auto-add changes</button>
           <p id="wadamesh-manage-autoadd-status" class="hint" role="status" aria-live="polite">Read auto-add settings to get started.</p>
         </details>
+        <p class="hint">Choose only the settings you want to change. The radio settings may require a restart; the page does not restart the radio automatically. Check the settings for your region.</p>
+        <label for="wadamesh-config-preset">Primary radio preset</label><select id="wadamesh-config-preset" aria-describedby="wadamesh-config-timezone" data-lock><option value="custom">Custom</option></select>
+        <p id="wadamesh-config-timezone" class="hint" role="status" aria-live="polite">The flasher uses approximate IP location to suggest presets when this control comes into view.</p>
+        <p class="hint">Presets fill the primary radio fields only. Other network settings, including path hash size, are not changed.</p>
+        <p id="wadamesh-config-preset-status" class="hint" role="status" aria-live="polite">Community presets from api.meshcore.nz, or enter custom values.</p>
+        <label><input id="wadamesh-config-primary" type="checkbox" autocomplete="off" data-lock> Change primary radio</label>
+        <div class="radio-defaults-fields">
+          <div><label for="wadamesh-config-frequency">Frequency (MHz)</label><input id="wadamesh-config-frequency" type="number" min="150" max="2500" step="0.001" placeholder="For example 910.525" data-lock></div>
+          <div><label for="wadamesh-config-bandwidth">Bandwidth (kHz)</label><select id="wadamesh-config-bandwidth" data-lock><option value="62500">62.5</option><option value="125000" selected>125</option><option value="250000">250</option><option value="500000">500</option></select></div>
+          <div><label for="wadamesh-config-sf">Spreading factor</label><select id="wadamesh-config-sf" data-lock><option value="5">SF5</option><option value="6">SF6</option><option value="7" selected>SF7</option><option value="8">SF8</option><option value="9">SF9</option><option value="10">SF10</option><option value="11">SF11</option><option value="12">SF12</option></select></div>
+          <div><label for="wadamesh-config-cr">Coding rate</label><select id="wadamesh-config-cr" data-lock><option value="5">4/5</option><option value="6">4/6</option><option value="7">4/7</option><option value="8">4/8</option></select></div>
+          <div><label for="wadamesh-config-tx">TX power (dBm, optional)</label><input id="wadamesh-config-tx" type="number" min="-9" max="40" step="1" placeholder="Leave unchanged" data-lock></div>
+        </div>
+        <div class="radio-defaults-fields">
+          <div><label for="wadamesh-config-media">MediaMesh (radio2)</label><select id="wadamesh-config-media" data-lock><option value="unchanged">Leave unchanged</option><option value="off">Off</option><option value="mediamesh">MediaMesh · 911.150 / 250 / SF7</option><option value="mediamesh-range">MediaMesh range · 911.150 / 125 / SF7</option><option value="custom">Custom MediaMesh settings</option></select></div>
+          <div><label for="wadamesh-config-cross">Crossing between radio profiles</label><select id="wadamesh-config-cross" data-lock><option value="unchanged">Leave unchanged</option><option value="off">Off</option><option value="on">On</option><option value="auto">Automatic</option></select></div>
+        </div>
+        <p class="hint">Standard MediaMesh presets set crossing to Off. Choose custom MediaMesh to change crossing.</p>
+        <div id="wadamesh-config-custom" class="radio-defaults-fields" hidden>
+          <div><label for="wadamesh-config-media-frequency">MediaMesh frequency (MHz)</label><input id="wadamesh-config-media-frequency" type="number" min="150" max="2500" step="0.001" value="911.150" data-lock></div>
+          <div><label for="wadamesh-config-media-bandwidth">MediaMesh bandwidth (kHz)</label><select id="wadamesh-config-media-bandwidth" data-lock><option value="62500">62.5</option><option value="125000">125</option><option value="250000" selected>250</option><option value="500000">500</option></select></div>
+          <div><label for="wadamesh-config-media-sf">MediaMesh spreading factor</label><select id="wadamesh-config-media-sf" data-lock><option value="5">SF5</option><option value="6">SF6</option><option value="7" selected>SF7</option><option value="8">SF8</option><option value="9">SF9</option><option value="10">SF10</option><option value="11">SF11</option><option value="12">SF12</option></select></div>
+          <div><label for="wadamesh-config-media-cr">MediaMesh coding rate</label><select id="wadamesh-config-media-cr" data-lock><option value="5">4/5</option><option value="6">4/6</option><option value="7">4/7</option><option value="8">4/8</option></select></div>
+          <div><label for="wadamesh-config-media-mode">MediaMesh mode</label><select id="wadamesh-config-media-mode" data-lock><option value="rxtx">Receive &amp; transmit</option><option value="rx">Receive only</option></select></div>
+          <div><label for="wadamesh-config-media-preamble">MediaMesh preamble (0 = auto)</label><input id="wadamesh-config-media-preamble" type="number" min="0" max="65528" step="1" value="0" data-lock></div>
+        </div>
+        <button id="wadamesh-config-apply" type="button" class="secondary" data-lock>Review and apply settings</button>
+        <p id="wadamesh-config-status" class="hint" role="status" aria-live="polite">No settings have been changed.</p>
       </section>
-      <div class="quick-settings-grid">
-        <div class="quick-setting"><h3>USB logging</h3><div class="inline-actions"><button id="quick-logging-on" class="secondary" type="button" aria-label="Enable USB logging" data-lock disabled>On</button><button id="quick-logging-off" class="secondary" type="button" aria-label="Disable USB logging" data-lock disabled>Off</button></div><p class="hint">USB logging "On" may switch Companion USB from binary to text mode.</p></div>
-        <div id="quick-wifi-controls" class="quick-setting"><h3>Wi-Fi</h3><div class="inline-actions"><button id="quick-wifi-status" class="secondary" type="button" aria-label="Read Wi-Fi status" data-lock disabled>Status</button><button id="quick-wifi-on" class="secondary" type="button" aria-label="Enable Wi-Fi" data-lock disabled>On</button><button id="quick-wifi-off" class="secondary" type="button" aria-label="Disable Wi-Fi" data-lock disabled>Off</button><button id="quick-wifi-ota-ap" class="secondary" type="button" data-lock disabled>Start update hotspot</button></div><p class="hint">Changes may restart Wi-Fi or need a reboot.</p></div>
-        <div class="quick-setting"><label for="quick-name">Node name</label><div class="quick-setting-input"><input id="quick-name" type="text" maxlength="31" autocomplete="off" data-lock><button id="quick-name-save" class="secondary" type="button" data-lock disabled>Save name</button></div></div>
-        <div class="quick-setting"><label for="quick-admin-password">Admin password</label><div class="quick-setting-input"><div class="password-field"><input id="quick-admin-password" type="password" maxlength="15" autocomplete="new-password" data-lock><button id="quick-admin-password-toggle" class="secondary" type="button" aria-controls="quick-admin-password" aria-pressed="false" aria-label="Show admin password">Show</button></div><button id="quick-password-save" class="secondary" type="button" data-lock disabled>Save password</button></div></div>
-        <div id="quick-wifi-network" class="quick-setting quick-wifi-network"><h3>Wi-Fi network</h3><div class="quick-network-fields"><div><label for="quick-wifi-ssid">Network name (SSID)</label><input id="quick-wifi-ssid" type="text" maxlength="31" autocomplete="off" data-lock></div><div><label for="quick-wifi-password">Wi-Fi password</label><div class="password-field"><input id="quick-wifi-password" type="password" maxlength="63" autocomplete="new-password" aria-describedby="quick-wifi-password-hint" data-lock><button id="quick-wifi-password-toggle" class="secondary" type="button" aria-controls="quick-wifi-password" aria-pressed="false" aria-label="Show Wi-Fi password">Show</button></div><p id="quick-wifi-password-hint" class="hint">Leave blank to keep the saved password.</p></div></div><div class="inline-actions"><button id="quick-wifi-save" class="secondary" type="button" data-lock disabled>Save Wi-Fi network</button></div></div>
-      </div>
-      <p class="hint">These buttons keep passwords out of the console.</p>
+      <section id="quick-radio-settings" class="radio-defaults" aria-labelledby="quick-radio-title">
+        <h3 id="quick-radio-title">Radio settings</h3>
+        <label for="quick-radio-preset">Primary radio preset</label>
+        <select id="quick-radio-preset" aria-describedby="quick-radio-preset-location" data-lock disabled><option value="">Choose a preset</option></select>
+        <p id="quick-radio-preset-location" class="hint" role="status" aria-live="polite">Uses approximate IP location and browser time zone to suggest a preset.</p>
+        <button id="quick-radio-apply" class="secondary" type="button" data-lock disabled>Review and apply preset</button>
+      </section>
     </section>
 
     <details class="card disclosure" id="console" open><summary>Serial console &amp; operation log</summary><div class="disclosure-body"><div class="card-title"><p>Commands and output stay in this tab.</p><button id="clear-log" class="text-link">Clear</button></div><pre id="log" aria-label="Serial and operation log">Mesh Firmware workbench ready.

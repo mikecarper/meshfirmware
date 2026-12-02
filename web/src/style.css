@@ -365,6 +365,7 @@ dialog p { font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 .quick-wifi-network { grid-column: 1 / -1; }
 .quick-network-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 10px; }
 .quick-network-fields > * { min-width: 0; }
+#quick-node-map { position: relative; z-index: 0; height: clamp(280px, 48vh, 440px); margin: 12px 0; border: 1px solid var(--border); border-radius: 7px; }
 
 /* Optional tools stay collapsed, not smaller: match the everyday controls. */
 #advanced-options, #backups, #capabilities { font-size: 16.8px; line-height: 1.6; }
