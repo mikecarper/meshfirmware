@@ -1055,12 +1055,35 @@ test('large flashing progress appears only for the scoped write and waits for fi
   assert.equal(dialog.open,true);assert.equal(ui.elements.get('flash-progress-file').textContent,'exact-firmware.zip');assert.equal(ui.elements.get('flash-progress-percent').textContent,'0%');assert.deepEqual(nextHighlight(ui),[]);
   ui.evaluate("progress(.25,'Writing DFU');");assert.equal(ui.elements.get('flash-progress').value,.25);assert.equal(ui.elements.get('flash-progress-percent').textContent,'25%');assert.equal(ui.elements.get('flash-progress-stage').textContent,'Writing DFU');
   ui.evaluate("progress(1,'Writing + verifying application');");assert.equal(ui.elements.get('flash-progress-percent').textContent,'99%');assert.match(ui.elements.get('flash-progress-stage').textContent,/final checks/);assert.equal(dialog.open,true);
+  ui.elements.get('flash-progress-close').onclick();assert.equal(dialog.open,true,'Close cannot dismiss a transfer without acknowledgement');
   ui.evaluate("progress(1,'Activating firmware. Keep USB and power connected until Done.',{transferAcknowledged:true});");
   assert.equal(ui.elements.get('flash-progress-percent').textContent,'100%');assert.equal(ui.elements.get('flash-progress').value,1);
-  assert.match(ui.elements.get('flash-progress-stage').textContent,/Activating firmware/);assert.equal(ui.elements.get('flash-progress-title').textContent,'Flashing firmware');assert.equal(ui.elements.get('flash-progress-close').disabled,true);
-  ui.elements.get('flash-progress-close').onclick();assert.equal(dialog.open,true,'Close cannot dismiss an active transfer');
+  assert.match(ui.elements.get('flash-progress-stage').textContent,/Activating firmware/);assert.equal(ui.elements.get('flash-progress-title').textContent,'Flashing firmware');assert.equal(ui.elements.get('flash-progress-close').disabled,false);assert.equal(ui.elements.get('flash-progress-close').hidden,false);
   finish('verified-result');assert.equal(await pending,'verified-result');assert.equal(dialog.open,true);assert.equal(ui.elements.get('flash-progress-title').textContent,'DONE');assert.equal(ui.elements.get('flash-progress-percent').textContent,'100%');assert.match(ui.elements.get('flash-progress-stage').textContent,/startup remains unverified/);assert.equal(ui.evaluate('state.flashProgress'),null);assert.equal(ui.elements.get('flash-progress-close').hidden,false);assert.equal(ui.elements.get('flash-progress-close').disabled,false);assert.deepEqual(nextHighlight(ui),['flash-progress-close']);assert.deepEqual(ui.calls,[]);
   ui.elements.get('flash-progress-close').onclick();assert.equal(dialog.open,false);assert.equal(ui.evaluate('state.flashResult'),null);
+});
+
+test('Close dismisses acknowledged DFU activation without cancelling it or releasing the page guard',async()=>{
+  for(const disconnectFirst of [true,false]){
+    const ui=workbench();await Promise.resolve();const dialog=ui.elements.get('flash-progress-dialog');
+    ui.context.selectedPort=ui.port;
+    ui.evaluate('state.port=selectedPort;state.busy=true;controls();');
+    let finish;ui.context.transfer=()=>new Promise(resolve=>{finish=resolve;});
+    const pending=ui.evaluate("withFlashProgress('exact-firmware.zip','Preparing DFU',transfer);");
+    const close=ui.elements.get('flash-progress-close');
+    if(disconnectFirst){ui.serialEvents.disconnect({port:ui.port});assert.equal(close.disabled,true);}
+    ui.evaluate("progress(1,'Activating firmware',{transferAcknowledged:true});");
+    assert.equal(close.disabled,false);assert.equal(close.hidden,false);assert.equal(ui.elements.get('flash-progress-percent').textContent,'100%');
+    if(disconnectFirst)assert.match(ui.elements.get('flash-progress-warning').textContent,/DFU USB port disconnected during activation/);
+    close.onclick();assert.equal(dialog.open,false);assert.ok(ui.evaluate('state.flashProgress'));
+    if(!disconnectFirst)ui.serialEvents.disconnect({port:ui.port});
+    assert.match(ui.elements.get('notice').textContent,/DFU USB port disconnected.*Keep USB and power connected/);
+    assert.equal(ui.elements.get('flash').disabled,true);
+    let guarded=false;ui.windowEvents.beforeunload({preventDefault(){guarded=true;}});assert.equal(guarded,true);
+    finish();await pending;
+    assert.equal(dialog.open,false);assert.equal(ui.evaluate('state.flashProgress'),null);assert.equal(ui.evaluate('state.flashResult'),null);
+    assert.match(ui.elements.get('notice').textContent,/Transfer stage finished/);assert.deepEqual(ui.calls,[]);
+  }
 });
 
 test('the flashing popup shows recent console context and live plain-text output while retaining the normal log',async()=>{

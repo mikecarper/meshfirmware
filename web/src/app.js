@@ -382,6 +382,18 @@ function syncFlashStop(){
   const available=!!state.flashProgress&&!!state.migrationApproval;
   $('flash-stop-auto').hidden=!available;$('flash-stop-auto').disabled=!available;$('flash-stop-auto-note').hidden=!available;
 }
+function syncDfuActivationNotice(transfer){
+  if(!transfer?.transferAcknowledged)return;
+  const message=transfer.usbDisconnected
+    ?'The DFU USB port disconnected during activation. Keep USB and power connected while activation finishes.'
+    :'Firmware transferred. Activation is still in progress. Keep USB and power connected.';
+  if(transfer.dismissed)notice(message);
+  else{
+    $('flash-progress-close').hidden=false;
+    $('flash-progress-close').disabled=false;
+    $('flash-progress-warning').textContent=message;
+  }
+}
 function renderFlashProgress(value,message,{complete=false,transferAcknowledged=false}={}){
   const fraction=Number.isFinite(value)?Math.max(0,Math.min(1,value)):0;
   // A transport callback can reach 1 before its final readback or ACK.
@@ -390,12 +402,24 @@ function renderFlashProgress(value,message,{complete=false,transferAcknowledged=
   $('flash-progress-percent').textContent=Math.floor(shown*100)+'%';
   const stage=complete?(state.flashProgress?.completionPhase==='erase'?'Erase utility transfer finished. MeshCore has NOT been installed yet.':'Transfer stage finished. Application startup remains unverified.'):fraction>=1&&!transferAcknowledged?'Finishing the transfer and final checks…':String(message||'Preparing firmware transfer…');
   if($('flash-progress-stage').textContent!==stage){$('flash-progress-stage').textContent=stage;log(stage);}
+  if(transferAcknowledged&&state.flashProgress){
+    state.flashProgress.transferAcknowledged=true;
+    syncDfuActivationNotice(state.flashProgress);
+  }
   syncFlashStop();
 }
 function closeFlashResult(){
-  if(state.flashProgress||!state.flashResult)return;
+  const transfer=state.flashProgress,dialog=$('flash-progress-dialog');
+  if(transfer){
+    if(!transfer.transferAcknowledged||!dialog.open)return;
+    transfer.dismissed=true;
+    dialog.close();
+    syncDfuActivationNotice(transfer);
+    return;
+  }
+  if(!state.flashResult)return;
   state.flashResult=null;$('flash-progress-close').hidden=true;$('flash-progress-close').disabled=true;
-  if($('flash-progress-dialog').open)$('flash-progress-dialog').close();
+  if(dialog.open)dialog.close();
   updatePostFlashAdvice();updateNextAction();
 }
 function updatePostFlashAdvice(){
@@ -441,7 +465,8 @@ async function withFlashProgress(name,initialStage,callback,{keepOpen=true,compl
     if(!dialog.open)dialog.showModal();syncFlashConsole({follow:true});
     const result=await callback();
     $('progress').value=1;renderFlashProgress(1,'',{complete:true});complete=true;
-    if(keepOpen){
+    if(transfer.dismissed)notice($('flash-progress-stage').textContent);
+    else if(keepOpen){
       state.flashResult=transfer;dialog.classList.toggle('flash-complete',true);dialog.setAttribute('closedby','closerequest');
       $('flash-progress-title').textContent=transfer.completionPhase==='erase'?'DONE — ERASE STEP ONLY':'DONE';
       $('flash-progress-warning').textContent=transfer.completionPhase==='erase'?`Keep USB connected. Close this window, choose the SAME radio’s DFU USB port, then follow the highlighted button to install the retained firmware${nextFirmwareName?': '+nextFirmwareName:'.'}`:'Firmware transfer completed. Close this window to return to the flasher. Application startup is checked separately; keep the radio powered for any remaining steps.';
@@ -4043,7 +4068,13 @@ if ('serial' in navigator) {
     const disconnected=event.port||event.target;
     if(state.espChipFilter?.port===disconnected&&!(state.chipInspection?.port===disconnected&&state.chipInspection.finishing))state.espChipFilter=null;
     if(state.knownApplicationPort?.port===disconnected)state.knownApplicationPort.available=false;
-    if(event.target===state.port||event.port===state.port){clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.port=null;state.generation++;state.plan=null;state.boardDetected=false;state.recoveryManual=false;state.recoveryDetectionRequested=false;$('recovery-profile').value='';$('installed-identity').value='';$('recovery-detection').textContent='';$('board-detection').textContent='Selected port disconnected; detect again after selecting the same radio.';if(!state.handoff&&!state.recovery&&!state.migration){state.device=null;state.backupApproved=null;}$('port-status').textContent='Disconnected';log('Selected USB port disconnected. No different port will be substituted.');controls();}
+    if(event.target===state.port||event.port===state.port){
+      if(state.flashProgress){
+        state.flashProgress.usbDisconnected=true;
+        syncDfuActivationNotice(state.flashProgress);
+      }
+      clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.port=null;state.generation++;state.plan=null;state.boardDetected=false;state.recoveryManual=false;state.recoveryDetectionRequested=false;$('recovery-profile').value='';$('installed-identity').value='';$('recovery-detection').textContent='';$('board-detection').textContent='Selected port disconnected; detect again after selecting the same radio.';if(!state.handoff&&!state.recovery&&!state.migration){state.device=null;state.backupApproved=null;}$('port-status').textContent='Disconnected';log('Selected USB port disconnected. No different port will be substituted.');controls();
+    }
   });
 } else {
   const status=$('browser-status');
