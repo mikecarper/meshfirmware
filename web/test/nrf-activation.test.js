@@ -63,6 +63,41 @@ test('known native T1000 application proof ends activation early on the exact ol
   assert.equal(io.calls.filter(call=>call.kind==='close').length,1);
 });
 
+function t096RepeaterFixture(){
+  const io=fixture({hardware:'Heltec Mesh Node T096',role:'common-cli',deviceChanges:{model:'Heltec T096',role:'common-cli',catalogRole:'repeater'},
+    packageChanges:{name:`Heltec_t096_repeater_lora_ota_no_external_sensors-reduced-ota-${fullVersion}.zip`}});
+  io.link.port=port(0x239a,0x0071);
+  io.options.expectedCatalogRole='repeater';
+  Object.assign(io.fresh,{role:'common-cli',catalogRole:'repeater',version:`${fullVersion} (Build: 13-Nov-2026)`});
+  return io;
+}
+
+test('T096 repeater activation checks the full version after both the DFU disconnect and the known app port return',async()=>{
+  for(const [dfuAt,appAt] of [[750,1500],[1500,750]]){
+    const io=t096RepeaterFixture();
+    io.options.dfuDisconnected=()=>io.clock.now()>=dfuAt;
+    Object.defineProperty(io.known,'available',{get:()=>io.clock.now()>=appAt});
+    const read=io.options.readApplication;
+    io.options.readApplication=(...args)=>{assert.equal(io.clock.now(),1500);return read(...args);};
+    assert.equal(await settle(io.invoke(),io.clock),true);
+    assert.equal(io.calls.find(call=>call.kind==='read').port,io.appPort);
+  }
+});
+
+test('T096 activation cannot finish early without both USB events and exact application proof',async()=>{
+  for(const issue of ['dfu','application','version','role','identity']){
+    const io=t096RepeaterFixture();
+    io.options.dfuDisconnected=()=>issue!=='dfu';io.known.available=issue!=='application';
+    if(issue==='version')io.fresh.version=fullVersion.replace('cdd3955a','aabbccdd');
+    if(issue==='role')io.fresh.catalogRole='roomServer';
+    if(issue==='identity')io.fresh.publicKey='22'.repeat(32);
+    assert.equal(await settle(io.invoke(createNrfActivationCheck(io.options),{maxWaitMs:5000}),io.clock),false,issue);
+    const usbMissing=issue==='dfu'||issue==='application';
+    assert.equal(io.calls.filter(call=>call.kind==='read').length,usbMissing?0:1,issue);
+    assert.equal(io.calls.filter(call=>call.kind==='close').length,usbMissing?0:1,issue);
+  }
+});
+
 test('only reviewed native T1000 application and bootloader contexts qualify, never version-as-bank evidence',()=>{
   const mutations=[
     io=>{io.options.pkg=null;},io=>{io.pkg.architecture='esp32';},io=>{io.pkg.kind='bootloader';},io=>{io.pkg.kind='softdevice';},

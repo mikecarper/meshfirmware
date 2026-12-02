@@ -3628,7 +3628,10 @@ function nrfApplicationActivationCheck(pkg){
       &&(!state.flashProgress||state.flashProgress.sha256===sha256&&state.flashProgress.name===pkg.name);
   };
   const expectedRole=['companionFull','companionUsb','companionBle'].includes(item?.role)?'companion':'common-cli';
-  const check=createNrfActivationCheck({pkg,device,knownApplicationPort:known,hardware:canonicalHardware(item?.hardware||applicationBoard(device).hardware||selectedHardware()),expectedRole,isCurrent,log:message=>log('Activation check: '+message),
+  const hardware=canonicalHardware(item?.hardware||applicationBoard(device).hardware||selectedHardware());
+  const t096Repeater=hardware==='Heltec Mesh Node T096'&&item?.role==='repeater';
+  const check=createNrfActivationCheck({pkg,device,knownApplicationPort:known,hardware,expectedRole,expectedCatalogRole:item?.role,isCurrent,log:message=>log('Activation check: '+message),
+    dfuDisconnected:()=>state.flashProgress?.usbDisconnected===true&&state.port===null&&state.generation===generation+1,
     readApplication:async(applicationPort,{timeoutMs=700,signal}={})=>{
       if(applicationPort!==known.port||!isCurrent())fail('The application activation-check context changed.');
       const aborted=()=>Object.assign(new Error('Application activation check was cancelled.'),{name:'AbortError'});
@@ -3636,11 +3639,24 @@ function nrfApplicationActivationCheck(pkg){
       const link=new SerialLink(applicationPort);let opened=false,closing=null;
       const closeOwned=()=>{if(opened){opened=false;closing=link.close();}return closing;};
       const onAbort=()=>{void closeOwned()?.catch(()=>{});};signal?.addEventListener?.('abort',onAbort,{once:true});
+      const assertActive=()=>{if(signal?.aborted)throw aborted();if(!isCurrent())fail('The application activation-check context changed.');};
       try{
         await link.open(115200,{application:true});opened=true;
-        if(signal?.aborted)throw aborted();if(!isCurrent())fail('The application activation-check context changed.');
+        assertActive();
+        if(t096Repeater){
+          const query=async command=>{
+            assertActive();
+            const reply=cleanCliReply(await link.command(command,450,{framedReply:true}),command);
+            assertActive();
+            if(!reply)throw Object.assign(new Error('The repeater application has not answered yet.'),{name:'TimeoutError'});
+            return reply;
+          };
+          const key=await query('get public.key');
+          if(key.toLowerCase()!==publicKey.toLowerCase())return null;
+          return {role:'common-cli',publicKey:key,model:await query('board'),catalogRole:(await query('get role')).toLowerCase(),version:await query('ver')};
+        }
         const fresh=await detectMeshCore(link,{timeoutMs:Math.min(700,Math.max(1,Number(timeoutMs)||700))});
-        if(signal?.aborted)throw aborted();if(!isCurrent())fail('The application activation-check context changed.');
+        assertActive();
         return fresh;
       }finally{signal?.removeEventListener?.('abort',onAbort);await closeOwned();}
     },
@@ -4001,7 +4017,7 @@ async function runQuickSetting(action){
   const values={name:$('quick-name').value,password:action==='password'?$('quick-admin-password').value:$('quick-wifi-password').value,ssid:$('quick-wifi-ssid').value};
   // Validate before opening USB. The planner never includes supplied values in
   // labels/errors. Firmware may echo secret setters, including in errors.
-  let plan;
+  let plan,settingLabel;
   const assertCurrent=()=>{if(state.port!==port||state.generation!==generation)fail('The selected radio changed or disconnected. No further settings were sent.');};
   let completed=0,evidenceInvalidated=false,hotspotUrl=null;
   try{
@@ -4018,13 +4034,14 @@ async function runQuickSetting(action){
       plan=quickSettingPlan(action,{...values,role:device.role});
       const companion=device.role==='companion'?new MeshCore(link):null;
       for(const command of plan.commands){
+        settingLabel=action==='wifi-save'?(command.startsWith('set wifi.pwd')?'Wi-Fi password':'Wi-Fi network name'):plan.label;
         assertCurrent();
         const reply=await (companion?companion.cli(command):link.command(command));assertCurrent();
         const result=commonCliReplyState(reply,command);
-        if(result.state!=='complete')fail(result.state==='unsupported'?'This setting is not supported by the running firmware.':'The firmware did not confirm this setting.');
+        if(result.state!=='complete')fail(result.state==='unsupported'?`“${settingLabel}” is not supported by the running firmware.`:`The firmware did not confirm “${settingLabel}”.`);
         if(action==='wifi-ota-ap')hotspotUrl=quickHotspotUrl(result.text);
         const acknowledged=action==='wifi-status'||(action==='password'?/^password now:\s*/i.test(result.text):action==='wifi-ota-ap'?!!hotspotUrl:/^OK\b/i.test(result.text));
-        if(!acknowledged)fail('No setting acknowledgment was received. Check the console connection and try again.');
+        if(!acknowledged)fail(`No setting acknowledgment was received for “${settingLabel}”. Check the USB connection and try again.`);
         completed++;
         // Do not log requests or raw errors. Even non-secret setters can
         // include a secret in an unexpected reply from the application.
@@ -4035,7 +4052,8 @@ async function runQuickSetting(action){
     const message=action==='wifi-status'?'Wi-Fi status is shown in the console.':action==='wifi-ota-ap'?`Wi-Fi update hotspot started. Join MeshCore-OTA, open ${hotspotUrl} and sign in as admin with the node’s admin password. Keep USB connected.`:`${plan.label}: command accepted. ${plan.warning||'Saved by the firmware; restart if required.'}`;
     state.quickSettingsMessage={port,generation,text:message};notice(message);
   }catch(error){
-    const message=plan?.secret?'Settings could not be completed. Check that the firmware supports them and the radio is still connected. Earlier values may already have changed. Passwords were not logged.':`${error.message||'Settings could not be completed.'}${completed?' Earlier values may already have changed.':''}`;
+    const earlier=completed?' Earlier values may already have changed.':'';
+    const message=plan?.secret?`“${settingLabel||plan.label}” could not be completed. Check firmware support and the USB connection. Earlier values may already have changed.`:`${error.message||'Settings could not be completed.'}${earlier}`;
     state.quickSettingsMessage={port,generation,text:message};throw new Error(message);
   }finally{
     $('quick-admin-password').value='';$('quick-wifi-password').value='';

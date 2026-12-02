@@ -1326,6 +1326,23 @@ test('only a strict fresh activation result in unchanged context marks the captu
   }
 });
 
+test('the T096 activation adapter reads version and identity from the authorized application USB port',async()=>{
+  const ui=await nrfActivationWorkbench();
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x0071});
+  Object.assign(ui.context.activationItem,{hardware:'Heltec Mesh Node T096',role:'repeater'});
+  Object.assign(ui.context.activationDevice,{role:'common-cli',model:'Heltec T096',catalogRole:'repeater'});
+  ui.context.detectMeshCore=async()=>assert.fail('The repeater check only sends the known read-only queries');
+  const replies={'get public.key':ui.context.activationDevice.publicKey,board:'Heltec T096','get role':'Repeater',ver:'v1.18.0.2-a723af94 (Build: 13-Nov-2026)'};
+  ui.context.SerialLink.prototype.command=async function(command){assert.equal(this.port,ui.appPort);ui.calls.push(command);return replies[command];};
+  ui.evaluate('nrfApplicationActivationCheck(pkg);state.flashProgress={sha256:pkg.sha256,name:pkg.name};');
+  assert.equal(ui.activationOptions.dfuDisconnected(),false);
+  ui.serialEvents.disconnect({port:ui.port});assert.equal(ui.activationOptions.dfuDisconnected(),true);
+  ui.serialEvents.connect({port:ui.appPort});
+  const fresh=await ui.activationOptions.readApplication(ui.appPort);
+  assert.equal(fresh.version,replies.ver);assert.equal(fresh.catalogRole,'repeater');
+  assert.deepEqual(ui.calls,['application-open','get public.key','board','get role','ver','application-close']);
+});
+
 test('a proven app-port availability hint lets normal post-transfer startup verification finish without another chooser',async()=>{
   const ui=await nrfActivationWorkbench();ui.context.pkg.firmwareIdentity.versionText='v1.18.0.1';
   ui.activationCallback=async()=>{assert.equal(ui.evaluate('state.verification'),null);ui.calls.push('activation-proof');return true;};
@@ -4072,7 +4089,7 @@ test('secret quick setters never display echoed credentials or raw secret errors
     for(const field of ['quick-admin-password','quick-wifi-password'])assert.equal(ui.elements.get(field).getAttribute('type'),'password');
     for(const toggle of ['quick-admin-password-toggle','quick-wifi-password-toggle'])assert.equal(ui.elements.get(toggle).getAttribute('aria-pressed'),'false');
     assert.equal(ui.evaluate("localStorage.getItem('meshfirmware.selections')")?.includes(secret)||false,false);
-    assert.match(ui.elements.get('notice').textContent,failAt==='none'?/command accepted/:/could not be completed/);
+    assert.match(ui.elements.get('notice').textContent,failAt==='none'?/command accepted/:/Save admin password.*could not be completed/);
   }
 });
 
@@ -4124,8 +4141,18 @@ test('quick setters require positive firmware acknowledgments rather than unsoli
 
 test('quick-setting unsupported replies are not reported as saved and Wi-Fi status appears in the console',async()=>{
   const ui=await quickSettingsWorkbench();ui.context.SerialLink=class{async open(){}async close(){}async command(command){ui.calls.push(command);return command==='get wifi.status'?'> wifi.status on, ip=192.0.2.1':'Unknown command';}};
-  await ui.elements.get('quick-logging-off').onclick();assert.match(ui.elements.get('notice').textContent,/not supported/);assert.doesNotMatch(ui.elements.get('log').textContent,/command accepted/);
+  await ui.elements.get('quick-logging-off').onclick();assert.match(ui.elements.get('notice').textContent,/USB logging off.*not supported/);assert.doesNotMatch(ui.elements.get('log').textContent,/command accepted/);
   await ui.elements.get('quick-wifi-status').onclick();assert.match(ui.elements.get('log').textContent,/192\.0\.2\.1/);assert.match(ui.elements.get('notice').textContent,/shown in the console/);
+});
+
+test('a Wi-Fi save failure identifies the rejected field without exposing submitted values',async()=>{
+  for(const [commandPrefix,field] of [['set wifi.pwd','Wi-Fi password'],['set wifi.ssid','Wi-Fi network name']]){
+    const ui=await quickSettingsWorkbench();ui.elements.get('quick-wifi-ssid').value='PrivateSSID';ui.elements.get('quick-wifi-password').value='PrivatePassword';
+    ui.context.SerialLink=class{async open(){}async close(){}async command(command){return command.startsWith(commandPrefix)?'Error: '+command:'OK';}};
+    await ui.elements.get('quick-wifi-save').onclick();
+    assert.ok(ui.elements.get('notice').textContent.includes(field));
+    for(const id of ['notice','log','quick-settings-status'])assert.doesNotMatch(ui.elements.get(id).textContent,/PrivateSSID|PrivatePassword/);
+  }
 });
 
 test('failed downloads and local reads clear the old firmware and write proof before failure',async()=>{
