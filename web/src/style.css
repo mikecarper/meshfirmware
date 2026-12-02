@@ -309,7 +309,8 @@ dialog p { font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 .page-header h1 { font-size: 39.2px; }
 .page-header .page-heading p { font-size: 16.8px; }
 .page-header .usb-workflow-help { font-size: 16.8px; }
-.page-header button, .workflow button { font-size: 16.8px; }
+.page-header button, .page-header .button, .workflow button { font-size: 16.8px; }
+.connect-controls > .button { min-height: 44px; }
 .page-header .tag, .workflow .tag { font-size: 14px; }
 .page-header #selected-port { font-size: 16.8px; }
 .page-header #start-new-radio { font-size: 22.4px; }

@@ -72,11 +72,15 @@ settings JSON from the running firmware. Use **Backup & restore > Import JSON**
 to open the file again.
 
 For a direct Bluetooth update, open this page in **Chrome or Edge on Windows or
-macOS**, or **Bluefy on iPhone or iPad**. A Bluetooth adapter is sufficient.
+macOS**, or **Bluefy on iPhone or iPad**. On iPhone or iPad, tap **Open in
+Bluefy** to open the current page in the installed app, or **Get Bluefy** to
+open its [App Store listing](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055).
 Choose the exact **Hardware**, **Update**, and an nRF52 application build.
-If the running Companion is connected by Bluetooth, use **Prepare Bluetooth\nupdate** to back up its settings first. Put the radio in Bluetooth DFU mode,\nchoose **Update over Bluetooth**, and select
-the bootloader name shown on the page, and confirm the application. Keep the
-page in the foreground through the bootloader's final acknowledgement.
+If the running Companion is connected by Bluetooth, use **Prepare Bluetooth
+update** to back up its settings first. Put the radio in Bluetooth DFU mode,
+choose **Update over Bluetooth**, select the bootloader name shown on the page,
+and confirm the application. Keep the page in the foreground through the
+bootloader's final acknowledgement.
 Reconnect to the running radio to check its version. On a T096 with the new
 OTAFIX bootloader, run on battery, hold the user button during reset, and wait
 for `T096_DFU` to appear.

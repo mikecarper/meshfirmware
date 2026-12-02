@@ -64,6 +64,9 @@ import { readChannels, saveChannel, deleteChannel, hashtagChannel, readAutoAdd, 
 import { readManagedContacts, renameManagedContact, addManagedContact, removeManagedContact } from './managed-contacts.js';
 
 const $ = id => document.getElementById(id);
+// iPad Safari can identify itself as a Mac when it requests desktop sites.
+const appleMobile = /iPhone|iPad|iPod/i.test(`${navigator.platform} ${navigator.userAgent}`)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let readerBooks, petTracking;
 const chooserCancelled=Symbol('chooser-cancelled');
 // A detected Meshtastic radio defaults to a fresh install. A later manual
@@ -566,6 +569,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message='Keep USB connected and choose the same radio\'s new USB port.';
   else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Choose Update over Bluetooth to select the radio in DFU mode.';
   else if(!state.port && !navigator.serial && navigator.bluetooth?.requestDevice) message='For Bluetooth, choose the exact hardware and an application build under Update.';
+  else if(!navigator.serial && appleMobile)message='Open this flasher in Bluefy to update over Bluetooth.';
   else if(!state.port && navigator.bluetooth?.requestDevice) message='Connect by USB or Bluetooth to identify the radio, or choose its hardware and firmware below.';
   else if(!state.port)message='Choose a USB port to identify your radio.';
   else if(state.plan)message='Ready to review. Nothing is written until you confirm.';
@@ -3891,8 +3895,22 @@ if ('serial' in navigator) {
 } else {
   const status=$('browser-status');
   status.textContent='Web Serial unavailable';status.href='https://github.com/mikecarper/meshfirmware';status.title='Get the Windows/Linux flasher';status.target='_blank';status.rel='noopener noreferrer';
+  if(appleMobile){
+    $('select-port').hidden=true;
+    status.hidden=true;
+  }
   if (navigator.bluetooth?.requestDevice) {
     notice('For a Bluetooth update, choose the exact hardware and an nRF52 application under Update, then select Update over Bluetooth.');
+  } else if(appleMobile){
+    const launch=$('open-bluefy');
+    if(window.location.protocol==='https:'){
+      const target=new URL(launch.href);
+      target.searchParams.set('url',window.location.href);
+      launch.href=target.href;
+    }
+    launch.hidden=false;
+    $('get-bluefy').hidden=false;
+    notice('After installing Bluefy, return here and tap Open in Bluefy.');
   } else {
     notice('Use a browser with Web Serial support (typically desktop Chrome or Edge), or ',true);
     const link=document.createElement('a');

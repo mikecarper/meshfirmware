@@ -20,7 +20,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openSite(t) {
+async function openSite(t, address = site) {
   const context = await browser.newContext({serviceWorkers: 'block'});
   t.after(() => context.close());
   const unexpected = [];
@@ -28,7 +28,7 @@ async function openSite(t) {
   await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
-    const relative = url.pathname.slice(site.pathname.length) || 'index.html';
+    const relative = url.pathname.slice(address.pathname.length) || 'index.html';
     const headers = await request.allHeaders();
     const body = request.postData();
     requests.push([request.url(), body, JSON.stringify(headers)]);
@@ -36,7 +36,8 @@ async function openSite(t) {
     if (get && url.href === ipLookup) {
       // Nearby scopes can request approximate location independently of signing.
       await route.fulfill({status: 503, headers: {'access-control-allow-origin': '*'}});
-    } else if (get && url.origin === site.origin && url.pathname.startsWith(site.pathname) && !url.search && siteFiles.has(relative)) {
+    } else if (get && url.origin === address.origin && url.pathname.startsWith(address.pathname) &&
+      (!url.search || (relative === 'index.html' && url.search === address.search)) && siteFiles.has(relative)) {
       await route.fulfill({path: fileURLToPath(new URL(relative, dist))});
     } else {
       unexpected.push(`${request.resourceType()} from ${url.origin}`);
@@ -55,8 +56,8 @@ async function openSite(t) {
   }};
 }
 
-async function visit(page) {
-  await page.goto(site.href);
+async function visit(page, address = site) {
+  await page.goto(address.href);
   await page.waitForFunction(() => /artifacts.*snapshot/.test(document.getElementById('catalog-status').textContent));
 }
 
@@ -99,6 +100,39 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     assert.equal(await page.locator('#install-mode-update').isChecked(), true);
     assert.equal(await page.locator('#install-mode-install').isChecked(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    verifyTraffic();
+  }
+});
+
+test('Apple mobile browsers without Bluetooth get separate Bluefy launch and install links', {timeout: 30000}, async t => {
+  const address = new URL('https://mikecarper.github.io/meshfirmware/?hardware=LilyGo+T-Echo#flasher');
+  for (const [platform, maxTouchPoints, bluetooth] of [['iPhone', 5, false], ['MacIntel', 5, false], ['iPhone', 5, true], ['MacIntel', 0, false]]) {
+    const {page, verifyTraffic} = await openSite(t, address);
+    await page.addInitScript(({platform, maxTouchPoints, bluetooth}) => {
+      delete Navigator.prototype.serial;
+      delete Navigator.prototype.bluetooth;
+      Object.defineProperties(navigator, {
+        platform: {value: platform},
+        maxTouchPoints: {value: maxTouchPoints}
+      });
+      if (bluetooth) Object.defineProperty(navigator, 'bluetooth', {value: {requestDevice() {}}});
+    }, {platform, maxTouchPoints, bluetooth});
+    await visit(page, address);
+    const appleMobile = maxTouchPoints > 0;
+    const showLinks = appleMobile && !bluetooth;
+    const open = page.locator('#open-bluefy');
+    const get = page.locator('#get-bluefy');
+    assert.equal(await open.isVisible(), showLinks);
+    assert.equal(await get.isVisible(), showLinks);
+    assert.equal(await page.locator('#select-port').isVisible(), !appleMobile);
+    assert.equal(await page.locator('#connect-bluetooth').isVisible(), bluetooth);
+    if (showLinks) {
+      const target = new URL(await open.getAttribute('href'));
+      assert.equal(target.protocol, 'bluefy:');
+      assert.equal(target.host, 'open');
+      assert.equal(target.searchParams.get('url'), address.href);
+      assert.equal(await get.getAttribute('href'), 'https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055');
+    }
     verifyTraffic();
   }
 });
