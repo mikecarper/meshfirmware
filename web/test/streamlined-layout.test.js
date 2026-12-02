@@ -488,7 +488,7 @@ test('main workflow has one primary write action and conditional verification',(
 });
 
 test('bootloader-drive identification is an unnumbered optional advanced tool, not a required next step',()=>{
-  const panel=get('bootloader-info-fallback'),button=get('read-bootloader-info');assert.ok(has(panel,'hidden'));assert.equal(panel.tag,'details');assert.ok(!has(panel,'open'));assert.ok(inside(panel,get('advanced-options')));assert.ok(inside(button,panel));assert.ok(!hasClass(button,'step-button'));assert.ok(has(button,'data-lock'));assert.ok(!get('flash').parent.children.includes(button));assert.match(html.slice(panel.start,button.start),/only if a drive is mounted/);
+  const panel=get('bootloader-info-fallback'),button=get('read-bootloader-info');assert.ok(!has(panel,'hidden'));assert.equal(panel.tag,'details');assert.ok(!has(panel,'open'));assert.ok(inside(panel,get('advanced-options')));assert.ok(inside(button,panel));assert.ok(!hasClass(button,'step-button'));assert.ok(has(button,'data-lock'));assert.ok(!get('flash').parent.children.includes(button));assert.match(html.slice(panel.start,button.start),/only if a drive is mounted/);
 });
 
 test('instructions stay visible and primary actions remain legible on phones',()=>{

@@ -827,12 +827,16 @@ function controls() {
   $('verify-app').disabled ||= (!state.verification&&!canVerifyWadameshProfile())||!!state.esp||!!state.plan?.written||$('already-bootloader').checked||dfuIds.has(portId(state.port))||!!state.migration||!!state.recovery||!!state.espRecovery;
   $('verify-app').hidden=!state.verification&&!canVerifyWadameshProfile();
   $('fetch-firmware').disabled ||= !$('artifact').value;
-  $('load-bootloader').disabled ||= !$('bootloader-source').value;
-  const board = bootloaderItem(), keyTemplate = board?.bootloaderInfo?.keyTemplate;
-  $('dfu-key-options').hidden = !showBootloaderTools(board) || (!keyTemplate && state.pkg?.architecture !== 'nrf52');
+  const board=bootloaderItem(),keyTemplate=board?.bootloaderInfo?.keyTemplate,bootloaderAllowed=showBootloaderTools(board);
+  const bootloaderSource=$('bootloader-source'),bootloaderReady=bootloaderAllowed&&!!bootloaderSource.value;
+  bootloaderSource.disabled ||= !bootloaderReady;
+  $('load-bootloader').disabled ||= !bootloaderReady;
   for (const id of ['dfu-key-install', 'dfu-key-recover']) $(id).disabled ||= !keyTemplate || continuingDeviceFlow();
-  $('dfu-key-sign').disabled ||= state.pkg?.kind !== 'application' || state.pkg.erase
+  $('dfu-key-sign').disabled ||= !bootloaderAllowed || state.pkg?.architecture !== 'nrf52' || state.pkg.kind !== 'application' || state.pkg.erase
     || state.pkg.dfuVersion !== 0.5 || continuingDeviceFlow();
+  const nrfSelection=selectedNrfFirmware();
+  $('erase-source').disabled ||= !nrfSelection||!$('erase-source').value;
+  $('erase-file').disabled ||= !nrfSelection;
   $('load-recovery').disabled ||= !state.recoveryCatalog||!$('recovery-profile').value;
   $('retry').disabled ||= !!completedFirmwareSelection()||!state.port||!state.pkg;
   syncInstallMode();
@@ -842,7 +846,7 @@ function controls() {
   // recovery/migration step or a deliberately selected destructive action.
   if(state.espRecovery)revealPanel('esp-retry-options');
   if(state.migration||state.plan?.needed)revealPanel('migration-options');
-  if(state.recovery||(!$('nrf-actions').hidden&&$('flash-action').value==='wipe'))revealPanel('nrf-actions');
+  if(state.recovery||(state.pkg?.architecture==='nrf52'&&$('flash-action').value==='wipe'))revealPanel('nrf-actions');
   if(state.plan?.written)revealPanel('verification-options');
   if($('install-mode-hint').classList.contains('mode-warning'))$('firmware-details').open=true;
   if(state.migrationApproval){
@@ -1071,7 +1075,7 @@ function bootloaderInfoAvailable(){
 }
 function updateBootloaderInfoPanel(){
   const layoutOnly=preparedNrfLayoutCheck(),available=layoutOnly||bootloaderInfoAvailable(),status=$('bootloader-info-status');
-  $('bootloader-info-fallback').hidden=!available;$('read-bootloader-info').disabled=state.busy||!available;
+  $('read-bootloader-info').disabled=state.busy||!available;
   if(layoutOnly){
     const softDevice=selectedNrfSoftDevice();
     status.textContent=softDevice?`Read ${softDevice} from INFO_UF2.TXT. ${nrfSoftDeviceWarning(state.pkg,softDevice)||'This file is not proof of USB identity.'}`:'Optional: choose INFO_UF2.TXT from this radio to check the SoftDevice. No drive mounted? Serial DFU flashing can continue without it.';
@@ -1105,11 +1109,10 @@ function updateBluetoothControls(){
   $('backup-bluetooth').hidden=!connected||isMeshtastic(session?.device);
   $('backup-bluetooth').disabled ||= locked;
   const nrfCompanion=connected&&bluetoothNrfCompanion(),item=nrfCompanion?bluetoothUpdateItem():null;
-  $('bluetooth-update').hidden=!nrfCompanion;
   $('download-bluetooth-update').disabled ||= !item;
   $('bluetooth-update-status').textContent=nrfCompanion
     ?(item?'Use Update over Bluetooth with a Secure DFU bootloader, or download the ZIP for the Nordic DFU app.':'Choose a Bluetooth or Full Companion build under Update.')
-    :'';
+    :'Connect a supported nRF52 Companion over Bluetooth to download its update ZIP.';
   const wireless = selectedSecureBleItem();
   $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless;
   $('flash-secure-bluetooth').disabled ||= !wireless;
@@ -2519,7 +2522,7 @@ function invalidateFirmwareSelection() {
   if(!state.skipBackupForOperation)$('skip-backup').checked=false;
   state.pkg=null;state.plan=null;state.item=null;state.archive=null;state.archiveContext=null;state.loadedRecovery=null;state.directory=null;state.backupApproved=null;state.generation++;
   $('image-name').textContent='No image loaded';$('image-kind').textContent='—';$('image-size').textContent='—';$('image-sha').textContent='';$('image-warning').textContent='';
-  for(const id of ['expert-fields','archive-picker','nrf-actions'])$(id).hidden=true;
+  for(const id of ['expert-fields','archive-picker'])$(id).hidden=true;
   $('erase-source').replaceChildren();
 }
 async function clearFirmwareSelection() {
@@ -2600,7 +2603,6 @@ async function loadFirmware(name, bytes, item = null,{allowModeSync=true}={}) {
     state.installMode=pkg.merged?'install':'update';installModeSource={kind:'manual',port:state.port};syncInstallMode();filterCatalog();
     customModeNotice=pkg.merged?'Merged install loaded. Erase & new install selected; identity and settings are erased only after confirmation. No device data has been written.':'Application-only update loaded. Update selected; no whole-chip erase will be performed. No device data has been written.';
   }
-  $('nrf-actions').hidden=pkg.architecture!=='nrf52';
   if(pkg.architecture==='nrf52') showEraseSources(item?.erase||state.recovery?.eraseUrls||[]);
   if(pkg.architecture==='nrf52'&&$('transport-mode').value!=='auto')$('transport-mode').value='nrf52';
   $('expert-fields').hidden = !pkg.expert;
@@ -2862,7 +2864,6 @@ function updateBootloaderBackupPanel(){
 }
 function updateBootloaderOffer(){
   updateBootloaderBackupPanel();
-  $('bootloader-options').hidden=!showBootloaderTools(bootloaderItem());
   const context=bootloaderUpdateContext(),panel=$('nrf-bootloader-offer'),button=$('prepare-bootloader-update');
   panel.hidden=!context||!!state.bootloaderBackup;button.hidden=true;button.disabled=true;if(panel.hidden)return;
   const {info,assessment:a}=context,reference=`${info.cached?'last verified stable':'stable'} OTAFIX ${info.version}`;

@@ -97,6 +97,12 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     }
     await page.locator('#advanced-options > summary').click();
     assert.equal(await page.locator('#version').isVisible(), true);
+    for (const summary of await page.locator('#advanced-options details > summary').all()) {
+      assert.equal(await summary.isVisible(), true, await summary.textContent());
+    }
+    for (const id of ['load-bootloader', 'dfu-key-install', 'dfu-key-sign', 'dfu-key-recover', 'read-bootloader-info', 'download-bluetooth-update', 'erase-file']) {
+      assert.equal(await page.locator('#' + id).isDisabled(), true, id);
+    }
     assert.equal(await page.locator('#install-mode-update').isChecked(), true);
     assert.equal(await page.locator('#install-mode-install').isChecked(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

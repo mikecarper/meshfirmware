@@ -793,13 +793,13 @@ test('an unidentified or DFU port highlights Hardware and offers drive info only
   for(const dfu of [false,true]){
     const ui=await bootloaderInfoWorkbench({dfu});assert.equal(ui.elements.get('bootloader-info-fallback').hidden,false);assert.equal(ui.elements.get('read-bootloader-info').disabled,false);assert.ok(!ui.elements.get('bootloader-info-fallback').open);assert.deepEqual(nextHighlight(ui),['hardware']);assert.match(ui.elements.get('step-guidance').textContent,/exact hardware/);assert.ok(!ui.calls.includes('file-picker'));assert.equal(ui.evaluate('state.bootloaderInfo'),null);
   }
-  const normal=await meshtasticWorkbench();await normal.elements.get('select-port').onclick();assert.equal(normal.elements.get('bootloader-info-fallback').hidden,true);assert.ok(!normal.calls.includes('file-picker'));
+  const normal=await meshtasticWorkbench();await normal.elements.get('select-port').onclick();assert.equal(normal.elements.get('bootloader-info-fallback').hidden,false);assert.equal(normal.elements.get('read-bootloader-info').disabled,true);assert.ok(!normal.calls.includes('file-picker'));
 });
 
-test('an unidentified UART application keeps manual hardware and guarded ESP entry without offering UF2 drive info',async()=>{
+test('an unidentified UART application keeps manual hardware and guarded ESP entry with UF2 drive info disabled',async()=>{
   for(const [usbVendorId,usbProductId] of [[0x10c4,0xea60],[0x1a86,0x7523],[0x0403,0x6001]]){
     const ui=await bootloaderInfoWorkbench({usbInfo:{usbVendorId,usbProductId}});
-    assert.equal(ui.elements.get('bootloader-info-fallback').hidden,true);
+    assert.equal(ui.elements.get('bootloader-info-fallback').hidden,false);
     assert.equal(ui.elements.get('read-bootloader-info').disabled,true);
     assert.deepEqual(nextHighlight(ui),['hardware']);
     assert.match(ui.elements.get('step-guidance').textContent,/exact hardware/);
@@ -1001,9 +1001,9 @@ test('one explicit bootloader-info choice parses and selects the exact firmware 
   await ui.elements.get('read-bootloader-info').onclick();assert.deepEqual(ui.calls,['file-picker']);assert.equal(ui.elements.get('hardware').value,'Heltec T114');assert.equal(ui.elements.get('role').value,'companionFull');assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.evaluate('state.device.role'),'bootloader');assert.equal(ui.evaluate('state.device.publicKey'),null);assert.equal(ui.evaluate('state.device.bootloaderVersion'),null);assert.equal(ui.evaluate('state.knownApplicationPort'),null);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.installMode'),'update');assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,true);assert.match(ui.elements.get('bootloader-info-status').textContent,/not proof/);assert.equal(ui.elements.get('already-bootloader').checked,true);
 });
 
-test('permission and access failures do not offer or open an alternate file-based detection path',async()=>{
+test('permission and access failures leave file-based detection disabled',async()=>{
   for(const code of ['NotAllowedError','SecurityError','AccessDenied']){
-    const ui=await bootloaderInfoWorkbench({code});assert.equal(ui.elements.get('bootloader-info-fallback').hidden,true);assert.equal(ui.elements.get('read-bootloader-info').disabled,true);await ui.elements.get('read-bootloader-info').onclick();assert.ok(!ui.calls.includes('file-picker'));assert.equal(ui.evaluate('state.bootloaderInfo'),null);
+    const ui=await bootloaderInfoWorkbench({code});assert.equal(ui.elements.get('bootloader-info-fallback').hidden,false);assert.equal(ui.elements.get('read-bootloader-info').disabled,true);await ui.elements.get('read-bootloader-info').onclick();assert.ok(!ui.calls.includes('file-picker'));assert.equal(ui.evaluate('state.bootloaderInfo'),null);
   }
 });
 
@@ -4114,10 +4114,10 @@ test('USB selection lists only the chosen port and its freshly read identity, cl
   ui.serialEvents.disconnect({port:ui.context.dfuPort});assert.equal(ui.elements.get('selected-port').hidden,true);assert.equal(ui.elements.get('selected-port').textContent,'');assert.deepEqual(ui.calls,[]);
 });
 
-test('normal default controls keep extras closed and only an explicit visible nRF52 wipe expands its actions',async()=>{
-  const ui=workbench();await Promise.resolve();const advanced=collapsedPanels(ui);ui.elements.get('nrf-actions').hidden=true;
+test('normal default controls keep extras closed and an explicit nRF52 wipe expands its actions',async()=>{
+  const ui=workbench();await Promise.resolve();const advanced=collapsedPanels(ui);
   ui.evaluate('controls();');assert.equal(advanced.open,false);assert.equal(ui.elements.get('nrf-actions').open,false);
-  ui.context.pkg=fakePackage();ui.evaluate("state.installMode='install';state.pkg=pkg;");ui.elements.get('nrf-actions').hidden=false;ui.evaluate('controls();');
+  ui.context.pkg=fakePackage();ui.evaluate("state.installMode='install';state.pkg=pkg;controls();");
   assert.equal(ui.elements.get('nrf-actions').open,true);assert.equal(advanced.open,true);assert.deepEqual(ui.calls,[]);
 });
 
