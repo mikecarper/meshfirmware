@@ -1,16 +1,17 @@
 // A positive, fresh application reply can end a conservative activation wait.
 // Neither a DFU ACK, a USB disconnect, nor the bootloader version attests to
 // bank-copy completion. Unknown/component updates retain the normal wait.
+import {nrfDfuUsbIds} from './nrf-usb-ids.js';
+
 const READ_MS=3000, CLOSE_MS=1000, RETRY_MS=250, MAX_ATTEMPTS=16, MAX_WAIT_MS=120000;
 const key=value=>typeof value==='string'&&/^[a-f0-9]{64}$/i.test(value)?value.toLowerCase():null;
 const models=new Set(['Seeed Tracker T1000-E','Seeed Studio SenseCAP T1000-E','T1000-E']);
-const t096Models=new Set(['Heltec T096','Heltec Mesh Node T096']);
 const hardwareName='Seeed Studio SenseCAP T1000-E';
 const bootloader=/^(?:v?0\.11\.0-)?OTAFIX2\.4\.12(?:-preview\.142)?$/i;
 const versionToken='v?\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:[-+][A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*)?';
 const rawVersion=new RegExp(`^(${versionToken})$`);
 const companionVersion=new RegExp(`^Companion (${versionToken}) \\(protocol \\d+, build [A-Za-z0-9: _-]{1,64}\\)$`);
-const repeaterVersion=new RegExp(`^(?:MeshCore )?(${versionToken})(?: \\(Build: [A-Za-z0-9: _-]{1,64}\\))?$`);
+const commonCliVersion=new RegExp(`^(?:MeshCore )?(${versionToken})(?: \\(Build: [A-Za-z0-9: _-]{1,64}\\))?$`);
 const filenameVersion=new RegExp(`-(${versionToken})\\.zip$`);
 const componentName=/(?:^|[_.\s-])(?:bootloader|softdevice|erase|wipe|formatter|format|recovery)(?:[_.\s-]|$)|^R_/i;
 const normalizeVersion=value=>value.replace(/^v/,'');
@@ -30,8 +31,11 @@ function expectedVersion(pkg){
   }
   return fromIdentity;
 }
-function usb(port,vendor,product){
-  try{const info=port?.getInfo?.();return info?.usbVendorId===vendor&&info?.usbProductId===product;}catch{return false;}
+function usbId(port){
+  try{
+    const info=port?.getInfo?.(),parts=[info?.usbVendorId,info?.usbProductId];
+    return parts.every(value=>Number.isInteger(value)&&value>=0&&value<=0xffff)?parts.map(value=>value.toString(16).padStart(4,'0')).join(':'):null;
+  }catch{return null;}
 }
 function retryable(error){
   const name=String(error?.name||''),message=String(error?.message||'');
@@ -46,35 +50,38 @@ function defaultDelay(ms,{signal}={}){
   });
 }
 
-export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardware,expectedRole,expectedCatalogRole,dfuDisconnected,readApplication,isCurrent,delay=defaultDelay,now=Date.now,log=()=>{}}={}){
+export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardware,expectedRole,expectedCatalogRole,dfuDisconnected,modelMatches,readApplication,isCurrent,delay=defaultDelay,now=Date.now,log=()=>{}}={}){
   if(!pkg||pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.sdSize!==0||pkg.blSize!==0||pkg.erase||pkg.expert||pkg.destructive||
     !Number.isInteger(pkg.appSize)||pkg.appSize<=0||pkg.appSize>(1<<20)||typeof pkg.name!=='string'||componentName.test(pkg.name)||
     ['includesBootloader','containsBootloader','embeddedBootloader','includesSoftdevice','containsSoftdevice','embeddedSoftdevice'].some(name=>pkg[name]===true))return null;
-  const t096=hardware==='Heltec Mesh Node T096'&&t096Models.has(device?.model)&&device.role==='common-cli'&&device.catalogRole==='repeater'&&
-    expectedRole==='common-cli'&&expectedCatalogRole==='repeater'&&typeof dfuDisconnected==='function';
+  const commonCli=expectedRole==='common-cli';
+  const canWaitForReconnect=typeof dfuDisconnected==='function';
   const t1000=device?.role==='companion'&&expectedRole==='companion'&&models.has(device.model)&&(hardware==null||hardware===hardwareName)&&bootloader.test(device.bootloaderVersion||'');
-  if(device?.firmwareFamily==='meshtastic'||(!t096&&!t1000))return null;
-  const dfuVendor=t096?0x239a:0x2886,dfuProduct=t096?0x0071:0x0057;
+  if(device?.firmwareFamily==='meshtastic'||!['common-cli','companion'].includes(device?.role)||!device.model||
+    (!commonCli&&expectedRole!=='companion')||(commonCli&&!['repeater','roomServer','sensor'].includes(expectedCatalogRole))||(!canWaitForReconnect&&!t1000))return null;
   const publicKey=key(device.publicKey),appPort=knownApplicationPort?.port,wantedVersion=expectedVersion(pkg);
-  if(!publicKey||key(knownApplicationPort?.publicKey)!==publicKey||!usb(appPort,0x239a,0x8029)||!wantedVersion||
+  const appUsbId=usbId(appPort);
+  if(!publicKey||key(knownApplicationPort?.publicKey)!==publicKey||!appUsbId||nrfDfuUsbIds.includes(appUsbId)||(!canWaitForReconnect&&appUsbId!=='239a:8029')||!wantedVersion||
     !key(pkg.sha256)||typeof readApplication!=='function'||typeof isCurrent!=='function'||typeof delay!=='function'||typeof now!=='function'||typeof log!=='function')return null;
   const bound={name:pkg.name,sha256:pkg.sha256,metadataHash:pkg.metadataHash,payloadHash:pkg.payloadHash,appSize:pkg.appSize};
   let used=false;
   return async({link,pkg:actual,maxWaitMs,onProgress=()=>{}}={})=>{
     if(used)return false;used=true;
-    if(actual!==pkg||!Number.isFinite(maxWaitMs)||maxWaitMs<READ_MS||maxWaitMs>MAX_WAIT_MS||typeof link?.close!=='function'||!usb(link.port,dfuVendor,dfuProduct)||typeof onProgress!=='function')return false;
+    if(actual!==pkg||!Number.isFinite(maxWaitMs)||maxWaitMs<READ_MS||maxWaitMs>MAX_WAIT_MS||typeof link?.close!=='function'||typeof onProgress!=='function')return false;
+    const dfuPort=link.port,dfuUsbId=usbId(dfuPort),qualifiedT1000=t1000&&appUsbId==='239a:8029'&&dfuUsbId==='2886:0057';
+    if(!dfuUsbId||dfuPort===appPort||(!canWaitForReconnect&&!qualifiedT1000))return false;
     let start;try{start=now();}catch{return false;}
     if(!Number.isFinite(start))return false;
-    const dfuPort=link.port,deadline=start+maxWaitMs;let last=start;
+    const deadline=start+maxWaitMs;let last=start;
     const current=()=>{
       const tick=now();
       if(!Number.isFinite(tick)||tick<last||tick>=deadline)return false;
       last=tick;
       try{return isCurrent()===true&&actual===pkg&&Object.entries(bound).every(([name,value])=>pkg[name]===value)&&
         pkg.architecture==='nrf52'&&pkg.kind==='application'&&pkg.mode===4&&pkg.sdSize===0&&pkg.blSize===0&&!pkg.erase&&!pkg.expert&&!pkg.destructive&&
-        link.port===dfuPort&&knownApplicationPort.port===appPort&&key(knownApplicationPort.publicKey)===publicKey&&usb(appPort,0x239a,0x8029);}catch{return false;}
+        link.port===dfuPort&&usbId(dfuPort)===dfuUsbId&&knownApplicationPort.port===appPort&&key(knownApplicationPort.publicKey)===publicKey&&usbId(appPort)===appUsbId;}catch{return false;}
     };
-    const applicationReturned=()=>!t096||(dfuDisconnected()===true&&knownApplicationPort.available===true);
+    const applicationReturned=()=>qualifiedT1000||(dfuDisconnected()===true&&knownApplicationPort.available===true);
     // Abort the adapter's read on its own deadline. Never start another probe
     // after racing an adapter which has not returned; it may still be closing.
     async function bounded(action,timeoutMs){
@@ -89,9 +96,9 @@ export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardwa
     }
     try{
       if(!current())return false;
-      if(t096){
+      if(!qualifiedT1000){
         // Wait for the actual DFU disconnect and the same authorized app port.
-        // A shared Heltec USB ID or a missing DFU port alone is insufficient.
+        // A shared USB ID or a missing DFU port alone is insufficient.
         while(!applicationReturned()){
           if(!current()||deadline-now()<READ_MS+RETRY_MS)return false;
           await delay(RETRY_MS);
@@ -109,8 +116,9 @@ export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardwa
         if(result.type==='value'){
           const fresh=result.value;
           if(fresh?.firmwareFamily==='meshtastic'||fresh?.role!==expectedRole||key(fresh?.publicKey)!==publicKey||!applicationReturned())return false;
-          if(t096?(!t096Models.has(fresh.model)||fresh.catalogRole!=='repeater'||version(fresh.version,repeaterVersion)!==wantedVersion)
-            :(!models.has(fresh.model)||version(fresh.version)!==wantedVersion))return false;
+          const sameModel=qualifiedT1000?models.has(fresh.model):fresh.model&&
+            (modelMatches?modelMatches(fresh)===true:fresh.model===device.model);
+          if(!sameModel||(commonCli&&fresh.catalogRole!==expectedCatalogRole)||version(fresh.version,commonCli?commonCliVersion:companionVersion)!==wantedVersion)return false;
           if(!current())return false;
           log('The same radio’s application answered with the expected identity and complete firmware version. Ending the activation wait early.');
           return current();

@@ -3627,10 +3627,13 @@ function nrfApplicationActivationCheck(pkg){
       &&!state.recovery&&!state.migration&&!state.migrationApproval&&!state.espRecovery&&!state.verification&&!state.backupApplicationRequest&&!state.esp&&!state.nrfPrepareResume
       &&(!state.flashProgress||state.flashProgress.sha256===sha256&&state.flashProgress.name===pkg.name);
   };
-  const expectedRole=['companionFull','companionUsb','companionBle'].includes(item?.role)?'companion':'common-cli';
+  const roleText=item?.role||pkg.name;
+  const expectedRole=/companion/i.test(roleText)?'companion':/repeater|room|sensor/i.test(roleText)?'common-cli':null;
+  const expectedCatalogRole=expectedRole==='common-cli'?
+    (/repeater/i.test(roleText)?'repeater':/room/i.test(roleText)?'roomServer':'sensor'):null;
   const hardware=canonicalHardware(item?.hardware||applicationBoard(device).hardware||selectedHardware());
-  const t096Repeater=hardware==='Heltec Mesh Node T096'&&item?.role==='repeater';
-  const check=createNrfActivationCheck({pkg,device,knownApplicationPort:known,hardware,expectedRole,expectedCatalogRole:item?.role,isCurrent,log:message=>log('Activation check: '+message),
+  const check=createNrfActivationCheck({pkg,device,knownApplicationPort:known,hardware,expectedRole,expectedCatalogRole,isCurrent,log:message=>log('Activation check: '+message),
+    modelMatches:fresh=>verificationModelMatches({model:device.model,hardware,publicKey},fresh),
     dfuDisconnected:()=>state.flashProgress?.usbDisconnected===true&&state.port===null&&state.generation===generation+1,
     readApplication:async(applicationPort,{timeoutMs=700,signal}={})=>{
       if(applicationPort!==known.port||!isCurrent())fail('The application activation-check context changed.');
@@ -3643,17 +3646,18 @@ function nrfApplicationActivationCheck(pkg){
       try{
         await link.open(115200,{application:true});opened=true;
         assertActive();
-        if(t096Repeater){
+        if(expectedRole==='common-cli'){
           const query=async command=>{
             assertActive();
             const reply=cleanCliReply(await link.command(command,450,{framedReply:true}),command);
             assertActive();
-            if(!reply)throw Object.assign(new Error('The repeater application has not answered yet.'),{name:'TimeoutError'});
+            if(!reply)throw Object.assign(new Error('The application has not answered yet.'),{name:'TimeoutError'});
             return reply;
           };
           const key=await query('get public.key');
           if(key.toLowerCase()!==publicKey.toLowerCase())return null;
-          return {role:'common-cli',publicKey:key,model:await query('board'),catalogRole:(await query('get role')).toLowerCase(),version:await query('ver')};
+          const model=await query('board'),role=(await query('get role')).toLowerCase().replace(/[- ]/g,'');
+          return {role:'common-cli',publicKey:key,model,catalogRole:role==='roomserver'?'roomServer':role,version:await query('ver')};
         }
         const fresh=await detectMeshCore(link,{timeoutMs:Math.min(700,Math.max(1,Number(timeoutMs)||700))});
         assertActive();

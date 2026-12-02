@@ -98,6 +98,25 @@ test('T096 activation cannot finish early without both USB events and exact appl
   }
 });
 
+test('returning application checks also work with other board, role and USB descriptor combinations',async()=>{
+  for(const [model,role,catalogRole,appId,dfuId] of [
+    ['RAK4631','common-cli','repeater',[0x239a,0x802a],[0x239a,0x002a]],
+    ['Seeed XIAO nRF52840','common-cli','roomServer',[0x2886,0x8044],[0x2886,0x0044]],
+    ['LilyGo T-Echo','companion',null,[0x239a,0x8029],[0x239a,0x0029]],
+    ['Muzi Base Uno','companion',null,[0x239a,0x8029],[0x4251,0x8695]],
+  ]){
+    const io=fixture({hardware:model,role,deviceChanges:{model,bootloaderVersion:null}});
+    const appPort=port(...appId);
+    io.known.port=appPort;io.known.available=true;io.link.port=port(...dfuId);
+    io.options.dfuDisconnected=()=>true;io.options.expectedCatalogRole=catalogRole;
+    io.options.readApplication=async actual=>{
+      assert.equal(actual,appPort);
+      return {...io.fresh,role,catalogRole,version:role==='common-cli'?`MeshCore ${fullVersion} (Build: 13-Nov-2026)`:io.fresh.version};
+    };
+    assert.equal(await settle(io.invoke(),io.clock),true,model);
+  }
+});
+
 test('only reviewed native T1000 application and bootloader contexts qualify, never version-as-bank evidence',()=>{
   const mutations=[
     io=>{io.options.pkg=null;},io=>{io.pkg.architecture='esp32';},io=>{io.pkg.kind='bootloader';},io=>{io.pkg.kind='softdevice';},
