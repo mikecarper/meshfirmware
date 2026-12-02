@@ -4087,6 +4087,13 @@ function quickSettingsBlocked(){return restoreWorkflowBlocked()||!!state.verific
 function updateQuickSettingsControls(){
   const bootloader=$('already-bootloader').checked||dfuIds.has(portId(state.port))||currentManualNrfDfu()||currentAcknowledgedNrfDfu();
   const blocked=state.busy||!state.port||isNonMeshCore()||quickSettingsBlocked()||bootloader;
+  const lastDevice=state.portLabelEvidence?.port===state.port?state.portLabelEvidence.device:null;
+  const bluetoothDevice=!state.port&&state.bluetooth?.link.connected?state.bluetooth.device:null;
+  const architecture=state.device?.architecture||lastDevice?.architecture||bluetoothDevice?.architecture||
+    (bluetoothDevice&&bluetoothNrfCompanion(bluetoothDevice)?'nrf52':catalogArchitecture());
+  const hideWifi=architecture==='nrf52';
+  $('quick-wifi-controls').hidden=hideWifi;
+  $('quick-wifi-network').hidden=hideWifi;
   for(const id of [...quickSettingButtons,...quickSettingFields])$(id).disabled=blocked;
   // start ota means BLE DFU on nRF52. Only a fresh application identity can
   // expose the ESP32 Wi-Fi hotspot shortcut, never the hardware picker alone.

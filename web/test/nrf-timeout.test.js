@@ -9,19 +9,21 @@ function firmware(size=256){
   return nrfPackage('app.zip',zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),'app.bin':bin,'app.dat':dat}));
 }
 function transport({startDelay=0,respond=true,drop=()=>false}={}){
-  let tick=0,ready=0,pending=null,startReady;const sent=[];
+  let tick=0,ready=0,pending=null,startReady,query=false;const sent=[];
   const link={buffer:[],port:{setSignals:async()=>{}},async write(packet){
-    const frame=slipDecode(packet.subarray(1,-1)),command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
+    const frame=slipDecode(packet.subarray(1,-1));
+    query=frame[1]===0x0d;if(query)return;
+    const command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
     sent.push(command);pending=drop(command,sent)?null:slipEncode([ack<<3,0,0,(-(ack<<3))&255]);
     ready=command===3?(startReady??=tick+startDelay):tick;
-  },async read(ms){tick+=ms;if(respond&&pending&&tick>=ready){const result=pending;pending=null;return result;}return new Uint8Array();}};
+  },async read(ms){if(query)return new Uint8Array();tick+=ms;if(respond&&pending&&tick>=ready){const result=pending;pending=null;return result;}return new Uint8Array();}};
   return {link,sent,now:()=>tick};
 }
 test('a prompt START acknowledgement shows only the flash preparation countdown',async()=>{
   const io=transport({startDelay:100}),labels=[];
   await flashNrf(io.link,firmware(600*1024),(_value,label)=>labels.push(label),{delay:async()=>{},now:io.now});
   assert.equal(labels[0],'Waiting for DFU start…');
-  assert.match(labels[1],/^Preparing DFU flash space · about 60s remaining/);
+  assert.match(labels[1],/^Preparing DFU flash space · legacy bootloader wait · about 14s remaining/);
   assert.ok(labels.every(label=>!label.includes('until timeout')));
 });
 test('the START timeout countdown appears only for a slow acknowledgement and ends when it arrives',async()=>{
@@ -95,8 +97,8 @@ test('activation write, read, and malformed ACK failures wait before propagating
 test('failed START waits the full preparation interval before reporting an unknown outcome',async()=>{
   for(const mode of ['timeout','write','read','malformed']){
     const io=transport({drop:command=>mode==='timeout'&&command===3}),events=[],signal=new Error(`${mode} failure`),originalWrite=io.link.write,originalRead=io.link.read;
-    io.link.write=async packet=>{await originalWrite.call(io.link,packet);if(mode==='write')throw signal;};
-    io.link.read=async ms=>{if(mode==='read')throw signal;if(mode==='malformed')return slipEncode([0,0,0,1]);return originalRead.call(io.link,ms);};
+    io.link.write=async packet=>{await originalWrite.call(io.link,packet);if(mode==='write'&&io.sent.length)throw signal;};
+    io.link.read=async ms=>{if(io.sent.length){if(mode==='read')throw signal;if(mode==='malformed')return slipEncode([0,0,0,1]);}return originalRead.call(io.link,ms);};
     await assert.rejects(flashNrf(io.link,firmware(1300),(_value,message)=>events.push(message),{delay:async ms=>events.push(`wait:${ms}`),now:io.now,ackTimeoutMs:1000}),error=>{
       events.push('rejected');if(mode==='timeout')assert.equal(error.code,'NRF_DFU_ACK_TIMEOUT');else {if(mode==='malformed')assert.match(error.message,/Invalid DFU acknowledgement/);else assert.equal(error,signal);assert.equal(error.nrfDfuUncertain,true);}
       assert.ok(Object.isFrozen(error.nrfDfu));assert.equal(error.nrfDfu.stage,'start');assert.equal(error.nrfDfu.acknowledgedBytes,0);return true;

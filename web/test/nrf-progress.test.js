@@ -9,11 +9,19 @@ function firmware(length){
   view.setUint16(0,0x52,true);view.setUint16(10,crc16(bin),true);
   return nrfPackage('app.zip',zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),'app.bin':bin,'app.dat':dat}));
 }
-function transport({failDelayPhase=null}={}){
+function transport({failDelayPhase=null,readiness=null}={}){
   let waited=0,pending=null,phase='',phaseDelays=0;
   const events=[],failure=Error('Bootloader wait interrupted');
   const link={buffer:[],port:{async setSignals(signals){events.push({type:'signals',signals,at:waited});}},async write(packet){
-    const frame=slipDecode(packet.subarray(1,-1)),command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
+    const frame=slipDecode(packet.subarray(1,-1));
+    if(frame[1]===0x0d){
+      assert.deepEqual([...frame],[0x2a,0x0d,0,0xc9]);
+      events.push({type:'probe',at:waited});
+      const state=readiness?.(waited,events.findLast(event=>event.type==='write')?.command);
+      pending=state===undefined?null:slipEncode([state,0x0d,0,(-state-0x0d)&255]);
+      return;
+    }
+    const command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
     events.push({type:'write',command,at:waited});pending=slipEncode([ack<<3,0,0,(-(ack<<3))&255]);
   },async read(){const result=pending;pending=null;return result||new Uint8Array();}};
   return {link,events,failure,waited:()=>waited,onProgress(value,label,{transferAcknowledged=false}={}){
@@ -26,14 +34,42 @@ function transport({failDelayPhase=null}={}){
   }};
 }
 
+test('serial DFU probes every second and sends each phase as soon as the bootloader is ready',async()=>{
+  const io=transport({readiness:(at,command)=>{
+    if(command===undefined)return 0x30;
+    if(command===3)return at>=2000?0x31:0x33;
+    return at>=4000?0x32:0x33;
+  }});
+  await flashNrf(io.link,firmware(256),io.onProgress,{delay:io.delay,now:io.waited});
+  assert.deepEqual(io.events.filter(event=>event.type==='probe').map(event=>event.at),[0,0,1000,2000,2000,3000,4000]);
+  assert.deepEqual(io.events.filter(event=>event.type==='write').map(event=>[event.command,event.at]),[[3,0],[1,2000],[4,4000],[5,4205]]);
+});
+
+test('a status-aware bootloader that stays busy receives no firmware data when readiness times out',async()=>{
+  for(const stuckAfter of [3,1]){
+    const io=transport({readiness:(_at,command)=>command===undefined?0x30:command===stuckAfter?0x33:0x31});
+    await assert.rejects(flashNrf(io.link,firmware(256),io.onProgress,{delay:io.delay,now:io.waited}),/did not report readiness within 60 seconds/);
+    assert.deepEqual(io.events.filter(event=>event.type==='write').map(event=>event.command),stuckAfter===3?[3]:[3,1]);
+    assert.equal(io.waited(),60000);
+  }
+});
+
+test('an already active status-aware DFU session is left alone',async()=>{
+  const io=transport({readiness:()=>0x31});
+  await assert.rejects(flashNrf(io.link,firmware(256),io.onProgress,{delay:io.delay,now:io.waited}),/already has a DFU operation/);
+  assert.equal(io.events.filter(event=>event.type==='probe').length,1);
+  assert.equal(io.events.some(event=>event.type==='write'),false);
+});
+
 test('DFU reports 100% as soon as STOP is acknowledged and keeps the full activation wait',async()=>{
   for(const length of [256,128*1024,900*1024]){
     const pkg=firmware(length),io=transport(),pages=Math.ceil(length/4096)+1;
     const eraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7))),activationWait=eraseWait+Math.ceil(pages*204.8),chunks=Math.ceil(length/512);
-    const preparationSeconds=60,preparationWait=preparationSeconds*1000;
+    const preparationSeconds=14,preparationWait=preparationSeconds*1000;
     const total=preparationWait+205+Math.floor(chunks/8)*205+205+activationWait;
     await flashNrf(io.link,pkg,io.onProgress,{delay:io.delay});
     const writes=io.events.filter(event=>event.type==='write');
+    assert.equal(io.events.filter(event=>event.type==='probe').length,1);
     assert.deepEqual(writes.map(event=>event.command),[3,1,...Array(chunks).fill(4),5]);
     assert.equal(writes[0].at,0);assert.equal(writes[1].at,preparationWait);assert.equal(writes[2].at,preparationWait+205);
     assert.equal(writes.at(-1).at,total-activationWait);

@@ -103,6 +103,18 @@ export function parseAck(frame) {
   if (frame.length !== 4 + (hasCrc ? 2 : 0) || (hasCrc && crc16(frame.subarray(0,4)) !== (frame[4] | frame[5] << 8))) fail('Invalid DFU acknowledgement CRC/length.');
   return (frame[0] >> 3) & 7;
 }
+
+// OTAFIX's optional unsequenced status header. Legacy serial DFU ignores
+// packet type 13. These packets never replace a normal transport ACK.
+const dfuStatusType=0x0d;
+const dfuStatusQuery=slipEncode([0x2a,dfuStatusType,0,0xc9]);
+const dfuStatuses=['idle','ready-for-init','ready-for-data','busy'];
+function parseDfuStatus(frame){
+  const [status,type,length,checksum]=frame;
+  if(frame.length!==4||type!==dfuStatusType||length!==0||((status+type+checksum)&255)!==0)return null;
+  return dfuStatuses[status-0x30]??null;
+}
+
 export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null} = {}) {
   if(!Number.isInteger(ackTimeoutMs)||ackTimeoutMs<1||ackTimeoutMs>60000)fail('DFU acknowledgement timeout must be 1–60000 ms.');
   if(activationCheck!==null&&typeof activationCheck!=='function')fail('DFU activation check must be a function or null.');
@@ -133,6 +145,33 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     if(error!=null&&'code' in Object(error))Object.defineProperty(wrapped,'code',{value:error.code,enumerable:true,configurable:true});
     wrapped.nrfDfu=detail;wrapped.nrfDfuUncertain=true;return wrapped;
   }
+  function* readFrames(bytes){
+    receive.push(...bytes);
+    if(receive.length>4096)fail('DFU reply limit exceeded.');
+    for(;;){
+      const start=receive.indexOf(0xc0);
+      if(start<0){receive=[];return;}
+      if(start>0)receive.splice(0,start);
+      const end=receive.indexOf(0xc0,1);
+      if(end<0)return;
+      const escaped=receive.slice(1,end);
+      receive.splice(0,end);
+      if(escaped.length)yield slipDecode(escaped);
+    }
+  }
+  async function readDfuStatus(timeoutMs=250){
+    await link.write(dfuStatusQuery);
+    const deadline=now()+timeoutMs;
+    for(let remaining=timeoutMs;remaining>0;remaining=deadline-now()){
+      const bytes=await link.read(remaining);
+      if(!bytes.length)break;
+      for(const frame of readFrames(bytes)){
+        const status=parseDfuStatus(frame);
+        if(status)return status;
+      }
+    }
+    return null;
+  }
   async function send(payload,stage) {
     sequence = (sequence + 1) & 7; const packet = hciPacket(payload, sequence);
     const attempts=3,startTimeout=attempts*ackTimeoutMs;
@@ -152,13 +191,8 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
             onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`);
           }
         }
-        receive.push(...await link.read(Math.min(100,until-time))); if (receive.length > 4096) fail('DFU reply limit exceeded.');
-        for (;;) {
-          const start = receive.indexOf(0xc0); if (start < 0) { receive = []; break; }
-          if (start > 0) receive.splice(0,start);
-          const end = receive.indexOf(0xc0,1); if (end < 0) break;
-          const escaped = receive.slice(1,end); receive.splice(0,end);
-          if (escaped.length && parseAck(slipDecode(escaped)) === ((sequence + 1) & 7)) return;
+        for(const frame of readFrames(await link.read(Math.min(100,until-time)))){
+          if(!parseDfuStatus(frame)&&parseAck(frame)===((sequence+1)&7))return;
         }
       }
     }
@@ -176,9 +210,23 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     }
   }
   const pages=Math.ceil(pkg.payload.length/4096)+1;
-  const preparationWait=60000;
+  const readinessTimeout=60000;
+  const legacyPreparationWait=14000;
   const estimatedEraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7)));
   const activationWait=estimatedEraseWait+Math.ceil(pages*204.8);
+  async function waitForDfuStatus(expected,phase,deadline){
+    for(let time=now();time<deadline;time=now()){
+      const next=Math.min(time+1000,deadline);
+      onProgress(0,`${phase} · checking the bootloader · ${Math.ceil((deadline-time)/1000)}s until timeout.`);
+      if(await readDfuStatus(Math.min(250,deadline-time))===expected)return;
+      await delay(Math.max(0,next-now()));
+    }
+    fail(`The bootloader did not report readiness within ${readinessTimeout/1000} seconds. No firmware data was sent.`);
+  }
+  // Confirm support and an idle session before allowing a readiness reply to
+  // shorten the wait. A legacy loader simply stays silent on this request.
+  const bootloaderStatus=await readDfuStatus();
+  if(bootloaderStatus&&bootloaderStatus!=='idle')fail('The bootloader already has a DFU operation in progress. Re-enter DFU mode before trying again.');
   onProgress(0,'Waiting for DFU start…');
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
@@ -188,11 +236,15 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     await waitWithProgress(estimatedEraseWait,0,'Preparation unconfirmed; waiting before closing USB');
     throw uncertainFailure(error,'start');
   }
-  // Legacy serial DFU acknowledges START without a separate erase-ready signal.
-  await waitWithProgress(preparationWait,0,'Preparing DFU flash space');
+  const preparationDeadline=now()+readinessTimeout;
+  if(bootloaderStatus)await waitForDfuStatus('ready-for-init','Preparing DFU',preparationDeadline);
+  else await waitWithProgress(legacyPreparationWait,0,'Preparing DFU flash space · legacy bootloader wait');
   const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
   await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
-  await delay(205);
+  // Some bootloaders validate INIT before erasing. Be sure they can accept
+  // payload data as well as the preceding metadata before transmitting it.
+  if(bootloaderStatus)await waitForDfuStatus('ready-for-data','Preparing DFU flash space',preparationDeadline);
+  else await delay(205);
   for (let offset = 0; offset < pkg.payload.length; offset += 512) {
     const end = Math.min(offset + 512,pkg.payload.length); await send(Uint8Array.from([...words(4),...pkg.payload.subarray(offset,end)]),'data'); acknowledgedBytes=end;
     onProgress(end / pkg.payload.length * .95,'Writing DFU'); if ((offset / 512 + 1) % 8 === 0) await delay(205);

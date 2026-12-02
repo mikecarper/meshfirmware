@@ -4107,6 +4107,22 @@ test('common settings are disabled without an application port and never send co
   assert.deepEqual(ui.calls,[]);
 });
 
+test('common settings hide both Wi-Fi groups for the selected nRF52 port',async()=>{
+  const ui=await quickSettingsWorkbench({role:'common-cli',architecture:'nrf52'});
+  const assertWifiHidden=hidden=>{
+    for(const id of ['quick-wifi-controls','quick-wifi-network'])assert.equal(ui.elements.get(id).hidden,hidden,id);
+  };
+  assertWifiHidden(true);
+  for(const id of ['quick-logging-on','quick-name-save','quick-password-save'])assert.equal(ui.elements.get(id).disabled,false,id);
+  ui.evaluate('state.portLabelEvidence={port:state.port,device:state.device};invalidateApplicationEvidence();controls();');
+  assertWifiHidden(true);
+  ui.evaluate('state.port={getInfo:()=>({})};state.device={role:"common-cli",architecture:"esp32"};controls();');
+  assertWifiHidden(false);
+  ui.evaluate('state.port=null;state.device=null;state.bluetooth={link:{connected:true},device:{role:"companion",architecture:"nrf52"}};controls();');
+  assertWifiHidden(true);
+  assert.deepEqual(ui.calls,[]);
+});
+
 test('password Show/Hide controls are local, independent, accessible and do not send USB commands',async()=>{
   const ui=workbench();await Promise.resolve();
   for(const [field,toggle] of [['quick-admin-password','quick-admin-password-toggle'],['quick-wifi-password','quick-wifi-password-toggle']]){

@@ -104,13 +104,13 @@ test('DFU safety classification cannot be weakened after package validation',asy
 });
 test('complete serial DFU sends start/init/data/activate and validates each acknowledgement',async()=>{
   const p=pkg('WisCore RAK4631 Board'),sent=[],delays=[],queue=[];let touched=0;
-  const link={buffer:[],port:{setSignals:async()=>{touched++;}},write:async packet=>{const frame=slipDecode(packet.subarray(1,-1));sent.push(frame.subarray(4,-2));const ack=((frame[0]&7)+1)&7,h=[ack<<3,0,0,(-(ack<<3))&255];queue.push(slipEncode(h));},read:async()=>queue.shift()||new Uint8Array()};
+  const link={buffer:[],port:{setSignals:async()=>{touched++;}},write:async packet=>{const frame=slipDecode(packet.subarray(1,-1));if(frame[1]===0x0d)return;sent.push(frame.subarray(4,-2));const ack=((frame[0]&7)+1)&7,h=[ack<<3,0,0,(-(ack<<3))&255];queue.push(slipEncode(h));},read:async()=>queue.shift()||new Uint8Array()};
   const progress=[];await flashNrf(link,p,(value)=>progress.push(value),{delay:async ms=>delays.push(ms)});
   assert.equal(touched,1);assert.deepEqual(sent.map(b=>new DataView(b.buffer,b.byteOffset).getUint32(0,true)),[3,1,4,5]);assert.deepEqual(sent[2].subarray(4),p.payload);assert.equal(progress.at(-1),1);assert.ok(delays.every(n=>n>0));
 });
 test('stale DFU acknowledgements never authorize init, data or activation',async()=>{
   const p=pkg('ordinary application'),sent=[];let tick=0;
-  const link={buffer:[],port:{setSignals:async()=>{}},write:async packet=>sent.push(packet),read:async()=>slipEncode([8,0,0,248])};
+  const link={buffer:[],port:{setSignals:async()=>{}},write:async packet=>{if(packet[2]!==0x0d)sent.push(packet);},read:async()=>slipEncode([8,0,0,248])};
   await assert.rejects(flashNrf(link,p,()=>{},{delay:async()=>{},now:()=>tick+=250}),/did not acknowledge/);
   assert.equal(sent.length,3);assert.ok(sent.every(packet=>hash(packet)===hash(sent[0])));
   assert.ok(sent.every(packet=>new DataView(slipDecode(packet.subarray(1,-1)).buffer).getUint32(4,true)===3));
