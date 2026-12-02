@@ -2713,8 +2713,11 @@ function updateFirmwareInspection(){
   $('firmware-inspection-summary').textContent=title;
   $('firmware-inspection-layout').textContent=detail;
   const check=firmwareBoardAssessment(pkg),board=$('firmware-inspection-board');
-  board.textContent=`${check.status==='match'?'Board identity matches':check.status==='mismatch'?'Board mismatch':'Board not verified'}: ${check.reason}${check.requiresOverride?' You can continue after acknowledging the warning.':''}`;
-  box.classList.toggle('board-warning',check.status!=='match');
+  const matches=check.status==='match',mismatch=check.status==='mismatch';
+  board.textContent=`${matches?'Board identity matches':mismatch?'Board mismatch':'Board not verified'}: ${check.reason}${check.requiresOverride?' You can continue after acknowledging the warning.':''}`;
+  box.classList.toggle('board-match',matches);
+  box.classList.toggle('board-mismatch',mismatch);
+  box.classList.toggle('board-warning',!matches&&!mismatch);
 }
 async function customFirmwarePlannerName(pkg){
   const generation=state.generation;

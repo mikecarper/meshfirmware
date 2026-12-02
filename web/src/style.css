@@ -406,10 +406,12 @@ footer { font-size: 15.4px; line-height: 1.6; overflow-wrap: anywhere; }
 .custom-firmware .file-drop strong { font-size: 16.8px; }
 .custom-firmware .file-drop small { font-size: 15.4px; }
 .custom-firmware input[type=file]::file-selector-button { font: inherit; min-height: 44px; }
-.firmware-inspection { margin: 14px 0; padding: 14px; background: #edf8f6; border: 1px solid #b8dcd5; border-radius: 8px; overflow-wrap: anywhere; }
+.firmware-inspection { margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-inline-start-width: 4px; border-radius: 8px; overflow-wrap: anywhere; }
 .firmware-inspection strong { font-size: 16.8px; }
 .workflow .firmware-inspection p { font-size: 15.4px; margin: 6px 0 0; }
-.firmware-inspection.board-warning { background: #fff7e8; border-color: #d9a441; }
+.firmware-inspection.board-match { background: #effaf3; border-color: #27805e; }
+.firmware-inspection.board-mismatch { background: #fff0ed; border-color: #ae351f; }
+.firmware-inspection.board-warning { background: #fff7e8; border-color: #b57500; }
 .workflow #wadamesh-info { font-size: 15.4px; margin-top: 14px; }
 .workflow #wadamesh-info strong { font-size: 16.8px; }
 .workflow #wadamesh-info p { font-size: 15.4px; line-height: 1.5; margin: 8px 0 0; }

@@ -5906,12 +5906,17 @@ async function boardWarningWorkbench(architecture='nrf52'){
   ui.context.assessFirmwareBoard=()=>({status:'mismatch',requiresOverride:true,reason:'Image targets T1000-E, not the selected T114.'});
   return ui;
 }
-test('main inspection shows mismatched and unverified board warnings without claiming a match',async()=>{
-  const ui=await boardWarningWorkbench();ui.evaluate('updateFirmwareInspection();');
-  assert.match(ui.elements.get('firmware-inspection-board').textContent,/Board mismatch:.*T1000-E.*acknowledging/);
-  assert.equal(ui.elements.get('firmware-inspection').classList.contains('board-warning'),true);
-  ui.context.assessFirmwareBoard=()=>({status:'unknown',requiresOverride:true,reason:'This file has no verified board identity.'});ui.evaluate('updateFirmwareInspection();');
-  assert.match(ui.elements.get('firmware-inspection-board').textContent,/Board not verified:.*no verified board identity/);assert.deepEqual(ui.calls,[]);
+test('main firmware inspection shows exactly one highlight for each board check result',async()=>{
+  const ui=await boardWarningWorkbench(),box=ui.elements.get('firmware-inspection'),board=ui.elements.get('firmware-inspection-board');
+  const highlights=['board-match','board-mismatch','board-warning'];
+  for(const [status,highlight,label] of [['match','board-match','Board identity matches'],['mismatch','board-mismatch','Board mismatch'],['unknown','board-warning','Board not verified'],['match','board-match','Board identity matches']]){
+    ui.context.assessFirmwareBoard=()=>({status,requiresOverride:status!=='match',reason:'Test board result.'});
+    ui.evaluate('updateFirmwareInspection();');
+    assert.ok(board.textContent.startsWith(`${label}:`));
+    assert.deepEqual(highlights.filter(value=>box.classList.contains(value)),[highlight]);
+    assert.equal(board.textContent.includes('acknowledging'),status!=='match');
+  }
+  assert.deepEqual(ui.calls,[]);
 });
 test('board mismatches can be overridden on nRF52, ESP32 and UF2 but still need final write confirmation',async()=>{
   for(const architecture of ['nrf52','esp32','uf2']){
