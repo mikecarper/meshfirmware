@@ -74,7 +74,7 @@ to open the file again.
 For a direct Bluetooth update, open this page in **Chrome or Edge on Windows or
 macOS**, or **Bluefy on iPhone or iPad**. A Bluetooth adapter is sufficient.
 Choose the exact **Hardware**, **Update**, and an nRF52 application build.
-Put the radio in Bluetooth DFU mode, tap **Update over Bluetooth**, choose
+If the running Companion is connected by Bluetooth, use **Prepare Bluetooth\nupdate** to back up its settings first. Put the radio in Bluetooth DFU mode,\nchoose **Update over Bluetooth**, and select
 the bootloader name shown on the page, and confirm the application. Keep the
 page in the foreground through the bootloader's final acknowledgement.
 Reconnect to the running radio to check its version. On a T096 with the new
@@ -95,21 +95,17 @@ Nordic's **nRF Device Firmware Update** app and select the same radio. The
 Companion must expose Legacy DFU and have a compatible bootloader. Chrome and
 Edge block websites from accessing the Legacy DFU service.
 
-To use a Bluetooth backup with an nRF52 update over USB in the same tab,
-leave **Skip backup** unchecked. With a recognized application USB port selected,
-**Back up & prepare** can use the Bluetooth backup and request DFU entry after
-one confirmation. Select the same radio's new USB DFU port and the flasher
-resumes preparation without a second backup. The write review includes the
-same-radio confirmation. If the radio is already in DFU, preparation offers to
-use the matching Bluetooth backup. Use the physical bootloader controls if the
-radio does not switch ports.
+For a USB update of an nRF52 Companion that only answers over Bluetooth,
+connect the running Companion by Bluetooth, select its USB port, then choose
+**Review & flash**. The flasher can use Bluetooth to back up the settings and
+asks whether to save the backup. Confirm that both connections belong to the
+same physical radio. After it restarts, select its new USB DFU port. The
+flasher keeps the backup decision for the final review.
 
-For a standard LilyGo T-Echo on stock Companion, select its application USB
-port and choose **LilyGo T-Echo**, **Update**, and the matching firmware build.
-If you choose **Skip backup**, **Review & flash** offers to restart the T-Echo
-into USB DFU even if the running Companion only answers over Bluetooth. Leave
-the cable connected, select the same radio's new DFU port in the browser, and
-review the firmware write. Physical Reset is a fallback if DFU does not appear.
+If a stock LilyGo T-Echo does not answer over USB, **Review & flash** offers
+to restart the selected radio into USB DFU without a backup. Cancel and
+connect over Bluetooth first if you want to save its settings. Use the
+physical Reset control if its DFU port does not appear.
 
 Meshtastic Bluetooth reads the node's local hardware, firmware version and
 role. Use a Meshtastic client to export its settings, then use USB for firmware
@@ -349,7 +345,7 @@ flash-bounds, security or exact partition-migration checks.
 Open **Radio & MediaMesh settings · optional**, then **Load & check selected build**. On
 Keymind builds containing the versioned editable-defaults block, enable
 customization, choose frequency, bandwidth, SF, coding rate, preamble and
-optionally TX power, then click **Use these settings** before step 3 or 4.
+optionally TX power, then click **Use these settings** before selecting **Review & flash**.
 This changes the downloaded image in browser memory; it does not send a radio
 command or require a separate compilation for each settings combination.
 
@@ -421,17 +417,11 @@ weakens the migration bundle's published-image check.
 The matching firmware support must be built into a new Keymind release;
 previously published images do not gain an editable block retroactively.
 
-The USB button, firmware/hardware/role/version/build selectors, and Prepare/Flash
-actions are at the top. Buttons and user actions are left-aligned, including
-advanced tools, backup/restore, console commands and confirmation dialogs.
-Large numbers mark the main actions: **1 Choose USB port**, **2 Update or Erase &
-new install**, **3 Backup & prepare**, **4 Review & flash**, **5 Verify running
-application**. Step 5 is an optional secondary action immediately right of button
-4 in the main action row, not under Advanced options. It remains disabled until
-startup verification is pending and an application port is selected; a pending ESP32 reset must finish
-first. Backup & prepare is
-a dark primary button, matching USB selection and Flash. The installation
-choices share one numbered, accessible radio group—not another action button.
+Choose the USB port, review the hardware, firmware provider, role and build,
+then use **Review & flash**. Version selection, erase and new install,
+manual downloads, radio defaults and recovery tools live under **Advanced
+options & troubleshooting**, which starts closed. **Verify and configure**
+appears when startup verification or Wadamesh configuration is available.
 The USB button lists the selected USB ID and, after detection, the running
 radio's model and name. Web Serial does not expose Windows COM numbers. The
 label clears on disconnect and does not reuse an application's name for a new
@@ -440,7 +430,7 @@ below the flashing area. The console is open by default; its navigation link is
 immediately after Flash firmware. Everyday controls use 140% of the previous
 font size, with repeated details kept in the Firmware details disclosure.
 
-**Common settings**, below the console, offers USB logging on/off, Wi-Fi status
+**Common settings**, below Advanced options, offers USB logging on/off, Wi-Fi status
 and enablement, an ESP32 update hotspot, node name, admin password and Wi-Fi
 credentials. Each click rechecks the running MeshCore application and sends only
 reviewed serial commands; Companion shortcuts require protocol 14 or newer.
@@ -460,15 +450,14 @@ updates do not keep moving the page; reduced-motion preferences are respected.
 Serial console commands keep the page in place after success or failure and
 return focus to the command box without scrolling.
 This is guidance only; highlighting never focuses, clicks or runs an action.
-If an ordinary bootloader handoff reconnects USB, repeat 1 then 3 for the same
-radio. Supported partition expansion instead uses one scoped confirmation for
-the bridge and final firmware and continues automatically; only a newly
-ungranted USB interface may still require step 1. The numbers never imply that
-a backup or application startup was verified.
+After a bootloader handoff, select the same radio's new USB port and choose
+**Review & flash**. Supported partition expansion continues automatically after
+one confirmation for the bridge and final firmware. A new USB interface may
+still require browser permission.
 
 An ESP32 TinyUSB radio can disconnect while acknowledging the final bootloader
 control signal. That final-stage interruption is shown as a pending handoff,
-not a failed flash: select the same radio's ROM port with step 1. The selected
+not a failed flash: select the same radio's ROM port. The selected
 image, board and backup decision are retained, and preparation reconnects without
 another reset. ROM synchronization must still verify the bootloader. Earlier
 control failures and permission/security errors still stop the operation.
@@ -478,7 +467,7 @@ verification of the previous radio is an optional alternate path. The new-device
 button comes first and is highlighted; reconnecting to verify is secondary.
 Refreshing restores the same choice with an unfinished startup reminder.
 To switch to another radio, click **Flash a new device**, confirm with
-the button, then **1 Choose USB port**. This dismisses only the previous radio's
+the button, then **Choose USB port**. This dismisses only the previous radio's
 startup reminder and clears its image, identity and selections; its startup is
 still unverified. No radio is reset or written, and downloaded backups are kept.
 An unfinished write, reset, migration or recovery must be resolved first; this
@@ -492,8 +481,7 @@ and settings loss; selecting the mode never resets, downloads or flashes a node.
 Changing mode discards the previous prepared image, write plan and backup approval.
 Pending recovery/migration/verification keeps its original image and locks the
 switch. Erase mode is not saved as a preference for the next page visit.
-Advanced options, backup/restore, the console and help
-start collapsed. Required recovery, migration, connection or archive controls
+Advanced options, backup/restore and help start collapsed. Required recovery, migration, connection or archive controls
 open automatically when needed; warnings, progress and final confirmations stay
 visible. The top navigation opens the corresponding tools without touching USB.
 
@@ -643,13 +631,10 @@ selections. The usual backup, device checks and flash confirmation still apply.
    writes anything. You can choose **Update** afterward; that choice survives
    redetection of the same connected radio. Pending recovery, handoff and
    verification flows retain their original installation mode.
-   Meshtastic skips the unavailable backup step: **Step 4: Review & flash**
-   downloads and validates the selected firmware and required erase utility,
-   then asks for write confirmation. Step 3 and the backup-skip checkbox are
-   hidden for that migration; no Meshtastic backup is created or claimed.
-   nRF52 DFU/erase reconnects retain this path, but each write still needs its
-   normal board checks and confirmation. Existing MeshCore nodes keep the
-   normal backup workflow.
+   **Review & flash** validates the selected firmware and any required erase
+   utility before confirmation. Export Meshtastic settings with a Meshtastic
+   client before switching. After a reconnect, each write still requires its
+   board checks and confirmation.
    Both defaults use the existing identity response,
    with no extra wait or configuration request. If the default build is
    unavailable, choose a role explicitly; no other role is substituted.
@@ -735,7 +720,7 @@ selections. The usual backup, device checks and flash confirmation still apply.
 
    Without a valid live **get usb.mode** report, every qualified native ESP32
    connection inferred from the JSON map or older detection is provisional.
-   **Backup & prepare** verifies it after backup is considered: first try ROM
+   **Review & flash** verifies it after backup is considered: first try ROM
    synchronization without reset, then test the recommended USB-JTAG or TinyUSB
    entry method. The other qualified method is tried only after a genuine
    no-response failure on the same still-available endpoint. TinyUSB uses one
@@ -800,40 +785,19 @@ selections. The usual backup, device checks and flash confirmation still apply.
    use their original HTTPS host; if that host blocks browser access (CORS),
    **Download firmware → choose the exact local file** remains the fallback.
    The page never disables CORS, uses an opaque response or uploads private files.
-3. Use **Backup & prepare update** (or **Backup & prepare install**): download and validate the selected application, then
-   back up before bootloader entry by default. Detection distinguishes a binary
-   companion from CommonCLI. Reviewed native USB application reads assert DTR
-   at 115200 so older V4 firmware answers; UART and DFU line behavior is unchanged.
-   Connection selection handles qualified UART bridges, nRF52 and responding
-   TinyUSB applications. TinyUSB entry uses the Arduino control-line sequence
-   at 115200, including the Windows DTR-refresh workaround, not a 1200-baud open.
-   nRF52 retains its 1200-baud touch. TinyUSB entry is offered after backup; re-select the
-   same radio's ROM port and prepare again without choosing a reset strategy.
-   The backup window shows validated JSON with **Copy text**, **Stop** and
-   **Continue with flashing**. A neutral **Not backed up** list identifies the
-   specific excluded or unavailable values in this same window, without a blanket
-   partial/incomplete warning or another confirmation prompt. Failed setting reads
-   remain identified as failed reads. Continue resumes preparation for the
-   normal flash review; it does not write firmware or claim the file was saved.
-   The JSON download still starts automatically. Keep the download or copied
-   text privately. Failed backups still need separate acknowledgement.
-   nRF52 continues directly into serial DFU after backup continuation, without
-   another bootloader-entry prompt. Re-select the same radio's DFU port
-   when asked; the final flash/wipe and board checks still apply.
-   A copy and backup-only button remain available under Backup & restore.
-   Lengthy release notes stay in the collapsed **Firmware details** section.
-4. Review the exact file, operation, target evidence and hash, then select the
-   action-specific confirmation button. No confirmation text needs to be typed.
-   An already-running ROM/DFU interface cannot export
-   application settings: select **Already in ROM/DFU** and explicitly accept
-   continuing without a backup, or return to the application first.
-
-   To deliberately omit step 3, select **Skip backup · go straight to step 4**.
-   **Review & flash** downloads, validates and prepares the exact firmware before
-   its normal write confirmation, without creating a backup. It does not skip
-   chip, board, partition, erase or readback checks. If a USB handoff is needed,
-   select the same radio's returning port and use step 4 again. Skipping is off
-   by default and is not remembered for an unrelated radio or firmware choice.
+3. Choose **Review & flash**. The flasher checks the image and backs up
+   supported running firmware before requesting bootloader entry. Choose
+   **Save backup & continue**, **Continue without saving**, or **Cancel update**.
+   Open **What's included** for backup coverage. A bootloader replacement
+   automatically downloads a verified backup when one can be created. If the
+   radio already entered ROM/DFU or a backup fails, the flasher explains the
+   available choices before proceeding.
+   If the radio restarts into a new USB mode, select the same physical radio's
+   new port. The flasher retains the backup decision across the handoff.
+   For ordinary updates, **Skip automatic backup** is available under
+   **Advanced options & troubleshooting > Backup & startup preferences**.
+   **Backup & restore** also offers manual export and import.
+4. Review the exact file, operation and device, then confirm the write.
    During an active firmware write, a large progress window shows the percentage,
    current stage and file, with a reminder to keep the tab open and power connected.
    The same window includes a live, scrollable console with recent connection
@@ -981,12 +945,13 @@ running MeshCore application with compatible bootloader mOTA support.
 
 ### nRF52 erase and recovery
 
-For repeaters and room servers with a supported exact board, **Update
-bootloader** appears beside the main workflow buttons. It loads the verified
-board-specific ZIP; backup, DFU handoff and the final flash confirmation are
-still separate. Ambiguous boards require the identity checks in Advanced
-options. Companion bootloader controls remain under **Advanced options &
-troubleshooting**, and Companions do not receive an automatic bootloader prompt.
+Standard and signed-only Companion bootloader updates are under **Advanced
+options & troubleshooting**. Repeater and room-server application updates do
+not show bootloader update controls. Dedicated recovery remains in Advanced.
+The combined OTAFIX serial DFU ZIP requires reinstalling the application, and
+application data may be lost. Before entering DFU, the flasher automatically
+downloads a verified settings backup when it can read the running radio.
+Check the download before confirming the write.
 
 The normal nRF52 firmware list contains application-only serial DFU ZIPs in
 both **Update** and **Erase & new install** modes. Embedded `with-bootloader`
@@ -1372,7 +1337,7 @@ Keep power, this tab, browser profile and its storage available. Native USB
 bridges return to ROM automatically, always inspected without another reset.
 The exact already-selected port resumes on its reconnect event; the page never
 scans for or substitutes another radio. If a new USB interface needs browser
-permission, choose the same radio with **1 Choose USB port**; no repeated
+permission, choose the same radio with **Choose USB port**; no repeated
 Prepare/Flash/Reset presses or redundant handoff confirmations are needed.
 Classic USB-UART bridges first report the exact MAC-bound settled status,
 then automatically re-enter ROM once for final verification and writing.

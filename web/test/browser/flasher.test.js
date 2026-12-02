@@ -83,6 +83,26 @@ async function verifySignature(page, publicKey, payload) {
   assert.ok(verify('sha256', signed.init.subarray(0, -64), {key: publicKey, dsaEncoding: 'ieee-p1363'}, signed.init.subarray(-64)));
 }
 
+test('built flasher keeps advanced controls out of the default desktop and phone layout', {timeout: 30000}, async t => {
+  for (const width of [1200, 390]) {
+    const {page, verifyTraffic} = await openSite(t);
+    await page.setViewportSize({width, height: 850});
+    await visit(page);
+    assert.equal(await page.getByRole('button', {name: 'Review & flash', exact: true}).count(), 1);
+    assert.equal(await page.getByRole('button', {name: 'Review & flash', exact: true}).isDisabled(), true);
+    assert.equal(await page.locator('#advanced-options').evaluate(details => details.open), false);
+    for (const id of ['version', 'skip-backup', 'install-mode-switch', 'prepare', 'verify-app']) {
+      assert.equal(await page.locator('#' + id).isVisible(), false, id);
+    }
+    await page.locator('#advanced-options > summary').click();
+    assert.equal(await page.locator('#version').isVisible(), true);
+    assert.equal(await page.locator('#install-mode-update').isChecked(), true);
+    assert.equal(await page.locator('#install-mode-install').isChecked(), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    verifyTraffic();
+  }
+});
+
 test('built Chromium flasher derives, reopens, and restores a signing key locally', {timeout: 60000}, async t => {
   const phrase = 'Controlled interoperability fixture';
   const fingerprint = 'BD41EE0E3709FDEA';

@@ -67,7 +67,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   class Option {constructor(text,value){this.text=text;this.value=value;}}
   for(const id of ids)elements.set(id,uiElement(id));
   elements.get('project').value='MeshCore';elements.get('transport-mode').value='no_reset';elements.get('backup-role').value='companion';
-  if(productionDefaults){for(const id of ['auto-detect-board','auto-backup','auto-finish'])elements.get(id).checked=true;elements.get('transport-mode').value='auto';elements.get('backup-role').value='auto';}
+  if(productionDefaults){for(const id of ['auto-detect-board','auto-finish'])elements.get(id).checked=true;elements.get('transport-mode').value='auto';elements.get('backup-role').value='auto';}
   const port={getInfo:()=>({usbVendorId:0x303a,usbProductId:0x1001})};
   const storage=new Map(pending?[['meshfirmware.pendingMigration',JSON.stringify(pending)]]:[]);
   if(savedSelections!==null)storage.set('meshfirmware.selections',JSON.stringify(savedSelections));
@@ -724,7 +724,7 @@ test('Meshtastic ESP32 defaults to its exact merged install, never silently fall
     const ui=await meshtasticWorkbench({device:meshtasticDevice({meshtasticHardware:110})}),update=t114MeshtasticItem({hardware:'Heltec v4',architecture:'esp32',action:'flash-update',name:'heltec_v4_companion_radio_full-v1.18.0.1.bin',url:'https://example.test/v4.bin'});
     ui.context.inventory=hasMerged?[update,mergedItem(update)]:[update];ui.evaluate('state.items=inventory;filterCatalog();');ui.port.getInfo=()=>({usbVendorId:0x303a,usbProductId:0x1001});
     await ui.elements.get('select-port').onclick();
-    assert.equal(ui.evaluate('state.installMode'),'install');assert.equal(ui.elements.get('install-mode-install').checked,true);assert.equal(ui.elements.get('install-mode-update').checked,false);assert.equal(ui.elements.get('flash-action').value,'wipe');assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('artifact').value,hasMerged?'1':'');assert.equal(ui.elements.get('prepare-label').textContent,'Backup & prepare install');
+    assert.equal(ui.evaluate('state.installMode'),'install');assert.equal(ui.elements.get('install-mode-install').checked,true);assert.equal(ui.elements.get('install-mode-update').checked,false);assert.equal(ui.elements.get('flash-action').value,'wipe');assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('artifact').value,hasMerged?'1':'');assert.equal(ui.elements.get('prepare-label').textContent,'Prepare install only');
     assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.elements.get('flash').disabled,!hasMerged);assert.deepEqual(ui.calls,['chooser','open','close']);
   }
 });
@@ -1847,10 +1847,6 @@ test('migration storage requirements are persisted from every proof source and s
   }
 });
 
-test('optional bootloader preparation failure does not undo a successful automatic startup check',async()=>{
-  const ui=await automaticStartupWorkbench();ui.context.offerBootloaderAfterStartup=async()=>{ui.evaluate('state.finishedFirmware=null;state.pkg=null;');throw Error('Application startup was verified. Separate bootloader preparation failed: download unavailable.');};
-  ui.serialEvents.connect({port:ui.appPort});await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);assert.equal(ui.evaluate('state.port'),ui.appPort);assert.ok(ui.evaluate('state.device'));assert.match(ui.elements.get('notice').textContent,/Separate bootloader preparation failed/);assert.doesNotMatch(ui.elements.get('notice').textContent,/Automatic startup verification did not complete|Reconnect to verify/);assert.equal(ui.elements.get('reconnect-title').textContent,'Firmware verified');
-});
 
 test('ambiguous identity, replacement ports and unfinished or unrelated operations stay on manual verification',async()=>{
   for(const scenario of ['same-id-other-object','unknown-key','changed-key','changed-image','written-esp','migration','erase','retry','new-selection']){
@@ -1882,9 +1878,9 @@ test('manual verification selection does not show a redundant handoff confirmati
   ui.context.confirm=async(title)=>{assert.equal(title,'Confirm application interface');confirmations++;return true;};ui.context.verifyApplication=async()=>ui.calls.push('verify');await ui.elements.get('select-port').onclick();assert.equal(confirmations,1);assert.deepEqual(ui.calls,['chooser','verify']);
 });
 
-test('next action moves from USB to prepare or skip-backup flash and clears while working',async()=>{
+test('next action moves from USB to the primary flash action and clears while working',async()=>{
   const ui=workbench();await Promise.resolve();assert.deepEqual(nextHighlight(ui),['select-port']);assert.equal(ui.elements.get('select-port').getAttribute('aria-current'),'step');
-  ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage();ui.evaluate("state.port=selectedPort;state.pkg=pkg;controls();");assert.deepEqual(nextHighlight(ui),['prepare']);assert.equal(ui.elements.get('select-port').getAttribute('aria-current'),null);
+  ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage();ui.evaluate("state.port=selectedPort;state.pkg=pkg;controls();");assert.deepEqual(nextHighlight(ui),['flash']);assert.equal(ui.elements.get('select-port').getAttribute('aria-current'),null);
   ui.elements.get('skip-backup').checked=true;ui.evaluate('controls();');assert.deepEqual(nextHighlight(ui),['flash']);assert.equal(ui.elements.get('flash').disabled,false);
   ui.evaluate('state.plan={generation:state.generation,port:state.port,sha256:pkg.sha256};controls();');assert.deepEqual(nextHighlight(ui),['flash']);
   ui.evaluate('state.busy=true;controls();');assert.deepEqual(nextHighlight(ui),[]);ui.evaluate('state.busy=false;state.port=null;state.plan=null;state.handoff=true;controls();');assert.deepEqual(nextHighlight(ui),['select-port']);
@@ -2145,9 +2141,9 @@ test('a saved or pre-connect explicit stock provider survives connection without
 });
 
 test('production defaults select connected old V4 role, latest update and TinyUSB without downloads or reset',async()=>{
-  assert.match(html,/id="auto-detect-board" checked/);assert.match(html,/id="auto-backup"[^>]*checked/);assert.match(html,/id="auto-finish"[^>]*checked/);assert.match(html,/value="auto" selected/);
+  assert.match(html,/id="auto-detect-board" checked/);assert.match(html,/id="auto-finish"[^>]*checked/);assert.match(html,/value="auto" selected/);
   const ui=workbench({productionDefaults:true});await Promise.resolve();serialMock(ui);ui.context.inventory=[headlessV4Item({version:'v1.18.0'}),{...v4Item,action:'flash-wipe',name:'merged.bin'},v4Item];ui.evaluate('state.items=inventory;filterCatalog();');ui.port.getInfo=()=>({usbVendorId:0x303a,usbProductId:0x0002});ui.context.detectMeshCore=async()=>({model:'Heltec V4 OLED',role:'common-cli',catalogRole:'repeater',version:'v1.14.1'});
-  await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('version').value,'v1.18.0');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.evaluate('connectionMode()'),'tinyusb');assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,['chooser','open','close']);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('flash').disabled,true);
+  await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('version').value,'v1.18.0');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.evaluate('connectionMode()'),'tinyusb');assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,['chooser','open','close']);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('flash').disabled,false);
 });
 
 const headlessV4Item=(more={})=>({...v4Item,provider:'Keymind Cascade',version:'v1.18.0.2-halo-keymind-cascade-dev-eab29a12',name:'heltec_v4_repeater-full-usb-wifi-ota-v1.18.0.2-halo-keymind-cascade-dev-eab29a12.bin',releaseNotes:'EXACT TARGET - heltec_v4_repeater. Match exact hardware.\nSETUP - https://mikecarper.github.io/MeshCore/firmware_picker/?hardware=heltec_v4',...more});
@@ -2164,7 +2160,7 @@ test('connecting a reviewed screenless V4 selects exact hardware and firmware wi
     assert.deepEqual(ui.calls,[]);await ui.elements.get('select-port').onclick();
     assert.equal(ui.elements.get('hardware').value,'Heltec v4',model);assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('version').value,matching.version);assert.equal(ui.elements.get('artifact').value,'0');
     assert.equal(ui.evaluate('state.device.architecture'),'esp32');assert.match(ui.elements.get('board-detection').textContent,/Selected Heltec v4/);assert.match(ui.elements.get('automatic-summary').textContent,/Write-only update selected/);
-    assert.deepEqual(ui.calls,['chooser','open','detect','get usb.mode','close']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,true);
+    assert.deepEqual(ui.calls,['chooser','open','detect','get usb.mode','close']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,false);
     assert.equal(ui.evaluate('state.connection.mode'),null);assert.match(ui.elements.get('connection-summary').textContent,/test the qualified USB methods.*after backup/); // Shared 303a:1001 alone still is not reset-protocol proof.
   }
 });
@@ -2173,7 +2169,7 @@ test('connecting an updated V4 automatically selects its firmware-reported hardw
   const ui=workbench({productionDefaults:true});await Promise.resolve();serialMock(ui);ui.context.inventory=[headlessV4Item()];ui.evaluate('state.items=inventory;filterCatalog();');
   ui.context.detectMeshCore=async()=>({model:'Heltec V4.2 none detected',name:'Test V4',role:'common-cli',catalogRole:'repeater',version:'v1.18.0.2',publicKey:'11'.repeat(32)});
   ui.context.SerialLink.prototype.command=async command=>{ui.calls.push(command);assert.equal(command,'get usb.mode');return '> usb.mode hardware-cdc-jtag\r\n';};
-  await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.elements.get('transport-mode').value,'auto');assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');assert.equal(ui.evaluate('state.device.usbMode'),'hardware-cdc-jtag');assert.deepEqual(nextHighlight(ui),['prepare']);assert.deepEqual(ui.calls,['chooser','open','get usb.mode','close']);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.pkg'),null);
+  await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.elements.get('transport-mode').value,'auto');assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');assert.equal(ui.evaluate('state.device.usbMode'),'hardware-cdc-jtag');assert.deepEqual(nextHighlight(ui),['flash']);assert.deepEqual(ui.calls,['chooser','open','get usb.mode','close']);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.pkg'),null);
 });
 
 test('a newer screenless V4 auto-selects the available older catalog build with a downgrade warning',async()=>{
@@ -2182,7 +2178,7 @@ test('a newer screenless V4 auto-selects the available older catalog build with 
   ui.context.detectMeshCore=async()=>({model:'Heltec V4.2 none detected',name:'MQTT Observer',role:'common-cli',catalogRole:'repeater',version:'v1.18.0.2-halo-keymind-cascade-dev-observer-eab29a12 (Build: 27-Oct-2026)'});
   await ui.elements.get('select-port').onclick();
   assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('artifact').value,'0');assert.match(ui.elements.get('automatic-summary').textContent,/downgrade/i);assert.match(ui.elements.get('automatic-summary').textContent,/v1\.18\.0\.2/);assert.match(ui.elements.get('automatic-summary').textContent,/v1\.18\.0\.1/);assert.match(ui.elements.get('board-detection').textContent,/Selected Heltec v4/);
-  assert.deepEqual(ui.calls,['chooser','open','close']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,true);
+  assert.deepEqual(ui.calls,['chooser','open','close']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,false);
 });
 
 test('a headless V4 connected before the catalog arrives is selected automatically without a second USB query',async()=>{
@@ -2271,7 +2267,7 @@ test('a deliberately loaded custom file survives a new unknown or failed probe o
     ui.context.detectMeshCore=async()=>{if(probeResult==='failure')throw Error('Fixture node did not answer');return {model:'Unreviewed replacement board',role:'common-cli'};};
     await ui.elements.get('select-port').onclick();
     assert.equal(ui.evaluate('state.pkg'),ui.context.pkg,probeResult);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.backup'),null);
-    assert.ok(ui.elements.get('automatic-summary').textContent.includes(ui.context.pkg.name));assert.match(ui.elements.get('automatic-summary').textContent,/manual/i);assert.equal(ui.elements.get('hardware').value,'');assert.equal(ui.elements.get('artifact').value,'');assert.equal(ui.elements.get('flash').disabled,true);assert.deepEqual(ui.calls,['chooser','open','close']);
+    assert.ok(ui.elements.get('automatic-summary').textContent.includes(ui.context.pkg.name));assert.match(ui.elements.get('automatic-summary').textContent,/manual/i);assert.equal(ui.elements.get('hardware').value,'');assert.equal(ui.elements.get('artifact').value,'');assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(ui.calls,['chooser','open','close']);
   }
 });
 
@@ -2296,7 +2292,7 @@ test('switching connected radios refreshes hardware provider role and artifact f
   await ui.elements.get('select-port').onclick();
   assert.equal(ui.evaluate('state.port'),secondPort);assert.equal(ui.elements.get('hardware').value,second.hardware);assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('role').value,'repeater');assert.equal(ui.elements.get('version').value,second.version);assert.equal(ui.elements.get('artifact').value,'1');
   const summary=ui.elements.get('automatic-summary').textContent;assert.ok(summary.includes(second.name));assert.ok(!summary.includes(first.name));assert.doesNotMatch(summary,/downgrade/i);
-  assert.equal(ui.evaluate('state.device.architecture'),'nrf52');assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,true);assert.deepEqual(ui.calls,['chooser','open','close','chooser','open','get bootloader.ver','ota bootloader status','close']);
+  assert.equal(ui.evaluate('state.device.architecture'),'nrf52');assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(ui.calls,['chooser','open','close','chooser','open','get bootloader.ver','ota bootloader status','close']);
 });
 
 test('a manual hardware override with automatic setup on immediately refreshes the chosen target',async()=>{
@@ -2347,7 +2343,7 @@ test('nRF52 preparation replaces stale reconnect guidance with the ready step 4 
     if(wipe)ui.evaluate('state.installMode="install";$("flash-action").value="wipe";');
     ui.context.ensureBackup=async()=>ui.calls.push('backup-considered');ui.context.erasePackage=async()=>ui.context.erase;
     await ui.elements.get('prepare').onclick();
-    assert.match(ui.elements.get('progress-label').textContent,/DFU ready\. Step 4: Review & flash/);
+    assert.match(ui.elements.get('progress-label').textContent,/DFU ready\. Review & flash/);
     assert.doesNotMatch(ui.elements.get('progress-label').textContent,/handoff requested|Step 1/);assert.equal(ui.elements.get('progress').value,0);
     assert.ok(ui.evaluate('state.plan'));assert.deepEqual(nextHighlight(ui),['flash']);assert.deepEqual(ui.calls,['backup-considered']);
     if(wipe)assert.equal(ui.evaluate('state.plan.erasePkg'),ui.context.erase);
@@ -2664,7 +2660,7 @@ test('default backup flow validates the archive and explicitly continues from it
   ui.context.exportNativeBackup=async()=>({schema:'native'});ui.context.download=()=>ui.calls.push('download');
   ui.context.EspSession=class{async connect(){ui.calls.push('enter-rom');return {chip:'ESP32-S3',mac:'aa:bb:cc:dd:ee:ff',flashBytes:4<<20};}async prepare(){return {addresses:[0x10000],sha256:ui.context.pkg.sha256};}async close(){}};
   await ui.elements.get('prepare').onclick();
-  assert.ok(ui.calls.indexOf('backup')<ui.calls.indexOf('enter-rom'));assert.ok(ui.calls.indexOf('Backup JSON')<ui.calls.indexOf('enter-rom'));assert.equal(ui.evaluate('state.plan.sha256'),ui.context.pkg.sha256);
+  assert.ok(ui.calls.indexOf('backup')<ui.calls.indexOf('enter-rom'));assert.ok(ui.calls.indexOf('Save settings backup?')<ui.calls.indexOf('enter-rom'));assert.equal(ui.evaluate('state.plan.sha256'),ui.context.pkg.sha256);
 });
 
 async function backupJsonWorkbench(){
@@ -2773,28 +2769,54 @@ test('backup prompts hide verbose details and clear their JSON when closed witho
   assert.ok(!ui.elements.get('question-detail').textContent.includes(ui.sentinel));assert.ok(!ui.elements.get('log').textContent.includes(ui.sentinel));
 });
 
-test('copying a captured backup cannot start preparation when its compact window is dismissed',async()=>{
-  const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');ui.elements.get('auto-backup').checked=true;
-  let copied='';ui.context.navigator.clipboard={writeText:async value=>{copied=value;}};
-  ui.context.choose=async(title,_detail,_buttons,options)=>{assert.equal(title,'Backup JSON');assert.equal(options.backupJson,ui.downloads[0].json);ui.elements.get('question-backup-json').value=options.backupJson;await ui.elements.get('copy-question-backup-json').onclick();return 'cancel';};
-  await assert.rejects(ui.evaluate('ensureBackup();'),/Preparation cancelled before reset or flash/);
-  assert.equal(copied,ui.downloads[0].json);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
+
+test('automatic backup asks before downloading and only saves a file on request',async()=>{
+  for(const choice of ['save','continue']){
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
+    ui.context.navigator.clipboard={writeText:async()=>assert.fail('Unexpected clipboard write')};
+    ui.context.choose=async(title,detail,buttons,options)=>{
+      assert.equal(title,'Save settings backup?');assert.match(detail,/Keep the file private/);
+      assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save','Save backup & continue']]);
+      assert.equal(options.backupJson,undefined);assert.match(options.backupDetails,/Not backed up:/);
+      assert.equal(ui.downloads.length,0);assert.equal(ui.elements.get('backup-json').value,'');
+      return choice;
+    };
+    await ui.evaluate('ensureBackup();');
+    assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);
+    assert.equal(ui.evaluate('state.backupApproved.skipped')===true,choice==='continue');
+    assert.equal(ui.evaluate('state.plan'),null);
+    assert.equal(ui.downloads.length,Number(choice==='save'));
+    if(choice==='save')assert.equal(ui.downloads[0].json,ui.elements.get('backup-json').value);
+    else assert.equal(ui.evaluate('state.backup'),null);
+    assert.deepEqual(ui.calls,['open','capture-backup','close']);
+  }
 });
 
-test('the backup window offers Stop and Continue, without a save claim or automatic clipboard write',async()=>{
-  const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');ui.elements.get('auto-backup').checked=true;
-  let copied=0;ui.context.navigator.clipboard={writeText:async()=>copied++};
-  ui.context.choose=async(title,detail,buttons,options)=>{
-    assert.equal(title,'Backup JSON');assert.equal(detail,'');assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Stop'],['continue','Continue with flashing']]);assert.equal(options.backupJson,ui.downloads[0].json);assert.match(options.backupDetails,/Not backed up:/);assert.match(options.backupDetails,/Firmware and bootloader files/);assert.match(options.backupDetails,/Stored messages/);assert.match(options.backupDetails,/Runtime logs/);assert.doesNotMatch(options.backupDetails,/partial backup|incomplete backup|not protected/i);return 'continue';
-  };
-  await ui.evaluate('ensureBackup();');
-  assert.equal(copied,0);assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);assert.equal(ui.evaluate('state.backupApproved.sha256'),ui.context.pkg.sha256);assert.equal(ui.evaluate('state.plan'),null);
-  assert.deepEqual(ui.calls,['open','capture-backup','close']);assert.equal(ui.elements.get('backups').open,false);
+test('bootloader replacements save the verified backup before reset even with a prior skip choice',async()=>{
+  for(const kind of ['bootloader','softdevice_bootloader']){
+    const ui=await backupJsonWorkbench();
+    ui.context.pkg=fakePackage({architecture:'nrf52',kind,destructive:true});
+    ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+    ui.elements.get('transport-mode').value='nrf52';
+    ui.elements.get('skip-backup').checked=true;
+    ui.evaluate('state.pkg=pkg;state.device.architecture="nrf52";state.portLabelEvidence={port:state.port,device:state.device};controls();');
+    assert.equal(ui.elements.get('skip-backup-option').hidden,true);
+    ui.context.choose=async()=>assert.fail('A bootloader backup must be saved automatically');
+    ui.context.touch1200=async()=>{
+      assert.equal(ui.downloads.length,1);
+      assert.equal(ui.downloads[0].json,ui.elements.get('backup-json').value);
+      ui.calls.push('enter-dfu');
+    };
+    ui.context.flashNrf=async()=>assert.fail('Backup and DFU entry do not authorize a write');
+    await ui.elements.get('flash').onclick();
+    assert.deepEqual(ui.calls,['open','capture-backup','close','enter-dfu'],kind);
+    assert.equal(ui.evaluate('state.nrfPrepareResume.skipped'),false);
+  }
 });
 
 test('a device disconnect or firmware change during the backup window cannot approve preparation',async()=>{
   for(const change of ['disconnect','firmware']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');ui.elements.get('auto-backup').checked=true;
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
     ui.context.choose=async()=>{if(change==='disconnect')ui.serialEvents.disconnect({port:ui.port});else ui.evaluate('state.pkg={...state.pkg,sha256:"different"};');return 'continue';};
     await assert.rejects(ui.evaluate('ensureBackup();'),/changed while the backup window was open/);
     assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
@@ -2802,12 +2824,12 @@ test('a device disconnect or firmware change during the backup window cannot app
 });
 
 test('Continue displays exact uncaptured values and failed reads without a blanket partial warning or another prompt',async()=>{
-  const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');ui.elements.get('auto-backup').checked=true;
+  const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
   ui.native.payload.sections={usb_logging:{state:'error',command:'get usb.logging'},radio_rxgain:{state:'unsupported',command:'get radio.rxgain'}};
   ui.context.backupSummary=()=>({complete:false,privateIdentity:false,reasons:['Unsupported query']});ui.context.choose=async(_title,_detail,_buttons,options)=>{assert.match(options.backupDetails,/USB logging preference/);assert.match(options.backupDetails,/RX gain/);assert.match(options.backupDetails,/read failed/i);assert.doesNotMatch(options.backupDetails,/partial backup|incomplete backup|automatic restore is unavailable|not protected/i);return 'continue';};
   ui.context.confirm=async()=>{throw Error('Coverage details must not require another typed prompt');};
   await ui.evaluate('ensureBackup();');assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
-  assert.match(ui.elements.get('backup-summary').textContent,/Backup verified/);assert.match(ui.elements.get('backup-summary').textContent,/USB logging preference/);assert.doesNotMatch(ui.elements.get('backup-summary').textContent,/Partial backup/);assert.ok(!ui.elements.get('backup-summary').textContent.includes(ui.sentinel));
+  assert.match(ui.elements.get('backup-summary').textContent,/No backup file was saved/);assert.doesNotMatch(ui.elements.get('backup-summary').textContent,/Partial backup/);assert.ok(!ui.elements.get('backup-summary').textContent.includes(ui.sentinel));
 });
 
 test('friendly coverage copy does not alter conservative archive metadata or grant flash permission',async()=>{
@@ -2817,7 +2839,7 @@ test('friendly coverage copy does not alter conservative archive metadata or gra
 
 test('a real capture or checksum failure still requires explicit no-backup approval and never claims a verified backup',async()=>{
   for(const accepted of [false,true]){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage();ui.evaluate('state.pkg=pkg;');ui.elements.get('auto-backup').checked=true;ui.context.captureBackup=async()=>{throw Error('Archive checksum validation failed');};
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage();ui.evaluate('state.pkg=pkg;');ui.context.captureBackup=async()=>{throw Error('Archive checksum validation failed');};
     ui.context.confirm=async(title,detail,warning,action)=>{assert.equal(title,'Backup could not be created');assert.match(detail,/checksum validation failed/);assert.match(warning,/without a newly verified backup/);assert.equal(action,'CONTINUE WITHOUT BACKUP');return accepted;};
     if(accepted){await ui.evaluate('ensureBackup();');assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);}else{await assert.rejects(ui.evaluate('ensureBackup();'),/checksum validation failed/);assert.equal(ui.evaluate('state.backupApproved'),null);}
     assert.equal(ui.evaluate('state.backup'),null);assert.equal(ui.downloads.length,0);assert.doesNotMatch(ui.elements.get('notice').textContent,/Backup verified/);assert.deepEqual(ui.calls,[]);
@@ -2826,7 +2848,7 @@ test('a real capture or checksum failure still requires explicit no-backup appro
 
 test('Stop or Escape on either complete or partial backup prevents preparation and device reset',async()=>{
   for(const complete of [true,false])for(const answer of ['stop','cancel']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');ui.elements.get('auto-backup').checked=true;
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
     ui.context.backupSummary=()=>({complete,privateIdentity:true,reasons:[]});ui.context.choose=async()=>answer;ui.context.confirm=async()=>{throw Error('Stop must not open another confirmation');};
     await assert.rejects(ui.evaluate('ensureBackup();'),/Backup stopped/);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
   }
@@ -2834,9 +2856,9 @@ test('Stop or Escape on either complete or partial backup prevents preparation a
 
 test('nRF52 backup Continue enters DFU once without another typed prompt and Stop sends no reset',async()=>{
   for(const answer of ['continue','stop','cancel']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'nrf52',kind:'application'});ui.evaluate('state.pkg=pkg;state.device.architecture="nrf52";state.portLabelEvidence={port:state.port,device:state.device};');ui.elements.get('auto-backup').checked=true;ui.elements.get('transport-mode').value='nrf52';
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'nrf52',kind:'application'});ui.evaluate('state.pkg=pkg;state.device.architecture="nrf52";state.portLabelEvidence={port:state.port,device:state.device};');ui.elements.get('transport-mode').value='nrf52';
     ui.context.backupSummary=()=>({complete:false,privateIdentity:true,reasons:[]});
-    ui.context.choose=async(title,_detail,buttons,options)=>{assert.equal(title,'Backup JSON');assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Stop'],['continue','Continue with flashing']]);assert.match(options.backupDetails,/Not backed up:/);assert.doesNotMatch(options.backupDetails,/partial backup/i);return answer;};
+    ui.context.choose=async(title,_detail,buttons,options)=>{assert.equal(title,'Save settings backup?');assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save','Save backup & continue']]);assert.match(options.backupDetails,/Not backed up:/);assert.doesNotMatch(options.backupDetails,/partial backup/i);return answer;};
     ui.context.confirm=async()=>{throw Error('nRF52 DFU entry must not ask for another typed confirmation');};
     ui.context.touch1200=async(port,mode)=>{assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('enter-dfu');};ui.context.flashNrf=async()=>{throw Error('DFU entry is not permission to write firmware');};
     await ui.elements.get('prepare').onclick();
@@ -2851,9 +2873,9 @@ async function queuedNrfPreparationWorkbench({action='prepare',wipe=false,discon
   const ui=await backupJsonWorkbench(),dfuPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0057})};
   ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});ui.context.pkg=fakePackage();
   ui.evaluate('state.pkg=pkg;state.device={role:"companion",model:"Seeed Tracker T1000-E",architecture:"nrf52",publicKey:"11".repeat(32)};state.portLabelEvidence={port:state.port,device:state.device};');
-  ui.elements.get('auto-backup').checked=true;ui.elements.get('transport-mode').value='nrf52';
+  ui.elements.get('transport-mode').value='nrf52';
   if(wipe)ui.evaluate('state.installMode="install";syncInstallMode();');
-  ui.context.choose=async title=>{assert.equal(title,'Backup JSON');ui.calls.push('backup-popup');return 'continue';};
+  ui.context.choose=async title=>{assert.equal(title,'Save settings backup?');ui.calls.push('backup-popup');return 'save';};
   ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'SAME DEVICE');ui.calls.push('confirm:'+token);return true;};
   ui.context.touch1200=async(port,kind)=>{
     assert.equal(port,ui.port);assert.equal(kind,'nrf52');ui.calls.push('enter-dfu');
@@ -2871,13 +2893,13 @@ test('the second DFU selection finishes a queued preparation automatically witho
   for(const options of [{},{disconnect:true},{interrupted:true},{disconnect:true,interrupted:true},{disconnect:true,openError:true}]){
     const ui=await queuedNrfPreparationWorkbench(options),queued=ui.evaluate('state.nrfPrepareResume'),approval=ui.evaluate('state.backupApproved');
     assert.ok(queued);assert.ok(Object.isFrozen(queued));assert.equal(queued.pkg,ui.context.pkg);assert.equal(queued.sha256,ui.context.pkg.sha256);assert.equal(queued.approval,approval);assert.equal(queued.port,ui.port);assert.equal(queued.installMode,'update');
-    assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('flash').disabled,true);assert.equal(ui.elements.get('prepare-label').textContent,'Backup & prepare update (DFU)');
-    assert.equal(ui.evaluate('state.plan'),null);assert.match(ui.elements.get('step-guidance').textContent,/preparation finishes automatically/i);
+    assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('flash').disabled,true);assert.equal(ui.elements.get('prepare-label').textContent,'Prepare update only (DFU)');
+    assert.equal(ui.evaluate('state.plan'),null);assert.match(ui.elements.get('step-guidance').textContent,/same radio.*new USB port/i);
     const before=[...ui.calls];await ui.elements.get('select-port').onclick();
     assert.deepEqual(ui.calls,[...before,'chooser','confirm:SAME DEVICE']);assert.equal(ui.calls.filter(call=>call==='capture-backup').length,1);assert.equal(ui.calls.filter(call=>call==='enter-dfu').length,1);assert.equal(ui.downloads.length,1);
     assert.equal(ui.evaluate('state.nrfPrepareResume'),null);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.evaluate('state.plan.port'),ui.dfuPort);assert.equal(ui.evaluate('state.plan.sha256'),ui.context.pkg.sha256);assert.equal(ui.evaluate('state.plan.installMode'),'update');assert.equal(ui.evaluate('state.plan.generation'),ui.evaluate('state.generation'));
     assert.equal(ui.evaluate('state.backupApproved.port'),ui.dfuPort);assert.equal(ui.evaluate('state.backupApproved.sha256'),ui.context.pkg.sha256);assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);
-    assert.match(ui.elements.get('progress-label').textContent,/DFU ready\. Step 4/);assert.ok(!ui.calls.includes('confirm:FLASH'));assert.ok(ui.stored.every(([key])=>!/nrf.*prepar/i.test(key)));
+    assert.match(ui.elements.get('progress-label').textContent,/DFU ready/);assert.ok(!ui.calls.includes('confirm:FLASH'));assert.ok(ui.stored.every(([key])=>!/nrf.*prepar/i.test(key)));
   }
 });
 
@@ -2985,7 +3007,7 @@ test('prepare labels mention DFU only for an nRF52 image or connection and retai
     else if(connection==='nrf52-package'){ui.context.pkg=fakePackage();ui.evaluate('state.port=null;state.pkg=pkg;');}
     else ui.evaluate(`state.device={architecture:'${connection==='esp32'?'esp32':'nrf52'}'};`);
     ui.evaluate('controls();');
-    const suffix=connection==='esp32'?'':' (DFU)';assert.equal(ui.elements.get('prepare-label').textContent,`Backup & prepare ${mode}${suffix}`,connection+' '+mode);assert.equal(ui.elements.get('prepare').getAttribute('aria-label'),`Step 3: Backup and prepare ${mode}${suffix}`,connection+' '+mode);assert.deepEqual(ui.calls,[]);
+    const suffix=connection==='esp32'?'':' (DFU)';assert.equal(ui.elements.get('prepare-label').textContent,`Prepare ${mode} only${suffix}`,connection+' '+mode);assert.deepEqual(ui.calls,[]);
   }
 });
 
@@ -3004,8 +3026,8 @@ test('an interrupted final nRF52 reset request guides DFU selection instead of r
     ui.context.touch1200=async(port,kind)=>{assert.equal(port,ui.port);assert.equal(kind,'nrf52');ui.calls.push('enter-dfu');if(disconnected)ui.serialEvents.disconnect({port:ui.port});throw Object.assign(Error('Failed to set control signals.'),{name:'NetworkError',nrf52HandoffPending:true});};
     await ui.elements.get(action).onclick();
     assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.handoff'),true);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);
-    assert.match(ui.elements.get('notice').textContent,/SAME radio.*DFU serial port/);assert.doesNotMatch(ui.elements.get('notice').textContent,/Failed|Stopped/);
-    assert.match(ui.elements.get('progress-label').textContent,/Step 1.*same radio.*DFU/);assert.deepEqual(nextHighlight(ui),['select-port']);assert.deepEqual(ui.calls,['backup-considered','enter-dfu']);
+    assert.match(ui.elements.get('notice').textContent,/same radio.*DFU serial port/i);assert.doesNotMatch(ui.elements.get('notice').textContent,/Failed|Stopped/);
+    assert.match(ui.elements.get('progress-label').textContent,/[Ss]elect the same radio.*DFU/);assert.deepEqual(nextHighlight(ui),['select-port']);assert.deepEqual(ui.calls,['backup-considered','enter-dfu']);
   }
 });
 
@@ -3048,10 +3070,7 @@ test('selecting another radio or invalidating application evidence clears visibl
     assert.equal(ui.evaluate('state.backup'),null,action);assert.equal(ui.evaluate('state.backupApproved'),null,action);assert.equal(ui.downloads.length,1,action);
   }
 });
-test('cancelling the backup offer prevents all reset and ROM operations',async()=>{
-  const ui=workbench();ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.port=selectedPort;state.pkg=pkg;');ui.context.choose=async()=> 'cancel';
-  await ui.elements.get('prepare').onclick();assert.deepEqual(ui.calls,[]);assert.match(ui.elements.get('notice').textContent,/Cancelled before reset/);
-});
+
 async function dfuBackupApplicationWorkbench({known=true,available=true,publicKey='11'.repeat(32),role='companion'}={}){
   const ui=workbench();await Promise.resolve();
   const dfuPort=ui.port,appPort={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x8029})};
@@ -3117,7 +3136,7 @@ test('a MeshCore Bluetooth backup survives selecting USB DFU and applies only to
   assert.equal(JSON.parse(downloads[0].json).payload.publicKey,ui.device.publicKey);
   assert.equal(ui.evaluate('state.backupApproved'),null);
   ui.evaluate('state.bluetooth.link.close();state.bluetooth.link.onDisconnect();');
-  assert.match(ui.elements.get('bluetooth-status').textContent,/Bluetooth disconnected.*Backup ready/);
+  assert.match(ui.elements.get('bluetooth-status').textContent,/Bluetooth disconnected.*Settings backup available/);
   ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x0029});
   await ui.elements.get('select-port').onclick();
   ui.context.pkg=fakePackage({mode:4});ui.evaluate('state.pkg=pkg;');
@@ -3284,7 +3303,7 @@ test('a recognized application USB port cannot be used as DFU through a manual o
   await ui.elements.get('prepare').onclick();
   assert.match(ui.elements.get('notice').textContent,/USB 239a:8029.*T-Echo.*upper-left Reset.*newly appeared DFU port/);
   assert.equal(ui.elements.get('already-bootloader').checked,false);
-  assert.equal(ui.evaluate('nextFlasherControl()'),'select-port');
+  assert.equal(ui.evaluate('nextFlasherControl()'),'flash');
   ui.evaluate('state.plan={generation:state.generation,port:runtime,sha256:pkg.sha256};');
   await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/running application.*USB interface/);
   assert.deepEqual(ui.calls,[]);
@@ -3303,13 +3322,13 @@ test('a matching Bluetooth backup resumes preparation on the chosen DFU port wit
   assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);
   ui.context.choose=async(title,detail)=>{assert.match(title,/Restart.*USB DFU/);assert.match(detail,/same physical radio.*restart/);ui.calls.push('confirm-restart');return 'continue';};
   ui.context.touch1200=async(port,mode)=>{assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('touch');};
-  assert.equal(ui.evaluate('nextFlasherControl()'),'prepare');
+  assert.equal(ui.evaluate('nextFlasherControl()'),'flash');
   await ui.elements.get('prepare').onclick();
   assert.equal(ui.evaluate('state.port'),null);
   assert.equal(ui.evaluate('state.nrfPrepareResume.pkg'),ui.context.pkg);
   const dfuPort={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x0029})};
   ui.context.navigator.serial.requestPort=async()=>{ui.calls.push('choose-dfu');return dfuPort;};
-  ui.context.confirm=async(_title,_detail,warning,action)=>{assert.equal(action,'FLASH');assert.match(warning,/Confirm this USB DFU port belongs to the radio backed up over Bluetooth/);ui.calls.push('confirm-flash');return false;};
+  ui.context.confirm=async(_title,_detail,warning,action)=>{assert.equal(action,'FLASH');assert.match(warning,/Confirm this USB DFU port belongs to the Bluetooth radio/);ui.calls.push('confirm-flash');return false;};
   await ui.elements.get('select-port').onclick();
   assert.equal(ui.evaluate('state.plan.port'),dfuPort);
   assert.equal(ui.evaluate('state.nrfPrepareResume'),null);
@@ -3328,7 +3347,7 @@ async function tEchoWithoutBackupWorkbench(){
   ui.context.captureBackup=async()=>assert.fail('Skip backup must bypass application backups');
   ui.context.flashNrf=async()=>assert.fail('DFU preparation cannot write firmware');
   await ui.elements.get('select-port').onclick();
-  assert.match(ui.elements.get('notice').textContent,/LilyGo T-Echo.*Skip backup.*restart it into USB DFU/);
+  assert.match(ui.elements.get('notice').textContent,/LilyGo T-Echo.*Review & flash.*restart it into USB DFU/);
   ui.elements.get('hardware').value=item.hardware;
   await ui.elements.get('hardware').onchange();
   ui.elements.get('artifact').value='0';
@@ -3364,7 +3383,7 @@ test('a stock T-Echo USB port can restart into DFU without a backup or physical 
   ui.context.confirm=async(_title,_detail,warning,token)=>{
     ui.calls.push('confirm:'+token);
     if(token==='SAME DEVICE')return true;
-    assert.equal(token,'FLASH');assert.match(warning,/chose to skip backup/i);return false;
+    assert.equal(token,'FLASH');assert.match(warning,/No new settings backup was saved/i);return false;
   };
   await ui.elements.get('select-port').onclick();
   assert.equal(ui.evaluate('state.plan.port'),dfuPort);
@@ -3372,6 +3391,24 @@ test('a stock T-Echo USB port can restart into DFU without a backup or physical 
   assert.equal(ui.evaluate('nextFlasherControl()'),'flash');
   await ui.elements.get('flash').onclick();
   assert.deepEqual(ui.calls,['chooser','open','close','download','validate-image','confirm-restart','touch','choose-dfu','confirm:SAME DEVICE','confirm:FLASH']);
+});
+
+test('a BLE-only T-Echo can reach the USB restart choice without opening Advanced',async()=>{
+  const ui=await tEchoWithoutBackupWorkbench();
+  ui.elements.get('skip-backup').checked=false;
+  await ui.elements.get('skip-backup').onchange();
+  ui.context.choose=async(title,detail)=>{
+    assert.match(title,/Backup unavailable over USB/i);
+    assert.match(detail,/connect the same Companion over Bluetooth/);
+    ui.calls.push('confirm-restart');
+    return 'skip';
+  };
+  ui.context.touch1200=async(port,mode)=>{
+    assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('touch');
+  };
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(ui.calls,['chooser','open','close','download','validate-image','confirm-restart','touch']);
+  assert.equal(ui.evaluate('state.nrfPrepareResume.skipped'),true);
 });
 
 test('T-Echo software restart requires an application update and a current USB confirmation',async()=>{
@@ -3556,12 +3593,12 @@ test('retry and cancel backup application help are explicit and never reset or w
 });
 
 test('choosing application backup from DFU completes normal backup before any reset or write',async()=>{
-  const ui=await dfuBackupApplicationWorkbench();ui.elements.get('auto-backup').checked=true;
+  const ui=await dfuBackupApplicationWorkbench();
   ui.context.choose=async(title,_detail,buttons)=>{
     if(buttons.some(([value])=>value==='application')){ui.calls.push('offer-application');assert.ok(buttons.some(([value])=>value==='cancel'));assert.ok(buttons.some(([value])=>value==='skip'));return 'application';}
-    assert.equal(title,'Backup JSON');ui.calls.push('backup-continue');return 'continue';
+    assert.equal(title,'Save settings backup?');ui.calls.push('backup-continue');return 'continue';
   };
-  ui.context.captureBackup=async()=>{assert.equal(ui.evaluate('state.port'),ui.appPort);ui.calls.push('capture-backup');ui.context.savedBackup={json:'{}',archive:{},port:ui.appPort};ui.evaluate('state.backup=savedBackup;');return ui.context.savedBackup;};
+  ui.context.captureBackup=async()=>{assert.equal(ui.evaluate('state.port'),ui.appPort);ui.calls.push('capture-backup');ui.context.savedBackup={json:'{}',archive:{payload:{}},coverage:{notIncludedText:'Fixture coverage.'},port:ui.appPort};ui.evaluate('state.backup=savedBackup;');return ui.context.savedBackup;};
   await ui.evaluate('ensureBackup();');
   assert.equal(ui.evaluate('state.port'),ui.appPort);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.evaluate('state.backupApproved.port'),ui.appPort);assert.equal(ui.evaluate('state.backupApproved.sha256'),ui.context.pkg.sha256);
   assert.deepEqual(ui.calls,['offer-application','application-open','application-detect','application-close','capture-backup','backup-continue']);
@@ -3652,7 +3689,7 @@ test('unexpected disconnect clears source evidence and backup approval',()=>{
 test('failed verification on another node cannot reuse the prior node backup approval',async()=>{
   const ui=workbench();serialMock(ui);ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate("state.port=selectedPort;state.pkg=pkg;state.backupApproved={sha256:pkg.sha256,port:selectedPort};state.verification={sha256:pkg.sha256,architecture:'nrf52',publicKey:'old'};");ui.context.detectMeshCore=async()=>({role:'companion',publicKey:'other',model:'test'});
   await ui.elements.get('select-port').onclick();assert.equal(ui.evaluate('state.backupApproved'),null);
-  ui.context.choose=async()=>{ui.calls.push('backup-offer');return 'cancel';};await ui.elements.get('prepare').onclick();assert.ok(ui.calls.includes('backup-offer'));assert.ok(!ui.calls.includes('rom'));
+  ui.context.captureBackup=async()=>{throw Error('No backup available');};ui.context.confirm=async(title)=>{assert.equal(title,'Backup could not be created');ui.calls.push('backup-unavailable');return false;};await ui.elements.get('prepare').onclick();assert.ok(ui.calls.includes('backup-unavailable'));assert.ok(!ui.calls.includes('rom'));
 });
 test('wipe verification keeps model and role checks and extracts app-relative merged EndF',()=>{
   const ui=workbench();ui.context.pkg=fakePackage({name:'repeater-merged.bin',architecture:'esp32',merged:true,destructive:true,payload:new Uint8Array(40)});ui.context.endfIdentity=bytes=>bytes.length===16?{versionText:'v1.18.0.2'}:null;
@@ -3853,15 +3890,15 @@ test('quick-setting unsupported replies are not reported as saved and Wi-Fi stat
 test('failed downloads and local reads clear the old firmware and write proof before failure',async()=>{
   for(const action of ['fetch-firmware','fetch-custom','load-bootloader','local-read','local-size','load-entry']){
     const ui=workbench();await Promise.resolve();ui.context.selectedPort=ui.port;ui.context.record=ui.calls;
-    ui.context.inventory=[{...v4Item,name:'new.bin',hardware:'test',url:'https://example.test/new.bin'}];
+    ui.context.inventory=[{...v4Item,name:'new.bin',hardware:'test',role:'companionFull',url:'https://example.test/new.bin'}];
     ui.evaluate("state.port=selectedPort;state.pkg={name:'old.bin',sha256:'a'.repeat(64)};state.plan={sha256:state.pkg.sha256,generation:0,port:selectedPort};state.esp={close:async()=>record.push('closed-old-session')};state.items=inventory;state.archive=new Uint8Array(8);filterCatalog();");
     ui.elements.get('artifact').value='0';ui.elements.get('custom-url').value='https://example.test/new.bin';ui.elements.get('bootloader-source').value='https://example.test/boot.zip';ui.elements.get('archive-entry').value='new.bin';
     ui.context.fetch=async()=>{assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);throw new Error('download failed');};
     ui.context.checkedZip=()=>{throw new Error('archive entry failed');};
     ui.elements.get('firmware-file').files=[{name:'new.bin',size:action==='local-size'?65<<20:64,arrayBuffer:async()=>{assert.equal(ui.evaluate('state.pkg'),null);throw new Error('file read failed');}}];
     if(action.startsWith('local-'))await ui.elements.get('firmware-file').onchange();else await ui.elements.get(action).onclick();
-    assert.equal(ui.evaluate('state.pkg'),null,action);assert.equal(ui.evaluate('state.plan'),null,action);assert.equal(ui.evaluate('state.item'),null,action);assert.equal(ui.elements.get('flash').disabled,true,action);assert.equal(ui.elements.get('image-name').textContent,'No image loaded',action);assert.ok(ui.calls.includes('closed-old-session'),action);
-    ui.context.confirm=async()=>{throw new Error('Old image must not reach confirmation');};await ui.elements.get('flash').onclick();assert.match(ui.elements.get('notice').textContent,/Selection changed/);
+    assert.equal(ui.evaluate('state.pkg'),null,action);assert.equal(ui.evaluate('state.plan'),null,action);assert.equal(ui.evaluate('state.item'),null,action);assert.equal(ui.elements.get('flash').disabled,!ui.elements.get('artifact').value,action);assert.equal(ui.elements.get('image-name').textContent,'No image loaded',action);assert.ok(ui.calls.includes('closed-old-session'),action);
+    await assert.rejects(ui.evaluate('flashPreparedFirmware();'),/Selection changed/);
   }
 });
 
@@ -4506,8 +4543,9 @@ async function bootloaderOfferWorkbench({reported='0.11.0-OTAFIX2.4.10',role='co
   const ui=workbench();await Promise.resolve();
   const info={version:'2.4.12',profile:'xiao_nrf52840_ble',hardwareId:'xiao_nrf52',url:'https://example.test/xiao_nrf52840_ble_bootloader-v0.11.0-OTAFIX2.4.12_s140_7.3.0.zip',sha256:'c'.repeat(64),size:64,cached};
   const item=xiaoRepeaterItem({hardware:'Seeed Studio SenseCAP T1000-E',bootloader:[info.url],bootloaderInfo:info});
+  item.role=role==='companion'?'companionFull':'repeater';
   ui.context.inventory=[item];ui.context.selectedPort=ui.port;ui.evaluate('state.items=inventory;state.port=selectedPort;filterCatalog();');
-  for(const [id,value]of [['provider','MeshCore'],['hardware',item.hardware],['role','repeater'],['version',item.version],['artifact','0']])ui.elements.get(id).value=value;
+  for(const [id,value]of [['provider','MeshCore'],['hardware',item.hardware],['role',item.role],['version',item.version],['artifact','0']])ui.elements.get(id).value=value;
   ui.evaluate('updateDownload();');
   const device={role,protocol,model,name:'Test XIAO',catalogRole:role==='companion'?'companionFull':'repeater',publicKey:'11'.repeat(32),version:'v1.18.0.2'};
   ui.context.detectMeshCore=async()=>({...device});
@@ -4519,80 +4557,28 @@ async function bootloaderOfferWorkbench({reported='0.11.0-OTAFIX2.4.10',role='co
   return {...ui,info,item,device,link};
 }
 
-test('the top bootloader action follows step 5, and the separate offer lives under Advanced',()=>{
-  assert.ok(html.indexOf('id="verify-app"')<html.indexOf('id="top-bootloader-update"'));
-  assert.ok(html.indexOf('id="top-bootloader-update"')<html.indexOf('id="advanced-options"'));
-  assert.ok(html.indexOf('id="advanced-options"')<html.indexOf('id="nrf-bootloader-offer"'));
-});
-
-test('the top bootloader action is available before USB for a supported exact repeater or room',async()=>{
-  const ui=workbench();await Promise.resolve();
-  const info={version:'2.4.12',profile:'heltec_t096',url:'https://example.test/t096.zip',sha256:'c'.repeat(64),size:64};
-  const repeater=xiaoRepeaterItem({hardware:'Heltec Mesh Node T096',bootloader:[info.url],bootloaderInfo:info});
-  const room={...repeater,role:'roomServer'};
-  ui.context.inventory=[repeater,room];ui.evaluate('state.items=inventory;filterCatalog();');
-  ui.elements.get('provider').value='MeshCore';ui.elements.get('hardware').value=repeater.hardware;
-  for(const role of ['repeater','roomServer']){
-    ui.elements.get('role').value=role;ui.elements.get('artifact').value='';ui.evaluate('updateDownload();controls();');
-    assert.equal(ui.elements.get('top-bootloader-update').hidden,false,role);
-    assert.equal(ui.elements.get('top-bootloader-update').disabled,false,role);
-    assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.pkg'),null);
-    assert.deepEqual(ui.calls,[]);
-  }
-  for(const role of ['companionFull','sensor','']){
-    ui.elements.get('role').value=role;ui.evaluate('controls();');
-    assert.equal(ui.elements.get('top-bootloader-update').hidden,true,role);
-  }
-  ui.elements.get('role').value='repeater';ui.context.detectedCompanion={role:'companion',catalogRole:'companionFull'};
-  ui.evaluate('state.device=detectedCompanion;controls();');
-  assert.equal(ui.elements.get('top-bootloader-update').hidden,true);
-  ui.evaluate('state.device=null;');ui.elements.get('artifact').value='1';ui.evaluate('controls();');
-  assert.equal(ui.elements.get('top-bootloader-update').hidden,true,'a stale room selection cannot supply a repeater bootloader');
-});
-
-test('the top bootloader action loads only the selected verified bootloader and never flashes',async()=>{
-  const ui=workbench();await Promise.resolve();
-  const info={version:'2.4.12',profile:'heltec_t096',url:'https://example.test/t096.zip',sha256:'c'.repeat(64),size:64};
-  const item=xiaoRepeaterItem({hardware:'Heltec Mesh Node T096',bootloader:[info.url],bootloaderInfo:info});
-  ui.context.inventory=[item];ui.evaluate('state.items=inventory;filterCatalog();');
-  ui.elements.get('provider').value='MeshCore';ui.elements.get('hardware').value=item.hardware;ui.elements.get('role').value='repeater';ui.elements.get('artifact').value='';
-  ui.context.component=fakePackage({name:'t096.zip',kind:'softdevice_bootloader',destructive:true,sha256:info.sha256});
-  ui.context.boundedFetch=async(url,options)=>{ui.calls.push('download:'+url);assert.equal(options.expectedSha256,info.sha256);return new Uint8Array(info.size);};
-  ui.context.hash=()=>info.sha256;ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'bootloader.bin'},{name:'bootloader.dat'}];ui.context.inspectFirmware=()=>ui.context.component;
-  ui.evaluate('updateDownload();controls();');await ui.elements.get('top-bootloader-update').onclick();
-  assert.equal(ui.evaluate('state.pkg.name'),'t096.zip');assert.equal(ui.evaluate('state.item.bootloaderInfo.profile'),'heltec_t096');
-  assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['download:'+info.url]);
-});
-
 test('changing the selected role during bootloader download cannot load stale bytes',async()=>{
   const ui=workbench();await Promise.resolve();
   const info={version:'2.4.12',profile:'heltec_t096',url:'https://example.test/t096.zip',sha256:'c'.repeat(64),size:64};
   const item=xiaoRepeaterItem({hardware:'Heltec Mesh Node T096',bootloader:[info.url],bootloaderInfo:info});
+  item.role='companionFull';
   ui.context.inventory=[item];ui.evaluate('state.items=inventory;filterCatalog();');
-  ui.elements.get('provider').value='MeshCore';ui.elements.get('hardware').value=item.hardware;ui.elements.get('role').value='repeater';ui.elements.get('artifact').value='';
+  ui.elements.get('provider').value='MeshCore';ui.elements.get('hardware').value=item.hardware;ui.elements.get('role').value='companionFull';ui.elements.get('artifact').value='';
   let resume;ui.context.boundedFetch=()=>new Promise(resolve=>{resume=resolve;});
-  ui.evaluate('updateDownload();controls();');const pending=ui.elements.get('top-bootloader-update').onclick();
+  ui.evaluate('updateDownload();controls();');const pending=ui.elements.get('load-bootloader').onclick();
   while(!resume)await new Promise(resolve=>setImmediate(resolve));
-  ui.elements.get('role').value='companionFull';resume(new Uint8Array(info.size));await pending;
+  ui.elements.get('role').value='repeater';resume(new Uint8Array(info.size));await pending;
   assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);
   assert.match(ui.elements.get('notice').textContent,/selected radio or bootloader changed/i);
   assert.deepEqual(ui.calls,[]);
 });
 
-test('a detected companion never receives the automatic post-startup bootloader prompt',async()=>{
-  const ui=await bootloaderOfferWorkbench({role:'companion',protocol:14});
-  ui.context.choose=async()=>{ui.calls.push('unexpected-prompt');return 'prepare';};
-  await ui.evaluate('offerBootloaderAfterStartup()');
-  assert.equal(ui.elements.get('top-bootloader-update').hidden,true);
-  assert.ok(!ui.calls.includes('unexpected-prompt'));
-  assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,false,'the manual offer stays available under Advanced');
-});
 
 test('a read-only nRF52 bootloader query offers the exact board update separately without loading or resetting',async()=>{
-  const ui=await bootloaderOfferWorkbench({reported:'\u001b[32m> get bootloader.ver\r\n> 0.11.0-OTAFIX2.4.10\u001b[0m\r\n'});
+  const ui=await bootloaderOfferWorkbench({role:'companion',reported:'\u001b[32m> get bootloader.ver\r\n> 0.11.0-OTAFIX2.4.10\u001b[0m\r\n'});
   assert.equal(ui.evaluate('state.device.bootloaderVersion'),'0.11.0-OTAFIX2.4.10');assert.equal(ui.evaluate('state.device.architecture'),'nrf52');
   assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,false);assert.equal(ui.elements.get('prepare-bootloader-update').hidden,false);assert.equal(ui.elements.get('prepare-bootloader-update').disabled,false);assert.match(ui.elements.get('nrf-bootloader-status').textContent,/2\.4\.10/);assert.match(ui.elements.get('nrf-bootloader-status').textContent,/2\.4\.12.*separate/i);
-  assert.equal(ui.elements.get('artifact').value,'0');assert.deepEqual(artifactChoices(ui),['0']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['query:get bootloader.ver']);
+  assert.equal(ui.elements.get('artifact').value,'0');assert.deepEqual(artifactChoices(ui),['0']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['binary-query:get bootloader.ver']);
 });
 
 test('XIAO bootloader recommendation follows the connected repeater status, not the shared application image',async()=>{
@@ -4606,7 +4592,7 @@ test('XIAO bootloader recommendation follows the connected repeater status, not 
     ui.context.testLink={command:async command=>{ui.calls.push(command);return command==='get bootloader.ver'?'0.11.0-OTAFIX2.4.10':`BL board=${board} target=${board} name=XIAO_DFU crc=6F9BE280 abi=3 caps=0E | staged:none mid=-- hash=--`;}};
     await ui.evaluate('readApplication(testLink);');ui.evaluate('updateDownload();controls();');
     assert.equal(ui.evaluate('bootloaderItem().bootloaderInfo.profile'),profile);assert.match(ui.elements.get('bootloader-detail').textContent,/not proof of the physical module/i);
-    assert.equal(ui.elements.get('prepare-bootloader-update').hidden,false);assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,['get bootloader.ver','ota bootloader status']);
+    assert.equal(ui.elements.get('prepare-bootloader-update').hidden,true);assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,['get bootloader.ver','ota bootloader status']);
     ui.evaluate('state.port={getInfo:()=>({})};updateDownload();');assert.equal(ui.elements.get('bootloader-source').value,'');
   }
 });
@@ -4625,7 +4611,8 @@ test('the selected Sense bootloader is preserved through download and image insp
   await ui.evaluate('readApplication(testLink);');ui.evaluate('updateDownload();controls();');
   const selected=ui.evaluate('bootloaderItem().bootloaderInfo');ui.context.component=fakePackage({name:new URL(selected.url).pathname.split('/').pop(),kind:'softdevice_bootloader',destructive:true,sha256:selected.sha256});
   ui.context.boundedFetch=async()=>new Uint8Array(selected.size);ui.context.hash=()=>selected.sha256;ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'bootloader.bin'},{name:'bootloader.dat'}];ui.context.inspectFirmware=()=>ui.context.component;
-  await ui.elements.get('prepare-bootloader-update').onclick();assert.equal(ui.evaluate('state.item.bootloaderInfo.profile'),'xiao_nrf52840_ble_sense');assert.equal(ui.evaluate('selectedBootloader(state.pkg).profile'),'xiao_nrf52840_ble_sense');assert.equal(ui.evaluate('state.plan'),null);
+  ui.evaluate('state.finishedFirmware={kind:"temporary-recovery"};controls();');
+  await ui.elements.get('load-bootloader').onclick();assert.equal(ui.evaluate('state.item.bootloaderInfo.profile'),'xiao_nrf52840_ble_sense');assert.equal(ui.evaluate('selectedBootloader(state.pkg).profile'),'xiao_nrf52840_ble_sense');assert.equal(ui.evaluate('state.plan'),null);
 });
 
 test('the optional INFO_UF2 fallback selects Sense only for the matching current DFU port',async()=>{
@@ -4664,7 +4651,7 @@ async function usbModeWorkbench({reply='usb.mode hardware-cdc-jtag',role='common
 
 test('a V4 firmware USB-mode report selects automatic connection without requesting a manual override',async()=>{
   for(const [reply,usbMode,mode] of [['> get usb.mode\r\n> usb.mode hardware-cdc-jtag\r\n','hardware-cdc-jtag','usb_reset'],['usb.mode tinyusb','tinyusb','tinyusb']]){
-    const ui=await usbModeWorkbench({reply});assert.equal(ui.evaluate('state.device.usbMode'),usbMode);assert.equal(ui.evaluate('state.connection.mode'),mode);assert.equal(ui.evaluate('state.connection.source'),'application-report');assert.equal(ui.elements.get('transport-mode').value,'auto');assert.deepEqual(nextHighlight(ui),['prepare']);assert.match(ui.elements.get('connection-summary').textContent,/reports/);assert.deepEqual(ui.calls,['query:get usb.mode']);
+    const ui=await usbModeWorkbench({reply});assert.equal(ui.evaluate('state.device.usbMode'),usbMode);assert.equal(ui.evaluate('state.connection.mode'),mode);assert.equal(ui.evaluate('state.connection.source'),'application-report');assert.equal(ui.elements.get('transport-mode').value,'auto');assert.deepEqual(nextHighlight(ui),['flash']);assert.match(ui.elements.get('connection-summary').textContent,/reports/);assert.deepEqual(ui.calls,['query:get usb.mode']);
   }
 });
 
@@ -4703,7 +4690,7 @@ function historicalUsbMap(usbMode='hardware-cdc-jtag'){
 test('reviewed USB history handles unsupported older firmware using the exact running version, not the replacement',async()=>{
   const map=historicalUsbMap(),version=map.builds[0].version+' (Build: 27-Oct-2026)';
   for(const reply of ['Unknown command','ERROR: not supported',new Error('Optional CLI timed out')]){
-    const ui=await usbModeWorkbench({map,version,reply});assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');assert.equal(ui.evaluate('state.connection.source'),'firmware-map');assert.deepEqual(nextHighlight(ui),['prepare']);assert.deepEqual(ui.calls,['query:get usb.mode']);
+    const ui=await usbModeWorkbench({map,version,reply});assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');assert.equal(ui.evaluate('state.connection.source'),'firmware-map');assert.deepEqual(nextHighlight(ui),['flash']);assert.deepEqual(ui.calls,['query:get usb.mode']);
     ui.elements.get('hardware').value='A different selected replacement board';ui.elements.get('provider').value='MeshCore';ui.evaluate('updateConnectionChoice();');assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');
   }
   for(const version of ['v1.18.0.1-halo-keymind-cascade-dev-99999999','v1.18.0.1-halo-keymind-cascade-dev-observer-03214a16','v1.18.0.1-halo-keym',undefined]){
@@ -4746,7 +4733,7 @@ async function connectionTrialWorkbench({failures=0,disconnect=false,fail=null,m
 
 test('unknown native ESP connection prepares with bounded actual tests after backup, retaining the first working method',async()=>{
   for(const [failures,mode,expected] of [[0,'no_reset',['backup-considered','connect:no_reset','prepare']],[1,'usb_reset',['backup-considered','connect:no_reset','close','connect:usb_reset','prepare']],[2,'no_reset',['backup-considered','connect:no_reset','close','connect:usb_reset','close','tinyusb-handoff','connect:no_reset','prepare']]]){
-    const ui=await connectionTrialWorkbench({failures});assert.deepEqual(nextHighlight(ui),['prepare']);assert.equal(ui.elements.get('connection-options').open,undefined);
+    const ui=await connectionTrialWorkbench({failures});assert.deepEqual(nextHighlight(ui),['flash']);assert.equal(ui.elements.get('connection-options').open,undefined);
     await ui.elements.get('prepare').onclick();assert.deepEqual(ui.calls,expected);assert.equal(ui.evaluate('state.plan.transportMode'),mode);assert.equal(ui.evaluate('state.plan.port'),ui.port);assert.equal(ui.elements.get('transport-mode').value,'auto');assert.deepEqual(nextHighlight(ui),['flash']);assert.match(ui.elements.get('connection-summary').textContent,/verified by ROM/);
   }
 });
@@ -4867,13 +4854,13 @@ test('bootloader reporting distinguishes non-OTAFIX reports from unavailable ver
     [new Error('Optional CLI unavailable'),/could not be verified|unknown/i,false],
     ['OTAFIX2.4.12-preview.1',/preview.*replace the preview/i,true]
   ]){
-    const ui=await bootloaderOfferWorkbench({reported,cached:true});assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,false);assert.equal(ui.elements.get('prepare-bootloader-update').hidden,!offer);assert.match(ui.elements.get('nrf-bootloader-status').textContent,pattern);assert.match(ui.elements.get('nrf-bootloader-status').textContent,/last verified stable/);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.device.publicKey'),'11'.repeat(32));assert.deepEqual(ui.calls,['query:get bootloader.ver']);
+    const ui=await bootloaderOfferWorkbench({role:'companion',reported,cached:true});assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,false);assert.equal(ui.elements.get('prepare-bootloader-update').hidden,!offer);assert.match(ui.elements.get('nrf-bootloader-status').textContent,pattern);assert.match(ui.elements.get('nrf-bootloader-status').textContent,/last verified stable/);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.device.publicKey'),'11'.repeat(32));assert.deepEqual(ui.calls,['binary-query:get bootloader.ver']);
   }
 });
 
 test('bootloader updates need the exact detected nRF52 board and cannot be offered during another workflow',async()=>{
   for(const scenario of ['other-board','unknown-model','no-version-mapping','no-port','dfu','already-bootloader','handoff','recovery','migration','espRecovery','verification','session','plan','package']){
-    const ui=await bootloaderOfferWorkbench();ui.calls.length=0;
+    const ui=await bootloaderOfferWorkbench({role:'companion'});ui.calls.length=0;
     if(scenario==='other-board'){ui.context.other=xiaoRepeaterItem({hardware:'Different nRF52 board',bootloader:[ui.info.url],bootloaderInfo:ui.info});ui.evaluate('state.items.push(other);');ui.elements.get('artifact').value='1';}
     if(scenario==='unknown-model')ui.evaluate("state.device.model='Seeed Xiao-nrf';");
     if(scenario==='no-version-mapping')ui.evaluate('delete state.items[0].bootloaderInfo;');
@@ -4907,7 +4894,7 @@ test('disconnecting during optional bootloader reporting cannot retain version e
 });
 
 test('preparing a recommended nRF52 bootloader only loads the hash-checked ZIP and preserves the selected application',async()=>{
-  const ui=await bootloaderOfferWorkbench();ui.calls.length=0;
+  const ui=await bootloaderOfferWorkbench({role:'companion'});ui.calls.length=0;
   const name=new URL(ui.info.url).pathname.split('/').pop();ui.context.bootPkg=fakePackage({name,kind:'softdevice_bootloader',destructive:true,sha256:ui.info.sha256});
   ui.context.boundedFetch=async url=>{assert.equal(url,ui.info.url);ui.calls.push('download-bootloader');return new Uint8Array(ui.info.size);};ui.context.hash=()=>ui.info.sha256;ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'bootloader.bin'},{name:'bootloader.dat'}];ui.context.inspectFirmware=()=>ui.context.bootPkg;
   await ui.elements.get('prepare-bootloader-update').onclick();
@@ -4926,29 +4913,16 @@ function prepareNrfStartup(ui,{reported='0.11.0-OTAFIX2.4.10',publicKey=ui.devic
   ui.evaluate('state.verification=expected;state.handoff=true;state.pkg=appPkg;');ui.elements.get('already-bootloader').checked=false;ui.calls.length=0;
 }
 
-test('after step 5 verifies a repeater, the top bootloader action remains available',async()=>{
-  const ui=await bootloaderOfferWorkbench({reported:'unknown command'});
-  prepareNrfStartup(ui,{reported:'0.11.0-OTAFIX2.4.12'});
-  await ui.evaluate('verifyApplication();');ui.evaluate('controls();');
-  assert.equal(ui.evaluate('state.verification'),null);
-  assert.equal(ui.elements.get('top-bootloader-update').hidden,false);
-  assert.equal(ui.elements.get('top-bootloader-update').disabled,false);
-  const name=new URL(ui.info.url).pathname.split('/').pop();ui.context.bootPkg=fakePackage({name,kind:'softdevice_bootloader',destructive:true,sha256:ui.info.sha256});
-  ui.context.boundedFetch=async url=>{assert.equal(url,ui.info.url);ui.calls.push('download-bootloader');return new Uint8Array(ui.info.size);};
-  ui.context.hash=()=>ui.info.sha256;ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'bootloader.bin'},{name:'bootloader.dat'}];ui.context.inspectFirmware=()=>ui.context.bootPkg;
-  await ui.elements.get('top-bootloader-update').onclick();
-  assert.ok(ui.calls.includes('download-bootloader'));
-  assert.equal(ui.evaluate('state.pkg'),ui.context.bootPkg);
-  assert.equal(ui.evaluate('state.plan'),null);
-});
 
-test('installing an application that can report bootloader version prompts only after startup is verified',async()=>{
-  const ui=await bootloaderOfferWorkbench({reported:'unknown command'});assert.equal(ui.elements.get('prepare-bootloader-update').hidden,true);
-  prepareNrfStartup(ui);const prompts=[];
-  ui.context.choose=async(title,detail,buttons)=>{prompts.push({title,detail,buttons});ui.calls.push('bootloader-offer');assert.equal(ui.evaluate('state.verification'),null);assert.match(ui.elements.get('notice').textContent,/startup verified/i);return 'later';};
-  ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-component-load');await ui.evaluate('verifyApplication();');
-  assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close','bootloader-offer']);assert.equal(prompts.length,1);assert.match(prompts[0].title,/Bootloader update available/i);assert.match(prompts[0].detail,/2\.4\.10/);assert.match(prompts[0].detail,/2\.4\.12/);assert.match(prompts[0].detail,/application started successfully/i);assert.match(prompts[0].detail,/Backup.*DFU.*confirmation/i);assert.equal(prompts[0].buttons[0][0],'later');assert.equal(prompts[0].buttons[1][0],'prepare');assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.pkg'),ui.context.appPkg);assert.match(ui.elements.get('notice').textContent,/startup verified/i);
-  await ui.evaluate('offerBootloaderAfterStartup();');assert.equal(prompts.length,1,'The same identity/reported version/verified bootloader is only prompted once per page');
+test('repeater startup completes without offering a bootloader update',async()=>{
+  const ui=await bootloaderOfferWorkbench({reported:'unknown command'});
+  prepareNrfStartup(ui);
+  ui.context.choose=async()=>assert.fail('Startup must not open a bootloader prompt');
+  await ui.evaluate('verifyApplication();');ui.evaluate('controls();');
+  assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);
+  assert.equal(ui.evaluate('state.pkg'),ui.context.appPkg);
+  for(const id of ['nrf-bootloader-offer','bootloader-options','dfu-key-options'])assert.equal(ui.elements.get(id).hidden,true,id);
+  assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close']);
 });
 
 test('current, unknown, newer and custom bootloaders do not prompt after successful application startup',async()=>{
@@ -4958,105 +4932,34 @@ test('current, unknown, newer and custom bootloaders do not prompt after success
   }
 });
 
-test('non-OTAFIX startup reports offer a separate bootloader preparation once, without automatically replacing it',async()=>{
-  for(const reported of ['0.4.3','0.11.0','0.9.2-Seeed']){
-    const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui,{reported});
-    ui.context.choose=async(_title,detail)=>{assert.ok(detail.includes(reported));ui.calls.push('offer');return 'later';};
-    ui.context.loadBootloaderFirmware=async()=>{throw Error('Must not load without approval');};
-    await ui.evaluate('verifyApplication();');await ui.evaluate('offerBootloaderAfterStartup();');
-    assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close','offer']);
-    assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.plan'),null);
-  }
-});
-
-test('the post-startup bootloader prompt only prepares after an explicit choice and retains successful application verification on preparation failure',async()=>{
-  for(const failure of [false,true]){
-    const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui);ui.context.choose=async()=>{ui.calls.push('accepted-prepare');return 'prepare';};ui.context.loadBootloaderFirmware=async()=>{ui.calls.push('load-component-only');if(failure)throw Error('Fixture download failure');};
-    if(failure)await assert.rejects(ui.evaluate('verifyApplication();'),/Application startup was verified.*bootloader preparation failed.*Fixture download failure/i);else await ui.evaluate('verifyApplication();');
-    assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close','accepted-prepare','load-component-only']);assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.port'),ui.port);assert.equal(ui.elements.get('artifact').value,'0');
-  }
-});
-
-test('manual startup verification preserves proven application completion on failed component download but never overwrites a newly loaded bootloader',async()=>{
-  for(const failure of [false,true]){
-    const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui);ui.context.choose=async()=> 'prepare';
-    ui.context.bootPkg=fakePackage({name:'new-bootloader.zip',kind:'softdevice_bootloader',destructive:true,sha256:'c'.repeat(64),warnings:['Separate bootloader compatibility must be checked.']});
-    ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'bootloader.bin'},{name:'bootloader.dat'}];ui.context.inspectFirmware=()=>ui.context.bootPkg;
-    ui.context.loadBootloaderFirmware=async()=>{
-      if(failure){ui.evaluate('invalidateFirmwareSelection();');throw Error('Fixture component download unavailable');}
-      await ui.evaluate('loadFirmware(bootPkg.name,new Uint8Array(64));');
-    };
-    await ui.elements.get('verify-app').onclick();
-    assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.port'),ui.port);
-    if(failure){
-      assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);assert.match(ui.elements.get('notice').textContent,/startup was verified.*Separate bootloader preparation failed/i);
-      assert.match(ui.elements.get('progress-label').textContent,/Application startup verified/);assert.match(ui.elements.get('automatic-summary').textContent,/Installed firmware startup verified/);assert.equal(ui.elements.get('reconnect-title').textContent,'Firmware verified');assert.equal(ui.elements.get('prepare').disabled,true);
-    }else{
-      assert.equal(ui.evaluate('state.pkg'),ui.context.bootPkg);assert.equal(ui.evaluate('state.finishedFirmware'),null);assert.match(ui.elements.get('image-warning').textContent,/Separate bootloader compatibility|requires reinstalling/);
-      assert.match(ui.elements.get('progress-label').textContent,/Image validated locally/);assert.match(ui.elements.get('automatic-summary').textContent,/new-bootloader\.zip/);assert.doesNotMatch(ui.elements.get('automatic-summary').textContent,/No further flashing is required/);assert.equal(ui.elements.get('prepare').disabled,false);assert.notEqual(ui.elements.get('reconnect-title').textContent,'Firmware verified');
-    }
-    assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close']);
-  }
-});
-
-test('post-startup bootloader preparation rejects changed evidence or a new pending workflow while the prompt is open',async()=>{
-  for(const change of ['port','generation','board','sha256','url','sha256-in-place','url-in-place','pending-recovery','component']){
-    const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui);ui.context.choose=async()=>{
-      if(change==='port')ui.evaluate('state.port={getInfo:()=>({})};');
-      if(change==='generation')ui.evaluate('state.generation++;');
-      if(change==='board')ui.evaluate("state.device.model='Different nRF52 board';");
-      if(change==='sha256')ui.evaluate("state.items[0]={...state.items[0],bootloaderInfo:{...state.items[0].bootloaderInfo,sha256:'d'.repeat(64)}};");
-      if(change==='url')ui.evaluate("state.items[0]={...state.items[0],bootloaderInfo:{...state.items[0].bootloaderInfo,url:'https://example.test/replaced-bootloader.zip'}};");
-      if(change==='sha256-in-place')ui.evaluate("state.items[0].bootloaderInfo.sha256='d'.repeat(64);");
-      if(change==='url-in-place')ui.evaluate("state.items[0].bootloaderInfo.url='https://example.test/replaced-bootloader.zip';");
-      if(change==='pending-recovery')ui.evaluate("state.espRecovery={sha256:'d'.repeat(64),mac:'aa:bb:cc:dd:ee:ff'};");
-      if(change==='component'){ui.context.component=fakePackage({kind:'softdevice_bootloader',destructive:true});ui.evaluate('state.pkg=component;');}
-      return 'prepare';
-    };ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-component-load');
-    await assert.rejects(ui.evaluate('verifyApplication();'),/device or verified bootloader changed/i,change);assert.equal(ui.evaluate('state.verification'),null,change);assert.ok(!ui.calls.includes('unexpected-component-load'),change);assert.equal(ui.evaluate('state.plan'),null,change);
-  }
-});
-
 test('a pending ESP write blocks stale nRF52 application verification before opening USB or offering another image',async()=>{
   const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui);ui.context.pendingEsp={sha256:'d'.repeat(64),mac:'aa:bb:cc:dd:ee:ff',name:'interrupted.bin'};ui.evaluate('state.espRecovery=pendingEsp;');
   const originalPackage=ui.evaluate('state.pkg'),originalVerification=ui.evaluate('state.verification');ui.context.choose=async()=>{ui.calls.push('unexpected-offer');return 'prepare';};ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-image-load');
   await assert.rejects(ui.evaluate('verifyApplication();'),/pending write recovery/i);assert.deepEqual(ui.calls,[]);assert.equal(ui.evaluate('state.verification'),originalVerification);assert.equal(ui.evaluate('state.pkg'),originalPackage);assert.equal(ui.evaluate('state.espRecovery'),ui.context.pendingEsp);assert.equal(ui.evaluate('state.port'),ui.port);
 });
 
-test('direct post-startup bootloader offers cannot supersede pending ESP recovery or a loaded component',async()=>{
-  for(const scenario of ['esp-recovery','component']){
-    const ui=await bootloaderOfferWorkbench();ui.calls.length=0;
-    if(scenario==='esp-recovery')ui.evaluate("state.espRecovery={sha256:'d'.repeat(64),mac:'aa:bb:cc:dd:ee:ff'};");
-    else{ui.context.component=fakePackage({kind:'softdevice_bootloader',destructive:true});ui.evaluate('state.pkg=component;');}
-    const originalPackage=ui.evaluate('state.pkg'),originalRecovery=ui.evaluate('state.espRecovery');ui.context.choose=async()=>{ui.calls.push('unexpected-offer');return 'prepare';};ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-image-load');
-    await ui.evaluate('offerBootloaderAfterStartup();');assert.deepEqual(ui.calls,[],scenario);assert.equal(ui.evaluate('state.pkg'),originalPackage,scenario);assert.equal(ui.evaluate('state.espRecovery'),originalRecovery,scenario);
-  }
-});
 
 test('an application identity mismatch never reaches the optional bootloader update prompt',async()=>{
   const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui,{publicKey:'22'.repeat(32)});ui.context.choose=async()=>ui.calls.push('unexpected-offer');ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-load');
   await assert.rejects(ui.evaluate('verifyApplication();'),/identity differs/i);assert.ok(ui.evaluate('state.verification'));assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-close']);
 });
 
-test('numbered backup/prepare labels survive control refreshes and install-mode changes without replacing button children',async()=>{
-  const ui=workbench();await Promise.resolve();const ariaWrites=[];
-  for(const id of ['select-port','prepare','flash'])Object.defineProperty(ui.elements.get(id),'textContent',{configurable:true,get:()=>'',set(){throw Error('Replacing a primary button would delete its step number');}});
-  ui.elements.get('prepare').setAttribute=(name,value)=>ariaWrites.push([name,value]);
-  ui.evaluate('controls();');assert.match(ui.elements.get('prepare-label').textContent,/Backup\s*&\s*prepare update/i);
-  await ui.evaluate("setInstallMode('install');");assert.match(ui.elements.get('prepare-label').textContent,/Backup\s*&\s*prepare install/i);
-  await ui.evaluate("setInstallMode('update');");assert.match(ui.elements.get('prepare-label').textContent,/Backup\s*&\s*prepare update/i);
-  assert.ok(ariaWrites.some(([name,value])=>name==='aria-label'&&/Step 3: Backup and prepare install/i.test(value)));assert.ok(ariaWrites.some(([name,value])=>name==='aria-label'&&/Step 3: Backup and prepare update/i.test(value)));
+test('the primary action reports erase when the advanced install mode is selected',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.evaluate('controls();');assert.equal(ui.elements.get('flash-label').textContent,'Review & flash');
+  await ui.evaluate("setInstallMode('install');");assert.equal(ui.elements.get('flash-label').textContent,'Review erase & install');
+  await ui.evaluate("setInstallMode('update');");assert.equal(ui.elements.get('flash-label').textContent,'Review & flash');
   assert.deepEqual(ui.calls,[]);
 });
 
 test('step guidance describes the next action from UI state without authorizing USB or claiming backup success',async()=>{
   const cases=[
-    {state:'',patterns:[/step\s*1/i]},
-    {state:'state.port=selectedPort;',patterns:[/firmware|build/i,/step\s*2/i]},
-    {state:'state.port=selectedPort;state.pkg=pkg;',patterns:[/step\s*3/i,/backup|prepare/i]},
-    {state:'state.port=selectedPort;state.pkg=pkg;state.plan={prepared:true};',patterns:[/step\s*4/i,/review|flash/i]},
-    {state:'state.handoff=true;',patterns:[/step\s*1/i,/step\s*3/i,/same/i]},
-    {state:"state.recovery={sha256:pkg.sha256,phase:'reselect-dfu',eraseComplete:true};",patterns:[/step\s*1/i,/step\s*3/i,/same/i]},
+    {state:'',patterns:[/choose.*USB/i]},
+    {state:'state.port=selectedPort;',patterns:[/firmware|build/i]},
+    {state:'state.port=selectedPort;state.pkg=pkg;',patterns:[/review|flash/i]},
+    {state:'state.port=selectedPort;state.pkg=pkg;state.plan={prepared:true};',patterns:[/review/i]},
+    {state:'state.handoff=true;',patterns:[/same radio/i]},
+    {state:"state.recovery={sha256:pkg.sha256,phase:'reselect-dfu',eraseComplete:true};",patterns:[/same radio/i]},
     {state:'state.port=selectedPort;state.pkg=pkg;state.verification={sha256:pkg.sha256};',patterns:[/verif|startup|application/i]},
     {state:'state.port=selectedPort;state.pkg=pkg;state.plan={written:true};',patterns:[/verif|start|reset/i]},
     {state:'state.busy=true;',patterns:[/connect|running|working|progress/i]}
@@ -5068,21 +4971,6 @@ test('step guidance describes the next action from UI state without authorizing 
   }
 });
 
-test('four-step guidance keeps mode selection at 2, backup at 3 and final confirmation at 4',async()=>{
-  const ui=workbench();await Promise.resolve();ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage();
-  ui.evaluate('state.port=selectedPort;controls();');
-  assert.match(ui.elements.get('step-guidance').textContent,/step\s*2/i);
-  assert.match(ui.elements.get('step-guidance').textContent,/update|install|installation/i);
-  for(const mode of ['update','install']){
-    ui.context.mode=mode;ui.evaluate('state.installMode=mode;state.pkg=pkg;state.plan=null;controls();');
-    const backup=ui.elements.get('step-guidance').textContent;
-    assert.match(backup,/step\s*3/i);assert.match(backup,/backup|prepare/i);assert.doesNotMatch(backup,/step\s*2\s*:\s*backup/i);
-    ui.evaluate('state.plan={prepared:true};controls();');
-    const flash=ui.elements.get('step-guidance').textContent;
-    assert.match(flash,/step\s*4/i);assert.match(flash,/review|flash/i);assert.match(flash,/confirm/i);
-  }
-  assert.deepEqual(ui.calls,[]);
-});
 
 async function skipBackupWorkbench({catalogOnly=false,runtime=false,architecture='nrf52'}={}){
   const ui=workbench();await Promise.resolve();serialMock(ui);ui.context.selectedPort=ui.port;
@@ -5091,10 +4979,10 @@ async function skipBackupWorkbench({catalogOnly=false,runtime=false,architecture
   ui.context.fixtureArchitecture=architecture;ui.evaluate('state.items=inventory;state.port=selectedPort;state.device={model:"Sample radio",role:"common-cli",architecture:fixtureArchitecture};state.portLabelEvidence={port:state.port,device:state.device};');
   if(catalogOnly){ui.elements.get('artifact').value='0';ui.context.downloadFirmwareBytes=async()=>{ui.calls.push('download');return new Uint8Array(64);};ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'application.bin'},{name:'application.dat'}];ui.context.inspectFirmware=()=>{ui.calls.push('validate-image');return ui.context.pkg;};}
   else ui.evaluate('state.pkg=pkg;');
-  ui.elements.get('transport-mode').value=architecture==='esp32'?'no_reset':'nrf52';ui.elements.get('auto-backup').checked=true;ui.elements.get('skip-backup').checked=true;
+  ui.elements.get('transport-mode').value=architecture==='esp32'?'no_reset':'nrf52';ui.elements.get('skip-backup').checked=true;
   if(!runtime&&architecture==='nrf52'){ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0044});ui.elements.get('already-bootloader').checked=true;}
   ui.context.captureBackup=async()=>{throw Error('Explicit skip must not capture a backup');};
-  ui.context.confirm=async(_title,_detail,warning,token,options)=>{if(token!=='SAME DEVICE')assert.match(warning,/chose to skip backup/i);ui.calls.push('confirm:'+token);return true;};
+  ui.context.confirm=async(_title,_detail,warning,token,options)=>{if(token!=='SAME DEVICE')assert.match(warning,/No new settings backup was saved/i);ui.calls.push('confirm:'+token);return true;};
   ui.context.flashNrf=async(_link,pkg)=>ui.calls.push(pkg.erase?'write-erase':'write-final');
   ui.context.touch1200=async(port,mode)=>{assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('enter-dfu');};
   if(architecture==='esp32')ui.context.EspSession=class{async connect(mode){assert.equal(mode,'no_reset');ui.calls.push('inspect-chip');return {chip:'ESP32-S3',mac:'aa:bb:cc:dd:ee:ff',flashBytes:4<<20};}async prepare(pkg){ui.calls.push('validate-plan');return {sha256:pkg.sha256,addresses:[0x10000],mac:'aa:bb:cc:dd:ee:ff'};}async flash(){ui.calls.push('write-final');}async close(){ui.calls.push('close-rom');}};
@@ -5110,7 +4998,7 @@ async function meshtasticDirectWorkbench(options={}){
 
 test('Meshtastic hides unavailable backup controls and highlights step 4 without changing the manual skip preference',async()=>{
   const ui=await meshtasticWorkbench();await ui.elements.get('select-port').onclick();
-  assert.equal(ui.elements.get('prepare').hidden,true);assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('skip-backup-option').hidden,true);assert.equal(ui.elements.get('skip-backup').checked,false);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);assert.match(ui.elements.get('step-guidance').textContent,/^Step 4:/);assert.doesNotMatch(ui.elements.get('workflow-guidance').textContent,/Step 3|choose.*skip/i);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['chooser','open','close']);
+  assert.equal(ui.elements.get('prepare').hidden,true);assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('skip-backup-option').hidden,true);assert.equal(ui.elements.get('skip-backup').checked,false);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);assert.match(ui.elements.get('step-guidance').textContent,/Review your selection/i);assert.doesNotMatch(ui.elements.get('workflow-guidance').textContent,/Step 3|choose.*skip/i);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['chooser','open','close']);
   await ui.evaluate("setInstallMode('update');");assert.equal(ui.elements.get('prepare').hidden,true);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);
 });
 
@@ -5133,7 +5021,7 @@ test('Meshtastic direct preparation stops on invalid firmware, missing erase uti
 });
 
 test('Meshtastic keeps step 4 across nRF52 runtime-to-DFU handoff without automatically writing',async()=>{
-  const ui=await meshtasticDirectWorkbench({runtime:true});await ui.elements.get('flash').onclick();assert.deepEqual(ui.calls,['enter-dfu']);assert.equal(ui.evaluate('state.backupApproved.sourceFirmware'),'meshtastic');assert.equal(ui.evaluate('state.port'),null);assert.match(ui.elements.get('step-guidance').textContent,/Step 1.*step 4/i);assert.equal(ui.elements.get('prepare').hidden,true);
+  const ui=await meshtasticDirectWorkbench({runtime:true});await ui.elements.get('flash').onclick();assert.deepEqual(ui.calls,['enter-dfu']);assert.equal(ui.evaluate('state.backupApproved.sourceFirmware'),'meshtastic');assert.equal(ui.evaluate('state.port'),null);assert.match(ui.elements.get('step-guidance').textContent,/same radio.*new USB port/i);assert.equal(ui.elements.get('prepare').hidden,true);
   ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0044});await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);assert.ok(!ui.calls.includes('write-final'));await ui.elements.get('flash').onclick();assert.equal(ui.calls.filter(call=>call==='write-final').length,1);assert.equal(ui.calls.filter(call=>call==='enter-dfu').length,1);assert.ok(ui.calls.indexOf('confirm:SAME DEVICE')<ui.calls.indexOf('confirm:FLASH'));assert.equal(ui.elements.get('skip-backup').checked,false);
 });
 
@@ -5147,20 +5035,20 @@ test('Meshtastic erase and final application writes each retain consent, with a 
 test('only explicitly marked Meshtastic recovery keeps direct step 4 after reload, never a model-name guess',async()=>{
   for(const marked of [true,false]){
     const recovery={sha256:'a'.repeat(64),name:'sample.zip',deviceModel:'Meshtastic hardware 9',eraseComplete:true,...(marked?{sourceFirmware:'meshtastic'}:{})},ui=workbench({recovery});await Promise.resolve();serialMock(ui);ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage({name:'sample.zip'});ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0044});ui.elements.get('transport-mode').value='nrf52';ui.context.confirm=async()=>true;await ui.elements.get('select-port').onclick();ui.evaluate('state.pkg=pkg;controls();');
-    assert.equal(ui.elements.get('prepare').hidden,marked);assert.equal(ui.elements.get('skip-backup-option').hidden,marked);assert.equal(ui.elements.get('flash').disabled,!marked);assert.equal(ui.evaluate('state.device'),null);assert.equal(ui.elements.get('skip-backup').checked,false);assert.deepEqual(ui.calls,['chooser']);
+    assert.equal(ui.elements.get('prepare').hidden,marked);assert.equal(ui.elements.get('skip-backup-option').hidden,marked);assert.equal(ui.elements.get('flash').disabled,false);assert.equal(ui.evaluate('state.device'),null);assert.equal(ui.elements.get('skip-backup').checked,false);assert.deepEqual(ui.calls,['chooser']);
   }
 });
 
 test('connecting a MeshCore node after Meshtastic restores the normal backup path',async()=>{
   const ui=await meshtasticWorkbench();await ui.elements.get('select-port').onclick();const nextPort={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x4405})};ui.context.navigator.serial.requestPort=async()=>nextPort;ui.context.detectApplication=async()=>({firmwareFamily:'meshcore',role:'companion',model:'Heltec T114',protocol:13,publicKey:'11'.repeat(32)});await ui.elements.get('select-port').onclick();
-  assert.equal(ui.elements.get('prepare').hidden,false);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('skip-backup-option').hidden,false);assert.equal(ui.elements.get('skip-backup').checked,false);assert.equal(ui.elements.get('flash').disabled,true);assert.deepEqual(nextHighlight(ui),['prepare']);assert.match(ui.elements.get('workflow-guidance').textContent,/Step 3/);assert.equal(ui.evaluate('state.pkg'),null);
+  assert.equal(ui.elements.get('prepare').hidden,false);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('skip-backup-option').hidden,false);assert.equal(ui.elements.get('skip-backup').checked,false);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);assert.match(ui.elements.get('workflow-guidance').textContent,/automatically backs up supported radios/);assert.equal(ui.evaluate('state.pkg'),null);
 });
 
 test('skip backup is opt-in and enables step 4 without requiring step 3',async()=>{
   const ui=await skipBackupWorkbench();ui.elements.get('skip-backup').checked=false;ui.evaluate('controls();');
-  assert.equal(ui.elements.get('flash').disabled,true);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('skip-backup-warning').hidden,true);
+  assert.equal(ui.elements.get('flash').disabled,false);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('skip-backup-warning').hidden,true);
   ui.elements.get('skip-backup').checked=true;await ui.elements.get('skip-backup').onchange();
-  assert.equal(ui.elements.get('flash').disabled,false);assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('skip-backup-warning').hidden,false);assert.match(ui.elements.get('step-guidance').textContent,/Step 4.*without backup/);assert.equal(ui.elements.get('auto-backup').checked,true);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,[]);
+  assert.equal(ui.elements.get('flash').disabled,false);assert.equal(ui.elements.get('prepare').disabled,true);assert.equal(ui.elements.get('skip-backup-warning').hidden,false);assert.match(ui.elements.get('step-guidance').textContent,/Review your selection/);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,[]);
   const fresh=workbench();assert.equal(fresh.elements.get('skip-backup').checked,false);
 });
 
@@ -5176,7 +5064,7 @@ test('direct step 4 downloads and validates selected firmware before no-backup c
 test('skip backup still requires final confirmation and cleans its operation flag on cancellation or errors',async()=>{
   for(const outcome of ['cancel','invalid-image','hash','missing-target']){
     const ui=await skipBackupWorkbench({catalogOnly:outcome==='invalid-image'});
-    if(outcome==='cancel')ui.context.confirm=async(_title,_detail,warning,token)=>{assert.equal(token,'FLASH');assert.match(warning,/No new logical backup was created/);return false;};
+    if(outcome==='cancel')ui.context.confirm=async(_title,_detail,warning,token)=>{assert.equal(token,'FLASH');assert.match(warning,/No new settings backup was saved/);return false;};
     if(outcome==='invalid-image')ui.context.inspectFirmware=()=>{throw Error('Invalid firmware fixture');};
     if(outcome==='hash')ui.elements.get('expected-sha').value='b'.repeat(64);
     if(outcome==='missing-target')ui.evaluate('state.port=null;');
@@ -5186,7 +5074,7 @@ test('skip backup still requires final confirmation and cleans its operation fla
 
 test('direct step 4 stops at DFU handoff and resumes only after an explicit same-radio selection and click',async()=>{
   const ui=await skipBackupWorkbench({runtime:true});await ui.elements.get('flash').onclick();
-  assert.deepEqual(ui.calls,['enter-dfu']);assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.skipBackupForOperation'),false);assert.equal(ui.elements.get('skip-backup').checked,true);assert.match(ui.elements.get('step-guidance').textContent,/Step 1.*Step 4/i);
+  assert.deepEqual(ui.calls,['enter-dfu']);assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.skipBackupForOperation'),false);assert.equal(ui.elements.get('skip-backup').checked,true);assert.match(ui.elements.get('step-guidance').textContent,/same radio.*USB port/i);
   ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0044});await ui.elements.get('select-port').onclick();
   assert.equal(ui.elements.get('skip-backup').checked,true);assert.equal(ui.elements.get('flash').disabled,false);assert.ok(!ui.calls.includes('write-final'));
   await ui.elements.get('flash').onclick();assert.equal(ui.calls.filter(call=>call==='enter-dfu').length,1);assert.equal(ui.calls.filter(call=>call==='write-final').length,1);assert.ok(ui.calls.indexOf('confirm:SAME DEVICE')<ui.calls.indexOf('confirm:FLASH'));assert.equal(ui.evaluate('state.skipBackupForOperation'),false);
@@ -5221,13 +5109,19 @@ test('unrelated radio, image and installation selections clear skip intent but i
   }
 });
 
-test('without skip opt-in step 4 cannot prepare or download an unprepared image',async()=>{
-  const ui=await skipBackupWorkbench({catalogOnly:true});ui.elements.get('skip-backup').checked=false;await ui.elements.get('flash').onclick();assert.deepEqual(ui.calls,[]);assert.match(ui.elements.get('notice').textContent,/Selection changed/);assert.equal(ui.evaluate('state.skipBackupForOperation'),false);
+test('the primary flash action prepares a catalog image and requires final consent after backup',async()=>{
+  const ui=await skipBackupWorkbench({catalogOnly:true,architecture:'esp32'});
+  ui.elements.get('skip-backup').checked=false;
+  ui.context.ensureBackup=async()=>ui.calls.push('backup-reviewed');
+  ui.context.confirm=async(_title,_detail,_warning,token)=>{ui.calls.push('confirm:'+token);return false;};
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(ui.calls,['download','validate-image','backup-reviewed','inspect-chip','validate-plan','confirm:FLASH']);
+  assert.equal(ui.evaluate('state.skipBackupForOperation'),false);
 });
 
 test('changing the skip choice invalidates an old preparation without resetting the radio',async()=>{
   const ui=await skipBackupWorkbench();ui.context.record=ui.calls;ui.evaluate('state.plan={generation:state.generation,port:state.port,sha256:state.pkg.sha256};state.backupApproved={sha256:state.pkg.sha256,port:state.port};state.esp={close:async()=>record.push("close-inspection")};');
-  ui.elements.get('skip-backup').checked=false;await ui.elements.get('skip-backup').onchange();assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.elements.get('flash').disabled,true);assert.equal(ui.elements.get('prepare').disabled,false);assert.deepEqual(ui.calls,['close-inspection']);
+  ui.elements.get('skip-backup').checked=false;await ui.elements.get('skip-backup').onchange();assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.elements.get('flash').disabled,false);assert.equal(ui.elements.get('prepare').disabled,false);assert.deepEqual(ui.calls,['close-inspection']);
 });
 
 test('unfinished preparation returns and failed writes cannot leak skip scope or repeat a transferred plan',async()=>{
@@ -5277,8 +5171,8 @@ test('a required firmware-build choice is highlighted and revealed without choos
   const highlights=[],aria=[];ui.elements.get('artifact-field').classList.toggle=(name,value)=>highlights.push([name,value]);ui.elements.get('artifact').setAttribute=(name,value)=>aria.push([name,value]);
   ui.elements.get('artifact').focus=()=>{throw Error('A required choice must not steal keyboard focus');};
   ui.evaluate('state.items=inventory;state.port=selectedPort;filterCatalog();');ui.elements.get('hardware').value=v4Item.hardware;ui.elements.get('firmware-choices').open=false;ui.evaluate('controls();');
-  assert.deepEqual(highlights.at(-1),['choice-required',true]);assert.ok(aria.some(([name,value])=>name==='aria-required'&&value==='true'));assert.equal(ui.elements.get('artifact-required').hidden,false);assert.equal(ui.elements.get('artifact-choice-hint').hidden,false);assert.equal(ui.elements.get('firmware-choices').open,true);
-  assert.ok(aria.some(([name,value])=>name==='aria-label'&&value==='Step 2.5: Firmware build'));assert.match(ui.elements.get('step-guidance').textContent,/^Step 2\.5:/);
+  assert.deepEqual(highlights.at(-1),['choice-required',true]);assert.ok(aria.some(([name,value])=>name==='aria-required'&&value==='true'));assert.equal(ui.elements.get('artifact-choice-hint').hidden,false);assert.equal(ui.elements.get('firmware-choices').open,true);
+  assert.match(ui.elements.get('step-guidance').textContent,/Choose a firmware build/);
   assert.equal(ui.elements.get('artifact').value,'');assert.equal(ui.elements.get('prepare').disabled,true);assert.deepEqual(ui.calls,[]);
 });
 
@@ -5287,9 +5181,9 @@ test('selecting a firmware build clears the highlight immediately and clearing t
   ui.elements.get('hardware').value=v4Item.hardware;
   const highlights=[],aria=[],removed=[];ui.elements.get('artifact-field').classList.toggle=(name,value)=>highlights.push([name,value]);ui.elements.get('artifact').setAttribute=(name,value)=>aria.push([name,value]);ui.elements.get('artifact').removeAttribute=name=>removed.push(name);
   ui.elements.get('artifact').value='0';await ui.elements.get('artifact').onchange();
-  assert.deepEqual(highlights.at(-1),['choice-required',false]);assert.deepEqual(aria.at(-1),['aria-required','false']);assert.equal(ui.elements.get('artifact-choice-hint').hidden,true);assert.equal(ui.elements.get('artifact-required').hidden,true);assert.equal(ui.elements.get('prepare').disabled,false);
-  assert.ok(removed.includes('aria-label'));assert.match(ui.elements.get('step-guidance').textContent,/^Step 3:/);assert.doesNotMatch(ui.elements.get('step-guidance').textContent,/Step 2\.5/);
-  ui.elements.get('artifact').value='';await ui.elements.get('artifact').onchange();assert.deepEqual(highlights.at(-1),['choice-required',true]);assert.match(ui.elements.get('step-guidance').textContent,/^Step 2\.5:/);assert.equal(ui.elements.get('prepare').disabled,true);assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(highlights.at(-1),['choice-required',false]);assert.deepEqual(aria.at(-1),['aria-required','false']);assert.equal(ui.elements.get('artifact-choice-hint').hidden,true);assert.equal(ui.elements.get('prepare').disabled,false);
+  assert.match(ui.elements.get('step-guidance').textContent,/Review your selection/);assert.doesNotMatch(ui.elements.get('step-guidance').textContent,/Step 2\.5/);
+  ui.elements.get('artifact').value='';await ui.elements.get('artifact').onchange();assert.deepEqual(highlights.at(-1),['choice-required',true]);assert.match(ui.elements.get('step-guidance').textContent,/Choose a firmware build/);assert.equal(ui.elements.get('prepare').disabled,true);assert.deepEqual(ui.calls,[]);
 });
 
 test('build highlights do not claim a choice is needed for custom images, idle pages or pending device flows',async()=>{
@@ -5306,7 +5200,7 @@ test('build highlights do not claim a choice is needed for custom images, idle p
     if(scenario==='handoff')ui.evaluate('state.handoff=true;');
     if(scenario==='approval')ui.evaluate('state.migrationApproval={};');
     const highlights=[];ui.elements.get('artifact-field').classList.toggle=(name,value)=>highlights.push([name,value]);ui.elements.get('firmware-choices').open=false;ui.evaluate('updateArtifactChoiceHighlight();');
-    assert.deepEqual(highlights.at(-1),['choice-required',false],scenario);assert.equal(ui.elements.get('artifact-choice-hint').hidden,true,scenario);assert.equal(ui.elements.get('artifact-required').hidden,true,scenario);assert.equal(ui.elements.get('firmware-choices').open,false,scenario);assert.deepEqual(ui.calls,[],scenario);
+    assert.deepEqual(highlights.at(-1),['choice-required',false],scenario);assert.equal(ui.elements.get('artifact-choice-hint').hidden,true,scenario);assert.equal(ui.elements.get('firmware-choices').open,false,scenario);assert.deepEqual(ui.calls,[],scenario);
   }
 });
 
@@ -5337,7 +5231,8 @@ async function migrationWorkbench({uart=true,externalUart=false,accepted=true,pu
   ui.port.getInfo=()=>uart||externalUart?{usbVendorId:0x10c4,usbProductId:0xea60}:{usbVendorId:0x303a,usbProductId:0x1001};
   ui.elements.get('transport-mode').value=uart||externalUart?'default_reset':'no_reset';ui.elements.get('auto-finish').checked=autoFinish;
   ui.evaluate('state.pkg=pkg;state.port=selectedPort;state.device=originalDevice;');
-  ui.context.choose=async()=>{ui.calls.push('backup-considered');return 'skip';};
+  ui.context.captureBackup=async()=>{ui.context.backupFixture={archive:{payload:{}},coverage:{notIncludedText:'Fixture coverage.'},port:ui.evaluate('state.port')};ui.evaluate('state.backup=backupFixture;');return ui.context.backupFixture;};
+  ui.context.choose=async()=>{ui.calls.push('backup-considered');return 'continue';};
   ui.context.confirm=async(title,detail,warning,token)=>{prompts.push({title,detail,warning,token});ui.calls.push('confirm:'+token);return accepted;};
   ui.context.waitForMigration=async(_link,mac)=>{assert.equal(mac,fixture.mac);ui.calls.push('uart-settled');if(faults.wait)throw faults.wait;};
   ui.context.detectMeshCore=async()=>{ui.calls.push('detect-application');return faults.device||device;};
