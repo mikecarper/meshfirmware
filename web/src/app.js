@@ -828,8 +828,8 @@ function controls() {
   $('verify-app').hidden=!state.verification&&!canVerifyWadameshProfile();
   $('fetch-firmware').disabled ||= !$('artifact').value;
   $('load-bootloader').disabled ||= !$('bootloader-source').value;
-  const keyTemplate = bootloaderItem()?.bootloaderInfo?.keyTemplate;
-  $('dfu-key-options').hidden = !showBootloaderTools() || (!keyTemplate && state.pkg?.architecture !== 'nrf52');
+  const board = bootloaderItem(), keyTemplate = board?.bootloaderInfo?.keyTemplate;
+  $('dfu-key-options').hidden = !showBootloaderTools(board) || (!keyTemplate && state.pkg?.architecture !== 'nrf52');
   for (const id of ['dfu-key-install', 'dfu-key-recover']) $(id).disabled ||= !keyTemplate || continuingDeviceFlow();
   $('dfu-key-sign').disabled ||= state.pkg?.kind !== 'application' || state.pkg.erase
     || state.pkg.dfuVersion !== 0.5 || continuingDeviceFlow();
@@ -2794,8 +2794,11 @@ function bootloaderItem(){
   if(running&&file&&running!==file)return null;
   return xiaoBootloaderItem({item,snapshot:state.bootloaderCatalog,profile:running||file});
 }
-function showBootloaderTools(){
+function showBootloaderTools(board){
   if(state.finishedFirmware?.kind==='temporary-recovery')return true;
+  // Advanced tools follow the verified board match. The shortcut calls this
+  // without a board because its automatic backup and restore require Companion.
+  if(board?.architecture==='nrf52'&&board.bootloaderInfo)return true;
   const device=state.device||(!state.port?state.bluetooth?.device:null);
   const artifact=$('artifact').value;
   const role=$('role').value||(artifact&&state.items[Number(artifact)]?.role);
@@ -2859,7 +2862,7 @@ function updateBootloaderBackupPanel(){
 }
 function updateBootloaderOffer(){
   updateBootloaderBackupPanel();
-  $('bootloader-options').hidden=!showBootloaderTools();
+  $('bootloader-options').hidden=!showBootloaderTools(bootloaderItem());
   const context=bootloaderUpdateContext(),panel=$('nrf-bootloader-offer'),button=$('prepare-bootloader-update');
   panel.hidden=!context||!!state.bootloaderBackup;button.hidden=true;button.disabled=true;if(panel.hidden)return;
   const {info,assessment:a}=context,reference=`${info.cached?'last verified stable':'stable'} OTAFIX ${info.version}`;
@@ -3035,7 +3038,7 @@ for(const id of ['radio-defaults-enabled',...radioDefaultsFields,'media-mesh-pre
 $('bootloader-source').onchange=controls;
 async function loadBootloaderFirmware(){
   const url=$('bootloader-source').value,source=bootloaderItem(),item=source?{...source,bootloader:[...(source.bootloader||[])],...(source.bootloaderInfo?{bootloaderInfo:{...source.bootloaderInfo}}:{})}:null,info=item?.bootloaderInfo;
-  if(!showBootloaderTools())fail('Bootloader updates are unavailable for the selected role.');
+  if(!showBootloaderTools(item))fail('Choose exact hardware with a verified bootloader for this firmware role.');
   const port=state.port,device=state.device;
   const selection=['provider','hardware','role','artifact'].map(id=>$(id).value);
   await clearFirmwareSelection();

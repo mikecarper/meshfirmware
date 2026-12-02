@@ -4589,10 +4589,10 @@ test('nRF52 firmware choices contain only the two application profiles in both U
   assert.deepEqual(ui.calls,[]);
 });
 
-async function bootloaderOfferWorkbench({reported='0.11.0-OTAFIX2.4.10',role='common-cli',protocol=14,model='Seeed Tracker T1000-E',cached=false}={}){
+async function bootloaderOfferWorkbench({reported='0.11.0-OTAFIX2.4.10',role='common-cli',protocol=14,model='Seeed Tracker T1000-E',hardware='Seeed Studio SenseCAP T1000-E',cached=false,bootloaderInfo={}}={}){
   const ui=workbench();await Promise.resolve();
-  const info={version:'2.4.12',profile:'xiao_nrf52840_ble',hardwareId:'xiao_nrf52',url:'https://example.test/xiao_nrf52840_ble_bootloader-v0.11.0-OTAFIX2.4.12_s140_7.3.0.zip',sha256:'c'.repeat(64),size:64,cached};
-  const item=xiaoRepeaterItem({hardware:'Seeed Studio SenseCAP T1000-E',bootloader:[info.url],bootloaderInfo:info});
+  const info={version:'2.4.12',profile:'xiao_nrf52840_ble',hardwareId:'xiao_nrf52',url:'https://example.test/xiao_nrf52840_ble_bootloader-v0.11.0-OTAFIX2.4.12_s140_7.3.0.zip',sha256:'c'.repeat(64),size:64,cached,...bootloaderInfo};
+  const item=xiaoRepeaterItem({hardware,bootloader:[info.url],bootloaderInfo:info});
   item.role=role==='companion'?'companionFull':'repeater';
   ui.context.inventory=[item];ui.context.selectedPort=ui.port;ui.evaluate('state.items=inventory;state.port=selectedPort;filterCatalog();');
   for(const [id,value]of [['provider','MeshCore'],['hardware',item.hardware],['role',item.role],['version',item.version],['artifact','0']])ui.elements.get(id).value=value;
@@ -5044,14 +5044,23 @@ function prepareNrfStartup(ui,{reported='0.11.0-OTAFIX2.4.10',publicKey=ui.devic
 }
 
 
-test('repeater startup completes without offering a bootloader update',async()=>{
-  const ui=await bootloaderOfferWorkbench({reported:'unknown command'});
+test('T096 Repeater exposes both advanced bootloader options without a startup prompt',async()=>{
+  const ui=await bootloaderOfferWorkbench({reported:'unknown command',model:'Heltec T096',hardware:'Heltec Mesh Node T096',bootloaderInfo:{
+    version:'2.4.13',profile:'heltec_t096',hardwareId:'Heltec_t096',url:'https://example.test/t096-bootloader.zip',
+    keyTemplate:{url:'https://example.test/t096-template.bin',size:40960,sha256:'e'.repeat(64)},
+  }});
+  assert.equal(ui.elements.get('bootloader-options').hidden,false);
+  assert.equal(ui.elements.get('load-bootloader').disabled,false);
+  assert.equal(ui.elements.get('dfu-key-options').hidden,false);
+  assert.equal(ui.elements.get('dfu-key-install').disabled,false);
   prepareNrfStartup(ui);
   ui.context.choose=async()=>assert.fail('Startup must not open a bootloader prompt');
   await ui.evaluate('verifyApplication();');ui.evaluate('controls();');
   assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);
   assert.equal(ui.evaluate('state.pkg'),ui.context.appPkg);
-  for(const id of ['nrf-bootloader-offer','bootloader-options','dfu-key-options'])assert.equal(ui.elements.get(id).hidden,true,id);
+  assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,true);
+  assert.equal(ui.elements.get('bootloader-options').hidden,false);
+  assert.equal(ui.elements.get('dfu-key-options').hidden,false);
   assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close']);
 });
 
