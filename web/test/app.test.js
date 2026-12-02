@@ -2871,7 +2871,7 @@ test('nRF52 backup Continue enters DFU once without another typed prompt and Sto
 
 async function queuedNrfPreparationWorkbench({action='prepare',wipe=false,disconnect=false,interrupted=false,openError=false}={}){
   const ui=await backupJsonWorkbench(),dfuPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0057})};
-  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});ui.context.pkg=fakePackage();
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});ui.context.pkg=fakePackage({mode:4});
   ui.evaluate('state.pkg=pkg;state.device={role:"companion",model:"Seeed Tracker T1000-E",architecture:"nrf52",publicKey:"11".repeat(32)};state.portLabelEvidence={port:state.port,device:state.device};');
   ui.elements.get('transport-mode').value='nrf52';
   if(wipe)ui.evaluate('state.installMode="install";syncInstallMode();');
@@ -2909,6 +2909,47 @@ test('automatic DFU preparation still requires a new final step 4 confirmation b
   await ui.elements.get('flash').onclick();assert.deepEqual(ui.calls,[...before,'confirm:FLASH']);assert.ok(ui.evaluate('state.plan'));assert.equal(ui.evaluate('state.verification'),null);
   ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'FLASH');ui.calls.push('confirm:FLASH');return true;};ui.context.flashNrf=async(_link,pkg)=>{assert.equal(pkg,ui.context.pkg);ui.calls.push('write-final');};
   await ui.elements.get('flash').onclick();assert.deepEqual(ui.calls.slice(before.length),['confirm:FLASH','confirm:FLASH','open','write-final','close']);assert.equal(ui.calls.filter(call=>call==='enter-dfu').length,1);assert.equal(ui.evaluate('state.verification.sha256'),ui.context.pkg.sha256);
+});
+
+test('Review & flash opens one final same-radio confirmation after a recognized DFU port is selected',async()=>{
+  for(const outcome of ['cancel','confirm','disconnect']){
+    const ui=await queuedNrfPreparationWorkbench({action:'flash'});
+    assert.equal(ui.evaluate('state.nrfPrepareResume.reviewAfterReconnect'),true);
+    assert.match(ui.elements.get('reconnect-detail').textContent,/open the final review/);
+    const before=[...ui.calls];
+    serialMock(ui);
+    ui.context.confirm=async(title,detail,warning,token)=>{
+      assert.equal(token,'FLASH');
+      assert.equal(title,'Confirm this radio and flash?');
+      assert.match(warning,/same physical radio/);
+      assert.ok(detail.includes(ui.context.pkg.sha256));
+      assert.deepEqual(ui.calls,[...before,'chooser']);
+      ui.calls.push('confirm:FLASH');
+      if(outcome==='disconnect')ui.serialEvents.disconnect({port:ui.dfuPort});
+      return outcome!=='cancel';
+    };
+    ui.context.flashNrf=async(_link,pkg)=>{
+      assert.equal(pkg,ui.context.pkg);
+      ui.calls.push('write-final');
+    };
+    await ui.elements.get('select-port').onclick();
+    assert.deepEqual(ui.calls,[...before,'chooser','confirm:FLASH',...(outcome==='confirm'?['open','write-final','close']:[])],outcome);
+    assert.equal(ui.evaluate('state.nrfPrepareResume'),null);
+    assert.equal(ui.downloads.length,1);
+  }
+});
+
+test('an unrecognized returning DFU port keeps the queued review waiting without a dialog',async()=>{
+  const ui=await queuedNrfPreparationWorkbench({action:'flash'});
+  const pending=ui.evaluate('state.nrfPrepareResume');
+  const before=[...ui.calls];
+  ui.context.confirm=async()=>assert.fail('A port that is not recognized as DFU cannot open the review');
+  ui.context.navigator.serial.requestPort=async()=>({getInfo:()=>({usbVendorId:0x1209,usbProductId:0x0001})});
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.evaluate('state.nrfPrepareResume'),pending);
+  assert.equal(ui.evaluate('state.plan'),null);
+  assert.match(ui.elements.get('notice').textContent,/not a recognized DFU port/);
+  assert.deepEqual(ui.calls,before);
 });
 
 test('manual nRF52 Touch and generic remembered handoffs cannot create automatic preparation permission',async()=>{
@@ -3389,8 +3430,7 @@ test('a stock T-Echo USB port can restart into DFU without a backup or physical 
   assert.equal(ui.evaluate('state.plan.port'),dfuPort);
   assert.equal(ui.evaluate('state.nrfPrepareResume'),null);
   assert.equal(ui.evaluate('nextFlasherControl()'),'flash');
-  await ui.elements.get('flash').onclick();
-  assert.deepEqual(ui.calls,['chooser','open','close','download','validate-image','confirm-restart','touch','choose-dfu','confirm:SAME DEVICE','confirm:FLASH']);
+  assert.deepEqual(ui.calls,['chooser','open','close','download','validate-image','confirm-restart','touch','choose-dfu','confirm:FLASH']);
 });
 
 test('a BLE-only T-Echo can reach the USB restart choice without opening Advanced',async()=>{

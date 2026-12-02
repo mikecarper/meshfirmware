@@ -450,10 +450,13 @@ updates do not keep moving the page; reduced-motion preferences are respected.
 Serial console commands keep the page in place after success or failure and
 return focus to the command box without scrolling.
 This is guidance only; highlighting never focuses, clicks or runs an action.
-After a bootloader handoff, select the same radio's new USB port and choose
-**Review & flash**. Supported partition expansion continues automatically after
-one confirmation for the bridge and final firmware. A new USB interface may
-still require browser permission.
+For a standard nRF52 update started with **Review & flash**, select the same
+radio's recognized DFU port when it restarts. The final review opens
+automatically and asks you to confirm the radio and the write together.
+For other handoffs, follow the highlighted action after selecting the port.
+Supported partition expansion continues automatically after one confirmation
+for the bridge and final firmware. A new USB interface may still require
+browser permission.
 
 An ESP32 TinyUSB radio can disconnect while acknowledging the final bootloader
 control signal. That final-stage interruption is shown as a pending handoff,
