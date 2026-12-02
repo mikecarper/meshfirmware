@@ -179,19 +179,23 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     throw uncertainFailure(error,'activate');
   }
   const applicationOnly=pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.expert&&pkg.sdSize===0&&pkg.blSize===0&&pkg.appSize===pkg.payload.length&&!/(?:with[-_]bootloader|bootloader[-_]updater|^R_)/i.test(pkg.name||'');
+  // STOP was acknowledged. The transfer is at 100%, but even an ACK cannot
+  // establish that the bootloader has finished applying the firmware.
+  const reportActivation=message=>onProgress(1,message,{transferAcknowledged:true});
+  const activationMessage='Activating firmware. Keep USB and power connected until Done.';
   if(activationCheck&&applicationOnly){
     const started=now();let ready=false;
     // Native USB readiness checks may close the owned DFU link only after a
     // settings-page guard. The callback must prove the exact returning app;
     // it cannot infer completion from STOP's early transport acknowledgement.
-    onProgress(.96,'Waiting for the application to restart. Keep USB and power connected.');
+    reportActivation('Waiting for the application to restart. Keep USB and power connected until Done.');
     await delay(250);
     const elapsed=()=>{const value=now()-started;return Number.isFinite(value)&&value>=0?value:0;};
-    try{ready=await activationCheck({link,pkg,maxWaitMs:Math.max(0,activationWait-elapsed()),onProgress:(value,message)=>onProgress(.96,String(message??value))})===true;}
+    try{ready=await activationCheck({link,pkg,maxWaitMs:Math.max(0,activationWait-elapsed()),onProgress:(value,message)=>reportActivation(String(message??value))})===true;}
     catch{/* A failed optional readiness check never removes the safety wait. */}
-    if(!ready)await waitWithProgress(Math.max(0,activationWait-elapsed()),.96,'Activating firmware');
-  }else await waitWithProgress(activationWait,.96,'Activating firmware');
-  onProgress(1,'DFU transfer completed. Application / installed bootloader remains unverified.');
+    if(!ready){reportActivation(activationMessage);await delay(Math.max(0,activationWait-elapsed()));}
+  }else{reportActivation(activationMessage);await delay(activationWait);}
+  reportActivation('DFU transfer completed. Application / installed bootloader remains unverified.');
 }
 
 // Arduino TinyUSB's native-CDC reboot state machine is 2 -> 3 -> 1 -> 0

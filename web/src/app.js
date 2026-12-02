@@ -374,21 +374,21 @@ function applicationDetectionProgress(assertCurrent,{afterNrfTransfer=false}={})
     clearApplicationDetection(detection);
   }};
 }
-function progress(value, message) {
+function progress(value, message, options) {
   $('progress').value = value; $('progress-label').textContent = message;
-  if(state.flashProgress)renderFlashProgress(value,message);
+  if(state.flashProgress)renderFlashProgress(value,message,options);
 }
 function syncFlashStop(){
   const available=!!state.flashProgress&&!!state.migrationApproval;
   $('flash-stop-auto').hidden=!available;$('flash-stop-auto').disabled=!available;$('flash-stop-auto-note').hidden=!available;
 }
-function renderFlashProgress(value,message,{complete=false}={}){
+function renderFlashProgress(value,message,{complete=false,transferAcknowledged=false}={}){
   const fraction=Number.isFinite(value)?Math.max(0,Math.min(1,value)):0;
-  $('flash-progress').value=complete?1:Math.min(.99,fraction);
-  // A transport can report every byte sent before its final readback/ACK.
-  // Reserve completion for the successful write promise, not that callback.
-  $('flash-progress-percent').textContent=(complete?100:Math.min(99,Math.floor(fraction*100)))+'%';
-  const stage=complete?(state.flashProgress?.completionPhase==='erase'?'Erase utility transfer finished. MeshCore has NOT been installed yet.':'Transfer stage finished. Application startup remains unverified.'):fraction>=1?'Finishing the transfer and final checks…':String(message||'Preparing firmware transfer…');
+  // A transport callback can reach 1 before its final readback or ACK.
+  const shown=complete||transferAcknowledged?1:Math.min(.99,fraction);
+  $('flash-progress').value=shown;
+  $('flash-progress-percent').textContent=Math.floor(shown*100)+'%';
+  const stage=complete?(state.flashProgress?.completionPhase==='erase'?'Erase utility transfer finished. MeshCore has NOT been installed yet.':'Transfer stage finished. Application startup remains unverified.'):fraction>=1&&!transferAcknowledged?'Finishing the transfer and final checks…':String(message||'Preparing firmware transfer…');
   if($('flash-progress-stage').textContent!==stage){$('flash-progress-stage').textContent=stage;log(stage);}
   syncFlashStop();
 }

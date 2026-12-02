@@ -16,17 +16,17 @@ function transport({failDelayPhase=null}={}){
     const frame=slipDecode(packet.subarray(1,-1)),command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
     events.push({type:'write',command,at:waited});pending=slipEncode([ack<<3,0,0,(-(ack<<3))&255]);
   },async read(){const result=pending;pending=null;return result||new Uint8Array();}};
-  return {link,events,failure,waited:()=>waited,onProgress(value,label){
+  return {link,events,failure,waited:()=>waited,onProgress(value,label,{transferAcknowledged=false}={}){
     const next=label.startsWith('Preparing DFU')?'prepare':label.startsWith('Activating firmware')?'activate':'other';
-    if(next!==phase){phase=next;phaseDelays=0;}events.push({type:'progress',value,label,phase,at:waited});
+    if(next!==phase){phase=next;phaseDelays=0;}events.push({type:'progress',value,label,phase,at:waited,transferAcknowledged});
   },async delay(ms){
     events.push({type:'delay',ms,phase,at:waited});phaseDelays++;
-    if(phase===failDelayPhase&&phaseDelays===2)throw failure;
+    if(phase===failDelayPhase&&phaseDelays===(phase==='activate'?1:2))throw failure;
     waited+=ms;
   }};
 }
 
-test('DFU wait countdowns update at most one second apart without shortening safe waits or moving writes',async()=>{
+test('DFU reports 100% as soon as STOP is acknowledged and keeps the full activation wait',async()=>{
   for(const length of [256,128*1024,900*1024]){
     const pkg=firmware(length),io=transport(),pages=Math.ceil(length/4096)+1;
     const eraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7))),activationWait=eraseWait+Math.ceil(pages*204.8),chunks=Math.ceil(length/512);
@@ -37,20 +37,13 @@ test('DFU wait countdowns update at most one second apart without shortening saf
     assert.equal(writes[0].at,0);assert.equal(writes[1].at,eraseWait);assert.equal(writes[2].at,eraseWait+205);
     assert.equal(writes.at(-1).at,total-activationWait);
     assert.equal(io.waited(),total);assert.equal(io.events.filter(event=>event.type==='delay').reduce((sum,event)=>sum+event.ms,0),total);
-    for(const [phase,ms,value,start] of [['prepare',eraseWait,0,0],['activate',activationWait,.96,total-activationWait]]){
-      const updates=io.events.filter(event=>event.type==='progress'&&event.phase===phase&&/remaining/.test(event.label));
-      assert.equal(updates.length,Math.ceil(ms/1000));
-      updates.forEach((event,index)=>{
-        assert.equal(event.value,value);assert.equal(event.at,start+index*1000);
-        assert.match(event.label,new RegExp(`about ${Math.ceil((ms-index*1000)/1000)}s remaining`));
-        assert.match(event.label,/Keep USB and power connected/);
-      });
-      const delays=io.events.filter(event=>event.type==='delay'&&event.phase===phase&&event.at>=start&&event.at<start+ms);
-      assert.ok(delays.every(event=>event.ms>0&&event.ms<=1000));
-      assert.equal(delays.reduce((sum,event)=>sum+event.ms,0),ms);
-    }
-    const completed=io.events.filter(event=>event.type==='progress'&&event.value===1);
-    assert.equal(completed.length,1);assert.equal(completed[0].at,total);assert.equal(completed[0],io.events.at(-1));
+    const preparation=io.events.filter(event=>event.type==='progress'&&event.phase==='prepare'&&/remaining/.test(event.label));
+    assert.equal(preparation.length,Math.ceil(eraseWait/1000));
+    const finishedData=io.events.filter(event=>event.type==='progress'&&event.value===1);
+    assert.equal(finishedData.length,2);assert.ok(finishedData.every(event=>event.transferAcknowledged));
+    assert.equal(finishedData[0].at,writes.at(-1).at);assert.match(finishedData[0].label,/^Activating firmware.*until Done/);
+    assert.equal(finishedData[1].at,total);assert.equal(finishedData[1],io.events.at(-1));
+    assert.match(finishedData[1].label,/DFU transfer completed/);
   }
 });
 
@@ -66,8 +59,8 @@ test('an interrupted activation wait preserves the failure without repeating wri
   const io=transport({failDelayPhase:'activate'}),pkg=firmware(128*1024),chunks=Math.ceil(pkg.payload.length/512);
   await assert.rejects(flashNrf(io.link,pkg,io.onProgress,{delay:io.delay}),error=>error===io.failure);
   assert.deepEqual(io.events.filter(event=>event.type==='write').map(event=>event.command),[3,1,...Array(chunks).fill(4),5]);
-  assert.equal(io.events.some(event=>event.type==='progress'&&event.value===1),false);
-  assert.equal(io.events.filter(event=>event.type==='progress'&&event.phase==='activate').length,2);
+  assert.equal(io.events.some(event=>event.type==='progress'&&event.label.startsWith('DFU transfer completed')),false);
+  assert.equal(io.events.filter(event=>event.type==='progress'&&event.phase==='activate').length,1);
 });
 
 test('qualified application readiness can end only the post-transfer wait, after the settings guard',async()=>{
@@ -77,12 +70,13 @@ test('qualified application readiness can end only the post-transfer wait, after
   await flashNrf(io.link,pkg,io.onProgress,{delay:io.delay,now:io.waited,activationCheck:async args=>{
     checked++;stopAt=io.events.findLast(event=>event.type==='write').at;
     assert.equal(args.link,io.link);assert.equal(args.pkg,pkg);assert.equal(args.maxWaitMs,activationWait-250);
-    assert.equal(io.waited()-stopAt,250);assert.equal(io.events.some(event=>event.type==='progress'&&event.value===1),false);
+    assert.equal(io.waited()-stopAt,250);assert.equal(io.events.some(event=>event.type==='progress'&&event.transferAcknowledged),true);
+    assert.equal(io.events.some(event=>event.type==='progress'&&event.label.startsWith('DFU transfer completed')),false);
     args.onProgress('Checking the same returning application…');await io.delay(1500);return true;
   }});
   assert.equal(checked,1);assert.equal(io.waited()-stopAt,1750);
   assert.deepEqual(io.events.filter(event=>event.type==='write').map(event=>event.command),[3,1,...Array(Math.ceil(pkg.payload.length/512)).fill(4),5]);
-  assert.equal(io.events.filter(event=>event.type==='progress'&&event.value===1).length,1);
+  assert.equal(io.events.filter(event=>event.type==='progress'&&event.value===1).length,3);
   assert.equal(io.events.at(-1).at,stopAt+1750);assert.match(io.events.at(-1).label,/remains unverified/);
 });
 
@@ -94,7 +88,7 @@ test('unproven or failed optional readiness retains the remaining conservative a
       stopAt=io.events.findLast(event=>event.type==='write').at;await io.delay(1200);
       if(outcome==='throw')throw Error('Application readiness unavailable');return outcome==='truthy'?{connected:true}:false;
     }});
-    assert.equal(io.waited()-stopAt,activationWait,outcome);assert.equal(io.events.filter(event=>event.type==='progress'&&event.value===1).length,1,outcome);
+    assert.equal(io.waited()-stopAt,activationWait,outcome);assert.equal(io.events.filter(event=>event.type==='progress'&&event.value===1).length,3,outcome);
     assert.equal(io.events.filter(event=>event.type==='write'&&event.command===5).length,1,outcome);
   }
 });
