@@ -311,6 +311,16 @@ let nextStepScrolling=true;
 $('skip-backup').checked=false;
 $('show-all-nrf').checked=false;
 $('show-all-esp').checked=false;
+const bootloaderBackupKey='meshfirmware.bootloaderBackup';
+try{
+  const saved=JSON.parse(sessionStorage.getItem(bootloaderBackupKey)||'null');
+  if(saved&&['prepared','reinstall','verify','restore'].includes(saved.phase)&&
+    /^[a-f0-9]{64}$/.test(saved.bootloaderSha)&&typeof saved.hardware==='string'&&saved.hardware&&
+    typeof saved.applicationName==='string'&&httpsUrl(saved.applicationUrl)===saved.applicationUrl&&
+    (saved.phase!=='verify'||/^[a-f0-9]{64}$/.test(saved.applicationSha))&&
+    (saved.phase!=='restore'||/^[a-f0-9]{64}$/.test(saved.targetPublicKey))&&
+    verifyBackup(saved.archive).role==='companion')state.bootloaderBackup=saved;
+}catch{/* A stale or invalid browser backup grants no restore access. */}
 try { const pending=JSON.parse(localStorage.getItem('meshfirmware.pendingMigration') || 'null'); if(pending && /^[a-f0-9:]{17}$/i.test(pending.mac) && /^[a-f0-9]{64}$/.test(pending.sha256)) state.migration=pending; } catch { /* The worker still fails closed on any actual NVS migration state. */ }
 for(const [key,field] of [['meshfirmware.nrfRecovery','recovery'],['meshfirmware.verifyApplication','verification']])try{const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved&&/^[a-f0-9]{64}$/.test(saved.sha256))state[field]=field==='recovery'?{...saved,phase:'reselect-dfu',eraseComplete:saved.eraseComplete===true}:saved;}catch{}
 try{const saved=JSON.parse(localStorage.getItem('meshfirmware.espRecovery')||'null');if(saved)state.espRecovery=validateEspWriteRecovery(saved);}catch{/* Invalid retry state never authorizes a write. */}
@@ -623,6 +633,9 @@ function updateReconnectCallout(){
     if(checking)$('reconnect-detail').textContent='Reading the previously authorized application port and checking the expected node identity and firmware. No flash or reset is being sent.';
   }
   if(state.verification?.startupAdvice&&(ready||needed&&application||checking))$('reconnect-detail').textContent+=' '+state.verification.startupAdvice;
+  if(verificationNeedsPort&&state.bootloaderBackup?.phase==='verify'){
+    $('reconnect-detail').textContent='Choose the same radio’s application USB port. Verify startup to make its saved settings available for restore.';
+  }
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted&&!state.busy){
     $('reconnect-callout').hidden=false;$('reconnect-title').textContent='Reconnect to finish radio settings';$('reconnect-detail').textContent='Choose this same radio’s application USB port. The page checks startup, applies your selected radio/MediaMesh settings, and reads them back. No further flashing is needed.';
     if(!state.port||dfuIds.has(portId(state.port)))$('select-port-label').textContent='Reconnect to apply settings';
@@ -642,6 +655,7 @@ function assertFirmwareNotCompleted(){
   if(finished)fail((finished.verified?'Application startup is already verified.':'This firmware has already been transferred; activation may still need verification.')+' Choose a new device or explicitly select a firmware build before preparing another write. No reset or write was sent.');
 }
 function canStartNewRadio(){
+  if(state.bootloaderBackup?.phase==='verify')return false;
   return !!state.verification&&!state.flashProgress&&!state.autoVerificationRunning&&!state.migrationApproval&&!state.migration&&!state.recovery&&!state.espRecovery&&!state.esp&&!state.plan?.written;
 }
 async function startNewRadio(){
@@ -695,6 +709,7 @@ function nextFlasherControl(){
   if(state.migrationApproval)return !state.port&&['waiting-rom','waiting-application'].includes(state.migrationApproval.phase)?'select-port':null;
   if(state.plan?.written)return state.esp?'finish':null;
   if(state.radioDefaults?.dirty)return 'radio-defaults-apply';
+  if(canRestoreBootloaderBackup())return 'restore-bootloader-backup';
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
@@ -1020,11 +1035,11 @@ function choose(title,detail,buttons,{backupJson=null,backupDetails=''}={}) {
   $('question-backup-json-view').hidden=!backupJson;$('question-backup-json').value=backupJson||'';$('question-backup-json-status').textContent='';
   $('question-backup-summary').textContent=backupJson?backupDetails:'';$('question-backup-summary').hidden=!backupJson||!backupDetails;
   const coverage=$('question-backup-coverage');
-  coverage.open=false;coverage.hidden=!!backupJson||!backupDetails;
-  $('question-backup-coverage-text').textContent=coverage.hidden?'':backupDetails;
+  coverage.hidden=!!backupJson||!backupDetails;
+  coverage.textContent=coverage.hidden?'':backupDetails;
   const primary=buttons.some(([id])=>id==='save')?'save':'continue';
   const form=$('question-actions'),actions=buttons.map(([value,label])=>{const button=document.createElement('button');button.value=value;button.textContent=label;button.className=value===primary?'primary':'secondary';return button;});form.replaceChildren(...actions);
-  const dialog=$('question-dialog');dialog.returnValue='cancel';dialog.showModal();state.nextDialogAction=['save','continue','skip','later','prepare'].map(value=>actions.find(button=>button.value===value)).find(Boolean)||null;updateNextAction();return new Promise(resolve=>dialog.addEventListener('close',()=>{state.nextDialogAction=null;state.backupTextGeneration++;$('question-backup-json').value='';$('question-backup-json-view').hidden=true;$('question-backup-summary').textContent='';$('question-backup-summary').hidden=true;$('question-backup-title').hidden=true;$('question-title').hidden=false;coverage.hidden=true;$('question-backup-coverage-text').textContent='';updateNextAction();resolve(dialog.returnValue);},{once:true}));
+  const dialog=$('question-dialog');dialog.returnValue='cancel';dialog.showModal();state.nextDialogAction=['save','continue','skip','later','prepare'].map(value=>actions.find(button=>button.value===value)).find(Boolean)||null;updateNextAction();return new Promise(resolve=>dialog.addEventListener('close',()=>{state.nextDialogAction=null;state.backupTextGeneration++;$('question-backup-json').value='';$('question-backup-json-view').hidden=true;$('question-backup-summary').textContent='';$('question-backup-summary').hidden=true;$('question-backup-title').hidden=true;$('question-title').hidden=false;coverage.hidden=true;coverage.textContent='';updateNextAction();resolve(dialog.returnValue);},{once:true}));
 }
 function persistFlow(field,key) { if(state[field])localStorage.setItem(key,JSON.stringify(state[field]));else localStorage.removeItem(key); }
 function persistEspRecovery(){try{persistFlow('espRecovery','meshfirmware.espRecovery');}catch{log(state.espRecovery?'ESP retry state could not be saved in browser storage. It remains in memory only; keep this page open until recovery finishes.':'The old ESP retry record could not be removed from browser storage and may reappear after reload. Keep this page open and review any stale retry record before another operation.');}}
@@ -1762,7 +1777,7 @@ async function askToSaveBackup(result,assertCurrent,{detail='',label='Backup'}={
   const answer=await choose('Save settings backup?',
     ['Your settings backup is ready. Keep the file private.',detail].filter(Boolean).join(' '),
     [['stop','Cancel update'],['continue','Continue without saving'],['save','Save backup & continue']],
-    {backupDetails:[coverage.summaryText,contactNameRepairNote(result.archive.payload).trim(),coverage.notIncludedText].filter(Boolean).join(' ')});
+    {backupDetails:[contactNameRepairNote(result.archive.payload).trim(),coverage.notIncludedText].filter(Boolean).join(' ')});
   assertCurrent();
   if(answer==='save'){
     downloadSettingsBackup(result,label);
@@ -1776,6 +1791,11 @@ function backupBeforeBootloaderWrite(pkg=state.pkg){
 }
 async function ensureBackup() {
   if(state.migration||state.recovery||state.espRecovery||(state.backupApproved?.sha256===state.pkg?.sha256&&state.backupApproved?.port===state.port))return;
+  const reinstall=bootloaderApplicationToReinstall(state.pkg);
+  if(reinstall&&state.port&&(dfuIds.has(portId(state.port))||$('already-bootloader').checked||currentManualNrfDfu()||currentAcknowledgedNrfDfu())){
+    state.backupApproved={sha256:state.pkg.sha256,port:state.port,sourceFirmware:'bootloader-reinstall'};
+    return;
+  }
   const saveAutomatically=backupBeforeBootloaderWrite();
   if(state.skipBackupForOperation&&(!saveAutomatically||isMeshtasticMigration())){
     if(!state.port)fail('Choose the intended radio’s USB port before continuing without backup.');
@@ -2058,7 +2078,8 @@ function verificationRecord(pkg,{requiresStorageLayout=false}={}) {
   // Retain that inspected label/geometry across the ROM -> application handoff.
   const espSlot=selection?{selection,label:selectedPart?.label||null,offset:selectedPart?.offset??null,size:selectedPart?.size??null}:null;
   const approval=state.backupApproved,bluetoothKey=approval?.sourceFirmware==='meshcore-bluetooth'&&approval.sha256===pkg.sha256&&approval.port===state.port?approval.publicKey:null;
-  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:!pkg.destructive&&!state.recovery?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,...(catalogRole?{catalogRole}:{}),version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
+  const retainsIdentity=!pkg.destructive&&!state.recovery&&!bootloaderApplicationToReinstall(pkg);
+  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:retainsIdentity?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,...(catalogRole?{catalogRole}:{}),version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
 }
 function verificationModelMatches(expected,device){
   if(!expected.model||!device.model||expected.model.toLowerCase()===device.model.toLowerCase())return true;
@@ -2077,15 +2098,25 @@ function completeNrfTransfer(pkg){
   if(pkg.erase){notice('Erase transfer completed; no application startup is claimed. Select the intended final firmware.');return;}
   const applicationIndex=$('artifact').value?Number($('artifact').value):-1,application=state.items[applicationIndex],normalBootloader=selectedBootloader(pkg);
   const returnToApplication=normalBootloader&&application?.architecture==='nrf52'&&application.hardware===state.item?.hardware&&matchesCatalogInstallMode(application,state.installMode);
+  const backedUpBootloader=state.backupApproved?.sourceFirmware==='bootloader-shortcut'&&state.backupApproved.sha256===pkg.sha256;
   const temporary=selectedRecovery(pkg);
   if(temporary){
     clearVerification();state.recovery=null;persistFlow('recovery','meshfirmware.nrfRecovery');state.handoff=true;state.backupApproved=null;state.port=null;state.plan=null;state.generation++;$('port-status').textContent='Select same recovery DFU radio';
     notice(`Temporary R_${temporary.id} transfer completed; activation and installed identity remain unverified. Re-select the SAME radio's DFU port, then install the NORMAL bootloader for its actual physical board and reinstall the compatible application. Do not leave the allow-all recovery bridge installed.`);return;
   }
-  if(pkg.kind==='application'){queueVerification(pkg);notice('DFU transfer completed. Flash a new device, or optionally reconnect this radio’s application port to verify startup.');}
+  if(pkg.kind==='application'){
+    const reinstall=bootloaderApplicationToReinstall(pkg);
+    queueVerification(pkg);
+    if(reinstall&&state.verification)saveBootloaderBackup({...reinstall,phase:'verify',applicationSha:pkg.sha256});
+    notice(reinstall?'Application transfer completed. Reconnect the same radio’s application USB port to verify and restore settings.':'DFU transfer completed. Flash a new device, or optionally reconnect this radio’s application port to verify startup.');
+  }
   else{clearVerification();if(state.device)state.device.bootloaderVersion=null;notice('DFU component transfer completed. Installed bootloader/SoftDevice startup remains unverified; the completed recovery is released so you can select the application ZIP next.');}
   state.recovery=null;persistFlow('recovery','meshfirmware.nrfRecovery');state.handoff=false;state.backupApproved=null;
   if(returnToApplication){
+    const backup=state.bootloaderBackup;
+    if(backedUpBootloader&&backup?.phase==='prepared'&&backup.bootloaderSha===pkg.sha256&&
+      backup.applicationName===application.name&&backup.applicationUrl===application.url&&
+      backup.hardware===canonicalHardware(application.hardware))saveBootloaderBackup({...backup,phase:'reinstall'});
     clearAutomaticSha();invalidateFirmwareSelection();$('artifact').value=String(applicationIndex);updateDownload();updateFirmwareSelectionSummary({item:application});
     state.port=null;state.handoff=true;$('port-status').textContent='Select same DFU radio';
     notice('Bootloader DFU transfer completed; the installed version is not yet verified. Your application build remains selected. Choose the same radio\'s DFU port, then select Review & flash to reinstall the application. Nothing is flashed automatically.');
@@ -2459,6 +2490,12 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   assertCurrent();
   if(automaticApproval&&state.migrationApproval!==automaticApproval)fail('Automatic continuation was stopped; startup verification remains available manually.');
   state.verification=null;state.handoff=false;state.backupApproved=null;persistFlow('verification','meshfirmware.verifyApplication');$('already-bootloader').checked=false;
+  const backup=state.bootloaderBackup;
+  if(backup?.phase==='verify'&&backup.applicationSha===expected.sha256&&backup.applicationName===expected.name&&
+    backup.hardware===expected.hardware&&device.role==='companion'&&
+    canonicalHardware(applicationBoard(device).hardware||'')===backup.hardware&&/^[a-f0-9]{64}$/.test(device.publicKey||'')){
+    saveBootloaderBackup({...backup,phase:'restore',targetPublicKey:device.publicKey});
+  }
   state.finishedFirmware={sha256:expected.sha256,name:expected.name||state.pkg?.name,verified:true,...(legacyLayout?{layoutVerified:false}:{}),...(expected.completionAdvice?{completionAdvice:expected.completionAdvice}:{})};
   markFlashResultStartupVerified(expected);
   if(state.postFlashSettingsResult?.sha256===expected.sha256&&$('flash-progress-dialog').open){$('flash-progress-advice').textContent=[postFlashSettingsStatus(),expected.completionAdvice].filter(Boolean).join(' ');$('flash-progress-advice').hidden=false;}
@@ -2466,7 +2503,7 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   progress(1,`Application startup verified.${layout?' Storage layout confirmed.':legacyLayout?' Legacy firmware does not expose storage-layout verification.':''} No further flashing is required.`);
   refreshFirmwareWarnings();updateFirmwareSelectionSummary();
   notice(`Application startup verified: ${device.name||device.model||device.role}. ${layout?'Storage layout answered. ':legacyLayout?'Storage layout is not supported by this firmware and was not verified. ':''}${postFlashSettingsStatus()} ${expected.postFlashSettingsSummary&&!state.postFlashSettingsResult&&!state.postFlashSettingsApproval?'The page was reloaded; no post-flash settings were authorized or applied. Choose settings again for a new operation. ':''}${automaticApproval?(expected.publicKey?'Pre-flash public identity matches.':'No pre-flash public identity was available; physical device identity could not be independently verified.'):automaticReconnect?'Previously authorized application port reused; the expected public identity matches.':'Physical USB serial is not exposed by Web Serial; the port was explicitly reselected.'}`);log(version);
-  if(!automaticApproval&&!automaticReconnect)$('quick-settings').scrollIntoView?.({behavior:'smooth',block:'start'});
+  if(!automaticApproval&&!automaticReconnect)$(canRestoreBootloaderBackup()?'bootloader-backup':'quick-settings').scrollIntoView?.({behavior:'smooth',block:'start'});
 }
 function invalidateFirmwareSelection() {
   // Invalidate before fetch, file I/O or validation can fail. A failed attempt
@@ -2775,10 +2812,56 @@ function bootloaderUpdateContext(){
   return {board,info,assessment:assessBootloaderVersion(device.bootloaderVersion,info.version)};
 }
 function canPrepareBootloaderUpdate(context){return !!context?.assessment.offerUpdate&&!continuingDeviceFlow()&&!state.esp&&!state.plan&&(!state.pkg||state.pkg.architecture==='nrf52'&&state.pkg.kind==='application'&&!state.pkg.erase);}
+function bootloaderShortcutApplication(context){
+  const item=$('artifact').value?state.items[Number($('artifact').value)]:null;
+  return state.installMode==='update'&&currentApplicationEvidence()&&state.device.role==='companion'&&
+    item?.architecture==='nrf52'&&/^companion/i.test(item.role)&&item.hardware===context?.board.hardware&&
+    httpsUrl(item.url)===item.url?item:null;
+}
+function saveBootloaderBackup(backup){
+  state.bootloaderBackup=backup;
+  try{
+    if(backup)sessionStorage.setItem(bootloaderBackupKey,JSON.stringify(backup));
+    else sessionStorage.removeItem(bootloaderBackupKey);
+    state.bootloaderBackupInMemory=false;
+    return true;
+  }catch{
+    state.bootloaderBackupInMemory=!!backup;
+    return false;
+  }
+}
+function bootloaderApplicationToReinstall(pkg){
+  const saved=state.bootloaderBackup,item=state.item;
+  return saved?.phase==='reinstall'&&pkg?.architecture==='nrf52'&&pkg.kind==='application'&&!pkg.erase&&!pkg.destructive&&
+    pkg.name===saved.applicationName&&item?.name===saved.applicationName&&item.url===saved.applicationUrl&&
+    canonicalHardware(item.hardware)===saved.hardware&&state.installMode==='update'?saved:null;
+}
+function canRestoreBootloaderBackup(backup=state.bootloaderBackup){
+  const device=state.device;
+  return backup?.phase==='restore'&&!restoreWorkflowBlocked()&&!state.verification&&
+    currentApplicationEvidence()&&!isNonMeshCore(device)&&device.role==='companion'&&
+    canonicalHardware(applicationBoard(device).hardware||'')===backup.hardware&&
+    (device.publicKey===backup.targetPublicKey||device.publicKey===backup.archive.payload.publicKey);
+}
+function updateBootloaderBackupPanel(){
+  const backup=state.bootloaderBackup,ready=!!canRestoreBootloaderBackup(backup);
+  $('bootloader-backup').hidden=!backup;
+  $('restore-bootloader-backup').hidden=backup?.phase!=='restore';
+  $('restore-bootloader-backup').disabled=state.busy||!ready;
+  $('discard-bootloader-backup').disabled=state.busy;
+  if(!backup){$('bootloader-backup-status').textContent='';return;}
+  const next={prepared:'Finish the bootloader update, then reinstall the selected application.',
+    reinstall:`Select the same radio’s DFU port and reinstall ${backup.applicationName}.`,
+    verify:'Reconnect the same radio’s application USB port and verify startup.',
+    restore:ready?'Restore the saved settings to this radio.':'Connect the same radio’s running Companion over USB to restore its settings.'};
+  $('bootloader-backup-status').textContent=
+    (state.bootloaderBackupInMemory?'Keep this page open to retain the settings backup. ':'Settings backup saved in this browser tab. ')+next[backup.phase];
+}
 function updateBootloaderOffer(){
+  updateBootloaderBackupPanel();
   $('bootloader-options').hidden=!showBootloaderTools();
   const context=bootloaderUpdateContext(),panel=$('nrf-bootloader-offer'),button=$('prepare-bootloader-update');
-  panel.hidden=!context;button.hidden=true;button.disabled=true;if(!context)return;
+  panel.hidden=!context||!!state.bootloaderBackup;button.hidden=true;button.disabled=true;if(panel.hidden)return;
   const {info,assessment:a}=context,reference=`${info.cached?'last verified stable':'stable'} OTAFIX ${info.version}`;
   let message;
   if(a.status==='current')message=`Reported bootloader ${a.reported} matches our ${reference}. No bootloader update is needed.`;
@@ -2790,8 +2873,12 @@ function updateBootloaderOffer(){
   else message=`The installed bootloader version could not be verified. Our ${reference} is available in advanced options; an unknown version is not assumed outdated. Application updates can continue.`;
   $('nrf-bootloader-status').textContent=message;
   const canOffer=canPrepareBootloaderUpdate(context);
-  button.hidden=!canOffer;button.disabled=state.busy||!canOffer;button.textContent=`Prepare OTAFIX ${info.version} bootloader update`;
+  const application=bootloaderShortcutApplication(context);
+  button.hidden=!canOffer;button.disabled=state.busy||!canOffer||!application;
   $('nrf-bootloader-warning').hidden=!canOffer;
+  $('nrf-bootloader-warning').textContent=application
+    ?'Backs up settings before entering DFU. Reinstall the selected application, then restore the saved settings.'
+    :'Connect the running Companion over USB and select the application build to reinstall after the bootloader update.';
 }
 function updateDownload() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=bootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
@@ -3075,10 +3162,29 @@ updateDfuKeyStatus().catch(() => {
 });
 
 $('prepare-bootloader-update').onclick=()=>operation(async()=>{
-  const context=bootloaderUpdateContext();
-  if(!canPrepareBootloaderUpdate(context))fail('No separate bootloader update is currently recommended for this connected board.');
-  updateDownload();$('bootloader-source').value=context.info.url;revealPanel('bootloader-options');
+  const context=bootloaderUpdateContext(),application=bootloaderShortcutApplication(context);
+  if(!canPrepareBootloaderUpdate(context)||!application||state.bootloaderBackup)
+    fail('Connect the running Companion and select its application build before updating the bootloader.');
+  const port=state.port,identity=state.device.publicKey;
+  updateDownload();$('bootloader-source').value=context.info.url;
   await loadBootloaderFirmware();
+  const pkg=state.pkg,generation=state.generation;
+  const assertCurrent=()=>{
+    if(!pkg||state.port!==port||state.generation!==generation||state.pkg!==pkg||
+      state.items[Number($('artifact').value)]!==application||selectedBootloader(pkg)?.sha256!==context.info.sha256)
+      fail('The radio or firmware changed during bootloader preparation.');
+  };
+  assertCurrent();
+  const backup=await captureBackup({downloadFile:false});
+  const payload=verifyBackup(backup.archive);
+  assertCurrent();
+  if(backup.port!==port||payload.role!=='companion'||payload.publicKey!==identity)
+    fail('A verified settings backup from this radio is required before the bootloader update.');
+  saveBootloaderBackup({phase:'prepared',bootloaderSha:pkg.sha256,hardware:canonicalHardware(application.hardware),
+    applicationName:application.name,applicationUrl:application.url,archive:backup.archive});
+  downloadSettingsBackup(backup);
+  state.backupApproved={sha256:pkg.sha256,port,publicKey:identity,sourceFirmware:'bootloader-shortcut'};
+  await reviewAndFlashSelectedFirmware();
 });
 $('recovery-profile').onchange=()=>{state.recoveryManual=true;$('recovery-detection').textContent=$('recovery-profile').value?`Manual choice R_${$('recovery-profile').value}; confirm it matches the currently installed bootloader, not the physical target board.`:'';controls();};
 $('match-recovery').onclick=()=>operation(async()=>{if(state.migration||state.recovery||state.espRecovery)fail('Finish the pending write or migration before selecting a different recovery profile.');matchInstalledRecovery($('installed-identity').value.trim());});
@@ -3240,7 +3346,8 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
     if(state.pkg!==pkg||!state.port)fail('The radio or firmware changed before DFU preparation. Prepare the intended radio again.');
     if(!state.recovery&&!dfuIds.has(portId(state.port))&&!$('already-bootloader').checked&&!currentManualNrfDfu()&&!currentAcknowledgedNrfDfu()){
       const ordinaryUpdate=state.installMode==='update'&&pkg.kind==='application'&&pkg.mode===4&&!pkg.destructive&&!pkg.erase&&!pkg.expert&&!isMeshtasticMigration();
-      await requestNrf52Handoff({resumePreparation:true,reviewAfterReconnect:reviewAfterReconnect&&ordinaryUpdate});return;
+      const bootloaderShortcut=state.backupApproved?.sourceFirmware==='bootloader-shortcut';
+      await requestNrf52Handoff({resumePreparation:true,reviewAfterReconnect:reviewAfterReconnect&&(ordinaryUpdate||bootloaderShortcut)});return;
     }
     const wipe=!pkg.erase&&(state.recovery?!state.recovery.eraseComplete:pkg.kind==='application'&&$('flash-action').value==='wipe'),erasePkg=wipe?await erasePackage():null;
     state.plan = { installMode:state.installMode,generation:state.generation,port:state.port,sha256:pkg.sha256,erasePkg };
@@ -3407,7 +3514,7 @@ async function flashPreparedFirmware() {
   const providerWarning=wadameshSelected()?(pkg.merged?'Wadamesh TAK standalone installation: this flasher erases the whole chip, including identity, contacts, channels and settings. After startup, configure supported radio/MediaMesh settings in Step 5 or on the device. ':'Wadamesh TAK application update: continue only if this radio already has the matching Wadamesh partition layout. Fitting app slots alone do not prove filesystem compatibility. No Keymind partition expansion or automatic USB settings will run. '):'';
   const bluetoothApproval=state.backupApproved?.sourceFirmware==='meshcore-bluetooth'&&state.backupApproved.port===state.port&&state.backupApproved.sha256===pkg.sha256?state.backupApproved:null;
   const handoffWarning=bluetoothApproval?`Confirm this USB DFU port belongs to the Bluetooth radio (identity ${bluetoothApproval.publicKey.slice(0,12)}). `
-    :pkg.architecture==='nrf52'&&state.handoff?'Confirm this is the same physical radio you selected before it restarted. ':'';
+    :pkg.architecture==='nrf52'&&(state.handoff||bootloaderApplicationToReinstall(pkg))?'Confirm this is the same physical radio you selected before it restarted. ':'';
   const backupWarning=providerWarning+
     (isMeshtasticMigration()?'Meshtastic will be replaced. Its settings are not backed up or converted to MeshCore. '
       :state.backupApproved?.skipped||(!backupBeforeBootloaderWrite(pkg)&&$('skip-backup').checked)?'No new settings backup was saved. '
@@ -3797,28 +3904,31 @@ $('backup-file').onchange = () => operation(async () => {
   try{showRestorePreview();}catch(error){state.restore=null;state.restorePreview=null;$('restore-preview').hidden=true;throw error;}
   $('backup-summary').textContent=p.role==='ripple'?'Verified Ripple backup. Download its private key or original SD files, or review identity restore. Nothing uploaded or written.':p.role==='companion'?`Verified local archive: ${p.publicKey.slice(0,12)} - ${p.channels.length} channels - ${p.contacts.length} contacts. Nothing uploaded or restored.`:'Verified CommonCLI JSON. Review supported settings, then restore through the serial console. Nothing uploaded or written.';
 });
-$('restore').onclick = () => {
-  if(state.busy)return;
-  if(restoreWorkflowBlocked()){notice('Finish the pending write, reset, migration or recovery before restoring settings.',true);return;}
-  return operation(async () => {
+async function restoreSelectedBackup(bootloaderBackup=null){
   if(restoreWorkflowBlocked())fail('Finish the pending write, reset, migration or recovery before restoring settings.');
   requireMeshCoreApplication();
   if(!state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked)fail('Select the radio’s application USB port before restoring settings; restore cannot run in ROM/DFU.');
   const archive=state.restore,generation=state.generation,port=state.port,pkg=state.pkg,plan=state.plan,installMode=state.installMode,p=verifyBackup(archive),options={newHardware:$('new-hardware').checked,replaceIdentity:$('replace-identity').checked};
+  if(bootloaderBackup&&(bootloaderBackup!==state.bootloaderBackup||archive!==bootloaderBackup.archive||!canRestoreBootloaderBackup(bootloaderBackup)))
+    fail('Reconnect the same verified Companion to restore its saved settings.');
+  const expectedTargetPublicKey=bootloaderBackup?state.device.publicKey:null;
+  const keepTargetIdentity=!!expectedTargetPublicKey&&expectedTargetPublicKey!==p.publicKey&&!p.privateKey;
   const common=p.role==='common-cli',ripple=p.role==='ripple',preview=common?commonCliRestorePreview(p,options):null;
   if(!common&&!ripple&&p.role!=='companion')fail('This backup role is not supported for restore.');
   if(common&&!preview.operations.length&&!(options.replaceIdentity&&preview.privateIdentity))fail('This JSON has no supported settings selected for restore. Review the skipped-settings report.');
   const current=()=>state.restore===archive&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&$('new-hardware').checked===options.newHardware&&$('replace-identity').checked===options.replaceIdentity&&!restoreWorkflowBlocked()&&!$('already-bootloader').checked;
   const detail=`Backup identity ${p.publicKey}. Different hardware: ${options.newHardware?'YES':'NO'}. Replace identity: ${options.replaceIdentity?'YES':'NO'}.`+(common?` ${preview.operations.length} serial settings will be reviewed; unsupported settings are reported, not replayed.`:'');
-  const warning=['This writes only supported configuration values. It is not atomic. Firmware versions, partition layout, messages and logs are never restored. The previous startup reminder and prepared flash approval will be cleared. Keep power connected.',...(preview?.warnings||[])].join('\n');
+  const warning=[...(bootloaderBackup?['Confirm this is the same physical radio you backed up before the bootloader update.']:[]),
+    ...(keepTargetIdentity?['The backup has no private key. The radio will keep its new identity.']:[]),
+    'This writes only supported configuration values. It is not atomic. Firmware versions, partition layout, messages and logs are never restored. The previous startup reminder and prepared flash approval will be cleared. Keep power connected.',...(preview?.warnings||[])].join('\n');
   if(!await confirm(ripple?'Restore Ripple identity to MeshCore or Wadamesh?':common?'Restore settings through the serial console?':'Restore companion settings?',detail,warning,`RESTORE ${p.publicKey.slice(0,8)}`))return;
-  if(!current())fail('Selected device, backup or restore options changed during confirmation. Nothing was written.');
+  if(!current()||(bootloaderBackup&&(state.bootloaderBackup!==bootloaderBackup||state.device?.publicKey!==expectedTargetPublicKey||!canRestoreBootloaderBackup(bootloaderBackup))))fail('Selected device, backup or restore options changed during confirmation. Nothing was written.');
   verifyBackup(archive);if(state.verification)clearVerification();invalidateApplicationEvidence();invalidateFirmwareSelection();const approvedGeneration=state.generation;
   const assertCurrent=()=>{if(state.restore!==archive||state.port!==port||state.generation!==approvedGeneration||$('new-hardware').checked!==options.newHardware||$('replace-identity').checked!==options.replaceIdentity||restoreWorkflowBlocked()||$('already-bootloader').checked)fail('Selected device, backup or restore options changed. Restore stopped; earlier settings may already have been applied.');};
   const report=(value,message)=>{progress(value,message);$('restore-summary').textContent=`${Number.isFinite(value)?Math.round(Math.max(0,Math.min(1,value))*100):0}% · ${message}`;log('Restore: '+message);};
   let result;try{result=await linkOperation(async link=>{
     assertCurrent();const guarded={};for(const method of ['command','read','write'])guarded[method]=async(...args)=>{assertCurrent();const value=await link[method](...args);assertCurrent();return value;};
-    return ripple?restoreRippleIdentity(new MeshCore(guarded),p,{...options,assertCurrent}):common?restoreCommonCli(guarded,p,{...options,assertCurrent},report):new MeshCore(guarded).restore(archive,options,report);
+    return ripple?restoreRippleIdentity(new MeshCore(guarded),p,{...options,assertCurrent}):common?restoreCommonCli(guarded,p,{...options,assertCurrent},report):new MeshCore(guarded).restore(archive,{...options,...(expectedTargetPublicKey?{expectedTargetPublicKey,keepTargetIdentity}:{})},report);
   });}catch(error){$('restore-summary').textContent='Restore stopped. Earlier settings may already have changed; see the operation log before retrying.';throw error;}
   assertCurrent();
   if(result?.warnings?.length)log(result.warnings.join('\n'));
@@ -3829,10 +3939,37 @@ $('restore').onclick = () => {
     notice(result?.identityPendingReboot?'Supported settings restored. The replacement identity is saved but requires a manual reboot; its running identity has not yet been verified.':!restored.length?'No settings were changed. Review the skipped-settings report.':result?.restartRequired?'Supported settings saved and checked. A manual restart is required to apply some changes; see the restore report.':`Supported serial settings restored and checked. ${skipped.length} skipped; see the restore report${result?.warnings?.length?' for limitations and any manual restart requirements':''}.`);
   }else {
     if(p.wadamesh){$('restore-summary').textContent='Supported Wadamesh mesh settings restored and read back.';$('restore-report').textContent=(result?.warnings||[]).join('\n')+'\nUI and Wi-Fi preferences require Download saved files and offline copyback to the same device/storage layout. These files were not written over USB.';}
+    if(bootloaderBackup&&state.bootloaderBackup===bootloaderBackup&&!saveBootloaderBackup(null))
+      log('Settings were restored. The browser could not remove the retained backup from tab storage.');
     notice('Supported companion settings restored and read back. '+(result?.warnings?.length?result.warnings.join(' ')+' ':'')+(p.wadamesh?'Restore saved UI and Wi-Fi files separately while the device is off.':'Review optional CLI snapshots separately.'));
   }
+}
+$('restore').onclick = () => {
+  if(state.busy)return;
+  if(restoreWorkflowBlocked()){notice('Finish the pending write, reset, migration or recovery before restoring settings.',true);return;}
+  return operation(()=>restoreSelectedBackup());
+};
+$('restore-bootloader-backup').onclick=()=>{
+  if(state.busy)return;
+  const backup=state.bootloaderBackup;
+  if(!canRestoreBootloaderBackup(backup)){notice('Reconnect the same verified Companion to restore its saved settings.',true);return;}
+  return operation(async()=>{
+    const payload=verifyBackup(backup.archive);
+    state.restore=backup.archive;
+    $('new-hardware').checked=false;
+    $('replace-identity').checked=!!payload.privateKey&&payload.publicKey!==state.device.publicKey;
+    showRestorePreview();
+    await restoreSelectedBackup(backup);
   });
 };
+$('discard-bootloader-backup').onclick=()=>operation(()=>{
+  const backup=state.bootloaderBackup;
+  if(!backup)return;
+  if(!saveBootloaderBackup(null))fail('The browser could not clear the saved backup from tab storage.');
+  if(state.restore===backup.archive){state.restore=null;showRestorePreview();}
+  if(state.backup?.archive===backup.archive){clearBackupJson();state.backup=null;}
+  notice('Browser backup cleared.');
+});
 petTracking = petPanel({
   $, operation, linkOperation, confirmChange: message => window.confirm(message),
   target: () => ({port: state.port, generation: state.generation}),

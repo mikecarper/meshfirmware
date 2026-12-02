@@ -96,3 +96,19 @@ test('live backup repairs malformed contact names while retaining the complete c
     assert.equal(saved.contacts[i].slice(264),before[i].slice(264));
   }
 });
+
+test('bootloader recovery can restore a keyless backup only to the checked replacement identity',async()=>{
+  const p=payload();
+  delete p.privateKey;
+  const archive=sealBackup(p);
+  const expectedTargetPublicKey='22'.repeat(32);
+  const {core,live,commands}=target(p);
+  live.set(Buffer.from(expectedTargetPublicKey,'hex'),4);
+  await assert.rejects(core.restore(archive),/Explicit replacement/);
+  await assert.rejects(core.restore(archive,{expectedTargetPublicKey:'33'.repeat(32),keepTargetIdentity:true}),/identity changed/);
+  assert.equal(commands.length,0);
+  const result=await core.restore(archive,{expectedTargetPublicKey,keepTargetIdentity:true});
+  assert.ok(commands.some(command=>command[0]===32),'Restores saved channels');
+  assert.ok(!commands.some(command=>command[0]===24),'Keeps the new identity');
+  assert.match(result.warnings.join(' '),/kept its new identity/);
+});

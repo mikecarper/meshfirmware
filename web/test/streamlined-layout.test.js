@@ -259,12 +259,13 @@ test('release notes and catalog metadata stay behind a collapsed Firmware detail
   assert.equal(closedAncestors(get('image-warning')).length,0,'Hiding release notes must not hide write warnings');
 });
 
-test('the detailed bootloader status remains available under Advanced options',()=>{
-  const offer=get('nrf-bootloader-offer'),status=get('nrf-bootloader-status'),button=get('prepare-bootloader-update'),warning=get('nrf-bootloader-warning'),advanced=get('advanced-options');
-  assert.equal(offer.tag,'div');assert.ok(hasClass(offer,'bootloader-offer'));assert.ok(has(offer,'hidden'));assert.ok(inside(offer,advanced));assert.deepEqual(closedAncestors(offer),[advanced]);
+test('the bootloader update and saved-settings controls are above Firmware details',()=>{
+  const offer=get('nrf-bootloader-offer'),status=get('nrf-bootloader-status'),button=get('prepare-bootloader-update'),warning=get('nrf-bootloader-warning'),details=get('firmware-details');
+  assert.equal(offer.tag,'div');assert.ok(hasClass(offer,'bootloader-offer'));assert.ok(has(offer,'hidden'));assert.equal(offer.parent,details.parent);assert.ok(offer.start<details.start);assert.deepEqual(closedAncestors(offer),[]);
   assert.ok(inside(status,offer));assert.equal(status.attrs.role,'status');assert.equal(status.attrs['aria-live'],'polite');
   assert.ok(inside(button,offer));assert.equal(button.tag,'button');assert.equal(button.attrs.type,'button');assert.ok(has(button,'hidden'));assert.ok(has(button,'data-lock'));assert.ok(hasClass(button,'secondary'));assert.ok(!hasClass(button,'step-button'));
-  assert.equal(button.attrs['aria-describedby'],warning.attrs.id);assert.ok(inside(warning,offer));assert.match(html.slice(warning.start).split('</p>')[0],/automatically downloads a backup/);assert.match(html.slice(warning.start).split('</p>')[0],/reinstall the matching application/);
+  assert.equal(button.attrs['aria-describedby'],warning.attrs.id);assert.ok(inside(warning,offer));assert.match(html.slice(warning.start).split('</p>')[0],/Backs up settings before entering DFU/);assert.match(html.slice(warning.start).split('</p>')[0],/Reinstall the selected application/);
+  const backup=get('bootloader-backup');assert.ok(backup.start<details.start);assert.deepEqual(closedAncestors(backup),[]);assert.ok(inside(get('restore-bootloader-backup'),backup));
   assert.ok(!nodes.some(node=>inside(node,offer)&&hasClass(node,'action-number')),'A conditional bootloader offer cannot add a mandatory numbered step');
 });
 

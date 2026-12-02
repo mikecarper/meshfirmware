@@ -795,10 +795,13 @@ selections. The usual backup, device checks and flash confirmation still apply.
 3. Choose **Review & flash**. The flasher checks the image and backs up
    supported running firmware before requesting bootloader entry. Choose
    **Save backup & continue**, **Continue without saving**, or **Cancel update**.
-   Open **What's included** for backup coverage. A bootloader replacement
-   automatically downloads a verified backup when one can be created. If the
-   radio already entered ROM/DFU or a backup fails, the flasher explains the
-   available choices before proceeding.
+   The dialog lists what the backup excludes. **Update bootloader** appears
+   above **Firmware details** when a connected Companion has a recommended
+   bootloader update. It downloads a verified backup before entering DFU
+   and keeps it in the current browser tab across a reload. Reinstall the
+   selected application, verify its startup, then choose **Restore saved
+   settings**. If the radio already entered ROM/DFU or a backup fails, the
+   flasher explains the available choices before proceeding.
    If the radio restarts into a new USB mode, select the same physical radio's
    new port. The flasher retains the backup decision across the handoff.
    For ordinary updates, **Skip automatic backup** is available under
@@ -930,7 +933,7 @@ or generated private key as a non-exportable signing key in IndexedDB.
 An imported public key lets you prepare a bootloader and sign applications
 outside the flasher.
 
-**Derive key from a password** creates the same P-256 key from the same
+**Create key from password** creates the same P-256 key from the same
 password or sentence on every device. The browser saves the key and downloads
 a PEM backup. Use a unique sentence. A shared or easily guessed password
 gives someone else the same signing key.

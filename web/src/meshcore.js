@@ -315,9 +315,10 @@ export class MeshCore {
     if(p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])) { try { p.cli['get bluetooth.name']=bluetoothName(p.cli['get bluetooth.name']); } catch { p.cli['get bluetooth.name']=null; } }
     progress(1,'Logical backup captured; not a complete flash image.'); const archive=sealBackup(p);verifyBackup(archive);return archive;
   }
-  async restore(archive, { newHardware = false, replaceIdentity = false } = {}, progress = () => {}) {
+  async restore(archive, { newHardware = false, replaceIdentity = false, expectedTargetPublicKey = null, keepTargetIdentity = false } = {}, progress = () => {}) {
     const p = verifyBackup(archive); if (p.role !== 'companion') fail('CommonCLI captures are partial and cannot be automatically restored.');
     const live = await this.self(), info = await this.info(), source = unhex(p.info), saved = unhex(p.self);
+    if(expectedTargetPublicKey&&bytesToHex(live.subarray(4,36))!==expectedTargetPublicKey)fail('The connected Companion identity changed before restore.');
     if (live[1] !== 1 || (!newHardware && text(info.subarray(20,60)) !== text(source.subarray(20,60)))) fail('Different hardware: explicitly enable migration to a new board.');
     let targetVersion=null;
     if(isLargeWadameshLayout(info)){
@@ -338,8 +339,10 @@ export class MeshCore {
     const vars=typeof p.options.custom==='string'?customVars(p.options.custom):new Map();
     if(vars.size) { const target=customVars(bytesToHex(await this.request([40],21)));if([...vars.keys()].some(key=>!target.has(key))) fail('This hardware does not expose all saved custom variables. Nothing was written.'); }
     const sameIdentity=bytesToHex(live.subarray(4,36))===p.publicKey;
-    if(!sameIdentity&&(!replaceIdentity||!p.privateKey))fail('Identity differs. Explicit replacement and a verified private-key backup are required. Nothing was written.');
+    const restoreSettingsOnly=!sameIdentity&&keepTargetIdentity&&expectedTargetPublicKey&&!newHardware&&!replaceIdentity&&!p.privateKey;
+    if(!sameIdentity&&!restoreSettingsOnly&&(!replaceIdentity||!p.privateKey))fail('Identity differs. Explicit replacement and a verified private-key backup are required. Nothing was written.');
     const result={warnings:[],optional:{usbLogging:{state:'not-requested'},bluetooth:{state:'not-requested'},bluetoothName:{state:'not-in-backup'},radioCad:{state:'not-in-backup'},radioPreamble:{state:'not-in-backup'}}};
+    if(restoreSettingsOnly)result.warnings.push('The backup contains no private key. The radio kept its new identity.');
     let cliAvailable=info[1]>=14||isWadameshProtocolProfile(info,targetVersion);
     const optionalCli=async(command,label,key)=>{
       let reason;
@@ -388,7 +391,7 @@ export class MeshCore {
     if(nameProbe?.supported)bluetoothName(nameProbe.reply);
     const cadProbe=p.cli['get radio.cad']&&/\bradio\.cad\s+(?:on|off),/i.test(p.cli['get radio.cad'])?await optionalCli('get radio.cad','Radio CAD','radioCad'):null;
     if(cadProbe?.supported)cadStatus(cadProbe.reply);
-    if (!sameIdentity) {
+    if (!sameIdentity&&!restoreSettingsOnly) {
       await this.request([24,...unhex(p.privateKey).subarray(1)],0);
       if (bytesToHex((await this.self()).subarray(4,36)) !== p.publicKey) fail('Restored identity did not verify.');
     }
@@ -445,12 +448,14 @@ export class MeshCore {
     }
     const verified = await this.self();
     if (verified[2]!==saved[2]) fail('TX power readback failed.');
-    if (bytesToHex(verified.subarray(4,58)) !== bytesToHex(saved.subarray(4,58)) || text(verified.subarray(58)) !== text(saved.subarray(58))) fail('Companion settings readback failed.');
+    const verifiedIdentity=restoreSettingsOnly?expectedTargetPublicKey:p.publicKey;
+    if(bytesToHex(verified.subarray(4,36))!==verifiedIdentity)fail('Companion identity readback failed.');
+    if (bytesToHex(verified.subarray(36,58)) !== bytesToHex(saved.subarray(36,58)) || text(verified.subarray(58)) !== text(saved.subarray(58))) fail('Companion settings readback failed.');
     // Preserve off by default; cycle BLE only if it was enabled on this target.
     if (bleState==='on') { try { if(!/OK - Bluetooth off/i.test(await this.cli('set bluetooth off')))fail('Bluetooth off was not confirmed.'); } finally { if(!/OK - Bluetooth on/i.test(await this.cli('set bluetooth on')))fail('Bluetooth could not be re-enabled.'); }if(!/\bbluetooth\s+on\b/i.test(await this.cli('get bluetooth')))fail('Bluetooth did not verify on after resync.'); }
     if(bluetoothProbe.supported)result.optional.bluetooth={state:bleState==='on'?'resynced':'unchanged',value:bleState};
     if(loggingSupported){const current=loggingState(await this.cli('get usb.logging'));if(current===null)fail('USB logging status could not be verified after restore.');if(current!==desiredLogging) { if(!new RegExp(`OK - USB logging ${desiredLogging} \\(saved\\)`,'i').test(await this.cli(`set usb.logging ${desiredLogging}`)))fail('USB logging preference rejected.'); }if(loggingState(await this.cli('get usb.logging'))!==desiredLogging)fail('USB logging readback failed.');result.optional.usbLogging={state:'restored',value:desiredLogging};}
-    progress(1,'Restored identity, channels, contacts, core settings, custom variables, scope and supported structured options. Other CLI snapshots remain for manual comparison.');
+    progress(1,`Restored ${restoreSettingsOnly?'':'identity, '}channels, contacts, core settings, custom variables, scope and supported structured options. Other CLI snapshots remain for manual comparison.`);
     return result;
   }
 }

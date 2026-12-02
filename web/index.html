@@ -113,6 +113,18 @@
         <p>If an erase or recovery step was already pending, follow the retained recovery instructions for that step. An acknowledged packet does not verify the flash or prove startup.</p>
         <button id="nrf-dfu-help-dismiss" type="button" class="secondary">Dismiss guidance</button>
       </section>
+      <div id="nrf-bootloader-offer" class="bootloader-offer" hidden>
+        <p id="nrf-bootloader-status" role="status" aria-live="polite"></p>
+        <button id="prepare-bootloader-update" class="secondary" type="button" aria-describedby="nrf-bootloader-warning" hidden data-lock>Update bootloader</button>
+        <p id="nrf-bootloader-warning" class="hint" hidden>Backs up settings before entering DFU. Reinstall the selected application, then restore the saved settings.</p>
+      </div>
+      <div id="bootloader-backup" class="bootloader-offer" hidden>
+        <p id="bootloader-backup-status" role="status" aria-live="polite"></p>
+        <div class="inline-actions">
+          <button id="restore-bootloader-backup" class="secondary" type="button" hidden data-lock>Restore saved settings</button>
+          <button id="discard-bootloader-backup" class="secondary" type="button" data-lock>Clear browser backup</button>
+        </div>
+      </div>
       <details id="firmware-details"><summary>Firmware details</summary>
         <p id="workflow-guidance" class="hint">Review &amp; flash backs up supported radios, checks the firmware, and asks for confirmation before writing.</p>
         <p id="install-mode-hint" class="hint" role="status" aria-live="polite">Update preserves settings. Erase &amp; new install deletes them.</p>
@@ -202,27 +214,18 @@
           <details id="esp-retry-options"><summary>Interrupted ESP32 write</summary><p class="hint">A retry keeps the exact image and chip MAC, needs a new port selection, and never resets automatically. Discarding its retry record does not undo on-device writes or clear a pending partition migration.</p><button id="discard-esp-recovery" class="secondary" disabled data-lock>Discard ESP retry record</button></details>
         </div>
         <div>
-          <div id="nrf-bootloader-offer" class="bootloader-offer" hidden>
-            <p id="nrf-bootloader-status" role="status" aria-live="polite">Installed bootloader version has not been checked.</p>
-            <button id="prepare-bootloader-update" class="secondary" type="button" aria-describedby="nrf-bootloader-warning" hidden data-lock>Prepare bootloader update</button>
-            <p id="nrf-bootloader-warning" class="hint">The flasher automatically downloads a backup if it can read the running radio. You may need to reinstall the matching application.</p>
-          </div>
           <details id="bootloader-options" hidden><summary>Standard OTAFIX bootloader · latest stable</summary><p id="bootloader-detail" class="hint">Recommendations use our latest stable release's exact-board manifest. Select matching hardware or an explicit artifact. nRF52 uses the serial DFU ZIP, never a mounted drive. Recovery builds remain separate.</p><select id="bootloader-source" aria-label="Board bootloader ZIP" data-lock></select><button id="load-bootloader" class="secondary" data-lock>Load bootloader ZIP</button></details>
           <details id="dfu-key-options" hidden>
             <summary>Signed-only OTAFIX bootloader</summary>
-            <p class="hint">Generate a P-256 key or import a key you already own. The flasher saves the key in this browser and downloads a backup when it generates one. Keep the backup private.</p>
+            <label for="dfu-key-phrase">Signing key password</label>
+            <input id="dfu-key-phrase" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="dfu-key-phrase-hint" data-lock>
+            <p id="dfu-key-phrase-hint" class="hint">Use a unique passphrase. The same password recreates the same signing key. Keep the downloaded backup private.</p>
+            <button id="dfu-key-derive" class="primary" type="button" data-lock>Create key from password</button>
             <div class="inline-actions">
-              <button id="dfu-key-generate" class="secondary" type="button" data-lock>Generate signing key</button>
+              <button id="dfu-key-generate" class="secondary" type="button" data-lock>Generate random key</button>
               <label for="dfu-key-import">Import P-256 key PEM</label>
               <input id="dfu-key-import" type="file" accept=".pem,.key" data-lock>
             </div>
-            <details>
-              <summary>Derive key from a password</summary>
-              <label for="dfu-key-phrase">Password or sentence</label>
-              <input id="dfu-key-phrase" type="password" autocomplete="new-password" maxlength="4096" data-lock>
-              <p class="hint">The same password always creates the same signing key. Choose a unique sentence to make it harder to guess.</p>
-              <button id="dfu-key-derive" class="secondary" type="button" data-lock>Use password</button>
-            </details>
             <p id="dfu-key-status" role="status" class="hint"></p>
             <div class="inline-actions">
               <button id="dfu-key-install" class="secondary" type="button" data-lock>Prepare signed-only bootloader</button>
@@ -485,7 +488,7 @@ No hardware operations have been performed.</pre><div class="console-input"><lab
   </main>
   <dialog id="confirm-dialog"><form method="dialog"><div class="eyebrow">EXPLICIT AUTHORIZATION</div><h2 id="confirm-title">Confirm operation</h2><p id="confirm-detail"></p><p id="confirm-warning" class="notice"></p><fieldset id="confirm-esp-slots" class="confirm-esp-slots" hidden><legend>ESP32 application slots</legend><div class="confirm-esp-slot-options"><label><input id="confirm-esp-slot-a" name="confirm-esp-slot" type="radio" value="a"><span id="confirm-esp-slot-a-label">Slot A</span></label><label><input id="confirm-esp-slot-b" name="confirm-esp-slot" type="radio" value="b"><span id="confirm-esp-slot-b-label">Slot B</span></label><label><input id="confirm-esp-slot-both" name="confirm-esp-slot" type="radio" value="both" checked><span id="confirm-esp-slot-both-label">Both slots</span></label></div><p id="confirm-esp-slot-reason" class="hint"></p><p id="confirm-esp-slot-summary" role="status" aria-live="polite"></p></fieldset><div class="inline-actions"><button value="cancel" class="secondary">Cancel</button><button id="confirm-submit" value="confirm" class="danger">Confirm operation</button></div></form></dialog>
   <dialog id="question-dialog"><form method="dialog"><h1 id="question-backup-title" hidden>JSON backup has been downloaded</h1><h2 id="question-title"></h2><p id="question-detail"></p>
-    <details id="question-backup-coverage" hidden><summary>What's included</summary><p id="question-backup-coverage-text" class="hint"></p></details>
+    <p id="question-backup-coverage" class="hint" hidden></p>
     <div id="question-backup-json-view" class="backup-json-view" hidden>
       <p id="question-backup-download-hint" class="hint">Check your browser’s Downloads for the JSON file. This saves your settings; it is not firmware. Keep it on your computer, not on the radio.</p>
       <label for="question-backup-json">Backup JSON</label>

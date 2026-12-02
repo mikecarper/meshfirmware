@@ -172,7 +172,7 @@ test('built Chromium flasher derives, reopens, and restores a signing key locall
   assert.match(blockedDirective || '', /^script-src/);
   assert.equal(await page.locator('body').getAttribute('data-inline-script-ran'), null);
 
-  await page.locator('#dfu-key-options details > summary').click();
+  assert.equal(await page.locator('#dfu-key-phrase').isVisible(), true);
   await page.locator('#dfu-key-phrase').fill(phrase);
   const backup = await downloadFrom(page, '#dfu-key-derive');
   assert.equal(backup.name, `otafix-dfu-${fingerprint}.pem`);
