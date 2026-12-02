@@ -30,15 +30,16 @@ test('DFU reports 100% as soon as STOP is acknowledged and keeps the full activa
   for(const length of [256,128*1024,900*1024]){
     const pkg=firmware(length),io=transport(),pages=Math.ceil(length/4096)+1;
     const eraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7))),activationWait=eraseWait+Math.ceil(pages*204.8),chunks=Math.ceil(length/512);
-    const total=eraseWait+205+Math.floor(chunks/8)*205+205+activationWait;
+    const preparationWait=30000;
+    const total=preparationWait+205+Math.floor(chunks/8)*205+205+activationWait;
     await flashNrf(io.link,pkg,io.onProgress,{delay:io.delay});
     const writes=io.events.filter(event=>event.type==='write');
     assert.deepEqual(writes.map(event=>event.command),[3,1,...Array(chunks).fill(4),5]);
-    assert.equal(writes[0].at,0);assert.equal(writes[1].at,eraseWait);assert.equal(writes[2].at,eraseWait+205);
+    assert.equal(writes[0].at,0);assert.equal(writes[1].at,preparationWait);assert.equal(writes[2].at,preparationWait+205);
     assert.equal(writes.at(-1).at,total-activationWait);
     assert.equal(io.waited(),total);assert.equal(io.events.filter(event=>event.type==='delay').reduce((sum,event)=>sum+event.ms,0),total);
     const preparation=io.events.filter(event=>event.type==='progress'&&event.phase==='prepare'&&/remaining/.test(event.label));
-    assert.equal(preparation.length,Math.ceil(eraseWait/1000));
+    assert.deepEqual(preparation.map(event=>event.label.match(/about (\d+)s remaining/)?.[1]),Array.from({length:30},(_,i)=>String(30-i)));
     const finishedData=io.events.filter(event=>event.type==='progress'&&event.value===1);
     assert.equal(finishedData.length,2);assert.ok(finishedData.every(event=>event.transferAcknowledged));
     assert.equal(finishedData[0].at,writes.at(-1).at);assert.match(finishedData[0].label,/^Activating firmware.*until Done/);

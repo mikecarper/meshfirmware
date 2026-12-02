@@ -175,17 +175,20 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
       const interval=Math.min(1000,remaining);await delay(interval);remaining-=interval;
     }
   }
-  const pages = Math.ceil(pkg.payload.length / 4096) + 1, eraseWait = Math.min(30000,Math.max(500,Math.ceil(pages * 89.7))), activationWait=eraseWait+Math.ceil(pages*204.8);
+  const pages=Math.ceil(pkg.payload.length/4096)+1;
+  const preparationWait=30000;
+  const estimatedEraseWait=Math.min(30000,Math.max(500,Math.ceil(pages*89.7)));
+  const activationWait=estimatedEraseWait+Math.ceil(pages*204.8);
   onProgress(0,'Waiting for DFU start…');
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
     // START may have been accepted and triggered an erase even if the host
     // could not write/read or parse its acknowledgement. Keep the connection
-    // stable for the full preparation allowance, then report the failure.
-    await waitWithProgress(eraseWait,0,'Preparation unconfirmed; waiting before closing USB');
+    // stable for the estimated erase time, then report the failure.
+    await waitWithProgress(estimatedEraseWait,0,'Preparation unconfirmed; waiting before closing USB');
     throw uncertainFailure(error,'start');
   }
-  await waitWithProgress(eraseWait,0,'Preparing DFU flash space');
+  await waitWithProgress(preparationWait,0,'Preparing DFU flash space');
   const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
   await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
   await delay(205);
