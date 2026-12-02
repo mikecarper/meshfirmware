@@ -1363,15 +1363,46 @@ test('Reconnect to verify opens the chooser as soon as acknowledged DFU disconne
     };
     const flashing=ui.elements.get('flash').onclick();await activation;
     if(dismiss)ui.elements.get('flash-progress-close').onclick();
+    const dialog=ui.elements.get('flash-progress-dialog');
     const reconnect=ui.elements.get(dismiss?'select-port':'flash-progress-reconnect');
     assert.equal(reconnect.disabled,false);assert.equal(reconnect.hidden,false);
     const selection=reconnect.onclick();
     assert.equal(ui.calls.at(-1),'chooser','USB selection must start during the click');
+    assert.equal(dialog.open,!dismiss,'Keep the popup open until the chooser succeeds');
     await selection;
+    assert.equal(dialog.open,false);
     assert.ok(!ui.calls.includes('verify'));assert.equal(reconnect.disabled,true);
     finishActivation();await flashing;
     assert.deepEqual(ui.calls,['dfu-open','chooser','dfu-close','verify']);
   }
+});
+
+test('Reconnect to verify keeps the completed progress popup open until an application port is selected',async()=>{
+  const ui=await nrfActivationWorkbench();
+  const dialog=ui.elements.get('flash-progress-dialog'),reconnect=ui.elements.get('flash-progress-reconnect');
+  ui.context.flashNrf=async(_link,_pkg,onProgress)=>{
+    onProgress(1,'Activating firmware…',{transferAcknowledged:true});
+    ui.serialEvents.disconnect({port:ui.port});
+  };
+  ui.context.verifyApplication=async()=>{assert.equal(dialog.open,false);ui.calls.push('verify');};
+  await ui.elements.get('flash').onclick();
+  assert.equal(dialog.open,true);assert.equal(reconnect.disabled,false);
+  ui.context.navigator.serial.requestPort=async()=>{throw Object.assign(Error('No port selected by the user.'),{name:'NotFoundError'});};
+  await reconnect.onclick();
+  assert.equal(dialog.open,true);assert.equal(reconnect.disabled,false);
+  for(const invalid of [ui.port,{getInfo:ui.appPort.getInfo,connected:false}]){
+    ui.context.navigator.serial.requestPort=async()=>invalid;
+    await reconnect.onclick();
+    assert.equal(dialog.open,true);assert.equal(reconnect.disabled,false);
+    assert.match(ui.elements.get('flash-progress-warning').textContent,/running application USB port/);
+  }
+  assert.ok(!ui.calls.includes('verify'));
+  ui.context.navigator.serial.requestPort=async()=>ui.appPort;
+  const verifying=reconnect.onclick();
+  assert.equal(dialog.open,true);
+  await verifying;
+  assert.equal(dialog.open,false);assert.equal(ui.evaluate('state.port'),ui.appPort);
+  assert.equal(ui.calls.filter(call=>call==='verify').length,1);
 });
 
 test('a proven app-port availability hint lets normal post-transfer startup verification finish without another chooser',async()=>{

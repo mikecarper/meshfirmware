@@ -3093,6 +3093,9 @@ async function identifyAndStageUsbBackup(callback,reportStage){
   const device=await operation(callback,{reportStage});
   if(device&&device===state.device)await startEarlyUsbBackup();
 }
+function isReturningApplicationPort(port,reconnect){
+  return !!port&&port.connected!==false&&port!==reconnect.dfuPort&&!dfuIds.has(portId(port));
+}
 function chooseActivationApplicationPort(reconnect){
   if(reconnect.request||reconnect.applicationPort)return;
   const transfer=state.flashProgress;
@@ -3100,12 +3103,13 @@ function chooseActivationApplicationPort(reconnect){
   reconnect.request=(async()=>{
     try{
       const port=await navigator.serial.requestPort();
-      if(port===reconnect.dfuPort||dfuIds.has(portId(port))){
+      if(!isReturningApplicationPort(port,reconnect)){
         reconnect.message='Choose the same radio’s running application USB port. Keep the radio powered.';
         return;
       }
       reconnect.applicationPort=port;
       if(state.flashProgress===transfer&&state.knownApplicationPort?.port===port)state.knownApplicationPort.available=true;
+      if(state.flashProgress===transfer||state.flashResult===transfer)closeFlashResult();
     }catch(error){
       reconnect.message=error?.name==='NotFoundError'?'USB selection cancelled. You can choose the application port again.':'USB selection failed. Choose the application port again.';
     }
@@ -3125,7 +3129,7 @@ async function verifySelectedUsbPort(port){
   $('already-bootloader').checked=false;notice('Application port selected. Verifying running firmware…');
   await verifyApplication();
 }
-async function selectUsbPort(){
+async function selectUsbPort({flashResult=null}={}){
   let port;
   try{port = await navigator.serial.requestPort();} // Must remain the first awaited browser operation after the click.
   catch(error){
@@ -3135,6 +3139,14 @@ async function selectUsbPort(){
       return chooserCancelled;
     }
     throw error;
+  }
+  if(flashResult){
+    if(state.flashResult!==flashResult||!state.verification)return;
+    if(!isReturningApplicationPort(port,flashResult.reconnect)){
+      $('flash-progress-warning').textContent='Choose the same radio’s running application USB port to verify startup.';
+      return;
+    }
+    closeFlashResult();
   }
   if(state.radioFailure?.port!==port)state.radioFailure=null;
   if(state.backupApplicationRequest){
@@ -4263,8 +4275,9 @@ $('flash-progress-dialog').addEventListener('cancel',event=>{if(state.flashProgr
 $('flash-progress-dialog').addEventListener('keydown',event=>{if(state.flashProgress&&event.key==='Escape'){event.preventDefault();event.stopPropagation();}});
 $('flash-progress-close').onclick=closeFlashResult;
 $('flash-progress-reconnect').onclick=()=>{
-  if(!state.flashProgress)closeFlashResult();
-  return $('select-port').onclick();
+  const reconnect=activationReconnect(),flashResult=state.flashResult;
+  if(reconnect)return chooseActivationApplicationPort(reconnect);
+  if(flashResult?.reconnect&&state.verification)return operation(()=>selectUsbPort({flashResult}),{reportStage:'Startup verification'});
 };
 $('flash-progress-dialog').addEventListener('close',()=>{if(!state.flashProgress){state.flashResult=null;updatePostFlashAdvice();updateNextAction();}});
 window.addEventListener('beforeunload',event => { if (state.busy||state.flashProgress||state.migrationApproval) { event.preventDefault(); event.returnValue = ''; } });
