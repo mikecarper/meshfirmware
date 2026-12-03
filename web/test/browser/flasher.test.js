@@ -217,6 +217,14 @@ test('Windows USB help opens after an empty selection and highlights the driver 
   assert.equal(await help.evaluate(details => details.open), false);
   await page.locator('#select-port').click();
   await cp210x.waitFor({state:'visible'});
+  const troubleshooting = help.locator('#windows-usb-troubleshooting');
+  const instructions = troubleshooting.locator('fieldset');
+  assert.equal(await instructions.isVisible(), false);
+  await troubleshooting.locator('summary').click();
+  assert.equal(await instructions.isVisible(), true);
+  assert.equal(await troubleshooting.getByRole('link', {name: 'Code 28'}).isVisible(), true);
+  await troubleshooting.locator('summary').click();
+  assert.equal(await instructions.isVisible(), false);
   assert.match(await page.locator('#notice').textContent(), /If your radio was missing from the list/);
   const driverLinks = help.locator('.windows-driver-list a');
   const driverUrls = [

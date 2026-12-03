@@ -23,7 +23,6 @@
       <details id="windows-usb-help" hidden>
         <summary>Windows USB drivers</summary>
         <div class="usb-workflow-help">
-          <p>Look for your radio below. If the USB chip varies by revision, match the chip shown in <strong>Device Manager</strong>.</p>
           <dl class="windows-driver-list">
             <div data-driver-boards="Heltec v2|Heltec v3|Heltec WSL3">
               <dt>Heltec V2, V3 and Wireless Stick Lite V3</dt>
@@ -31,15 +30,15 @@
             </div>
             <div data-driver-boards="LilyGo T-Beam (SX1262)|LilyGo T-Beam 1.2 (SX1276)|LilyGo LoRa32 V2.1_1.6">
               <dt>LilyGO T-Beam (classic) and LoRa32 V1.6.1</dt>
-              <dd><a href="https://www.wch-ic.com/downloads/CH343SER_ZIP.html" target="_blank" rel="noopener">WCH CH343SER for CH9102 or CH343</a>. Check the chip name before installing.</dd>
+              <dd><a href="https://www.wch-ic.com/downloads/CH343SER_ZIP.html" target="_blank" rel="noopener">WCH driver for CH9102 or CH343</a></dd>
             </div>
             <div data-driver-boards="Heltec v4|Heltec v4 R8|Heltec v4 + Expansion Kit (Touch)|Heltec v4 R8 + Expansion Kit (Touch)|LilyGo T-Deck|LilyGo T-Lora Pager (LR1121)|LilyGo T-Lora Pager (SX1262)">
               <dt>Heltec V4 and V4 R8, LilyGO T-Deck and T-LoRa Pager</dt>
-              <dd>These normally use the built-in Windows serial driver. If Device Manager shows USB JTAG/serial debug entries without a COM port, follow <a href="https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-usb-driver.html" target="_blank" rel="noopener">Espressif’s USB serial driver steps</a>.</dd>
+              <dd><a href="https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-usb-driver.html" target="_blank" rel="noopener">Built-in Windows driver · Espressif setup</a></dd>
             </div>
             <div data-driver-boards="RAK WisBlock / WisMesh (RAK 4631)|Seeed Studio Xiao nRF52 WIO|Seeed Studio SenseCAP T1000-E|LilyGo T-Echo|Heltec Mesh Node T096|Heltec T114">
               <dt>RAK4631, XIAO nRF52840, T1000-E, T-Echo, Heltec T096 and T114</dt>
-              <dd>Windows 10/11 uses its <a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids" target="_blank" rel="noopener">built-in USB serial driver</a> when the radio exposes a serial port.</dd>
+              <dd><a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids" target="_blank" rel="noopener">Built-in Windows USB serial driver</a></dd>
             </div>
             <div>
               <dt>Radios and USB-to-serial adapters with CH340 or CH341</dt>
@@ -50,8 +49,15 @@
               <dd><a href="https://ftdichip.com/drivers/vcp-drivers/" target="_blank" rel="noopener">FTDI Virtual COM Port driver</a></dd>
             </div>
           </dl>
-          <p>In Device Manager, unplug and reconnect the radio to see which entry changes under <strong>Ports (COM &amp; LPT)</strong> or <strong>Other devices</strong>. If the device’s properties show <a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-install" target="_blank" rel="noopener">Code 28</a>, Windows hasn’t installed the driver. If no entry changes, try another USB data cable or port.</p>
-          <p>For a Heltec V4 with no application USB port, hold <strong>PRG</strong>, tap <strong>RST</strong>, then release <strong>PRG</strong> to check for a bootloader COM port. Once a COM port appears, try <strong>Choose USB port</strong> again.</p>
+          <details id="windows-usb-troubleshooting">
+            <summary>USB connection help</summary>
+            <fieldset>
+              <legend>Missing USB port</legend>
+              <p>In <strong>Device Manager</strong>, unplug and reconnect the radio to see what changes under <strong>Ports (COM &amp; LPT)</strong>, <strong>Other devices</strong>, or <strong>Universal Serial Bus devices</strong>. The USB chip can vary by board revision. Match the driver to the chip Windows shows.</p>
+              <p>If the device’s properties show <a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-install" target="_blank" rel="noopener">Code 28</a>, Windows hasn’t installed the driver. If only a USB JTAG/serial debug entry appears for an ESP32-S3, follow Espressif’s steps above. If no entry changes, try another USB data cable or port.</p>
+              <p>For a Heltec V4 with no application USB port, hold <strong>PRG</strong>, tap <strong>RST</strong>, then release <strong>PRG</strong> to check for a bootloader COM port. Once a COM port appears, try <strong>Choose USB port</strong> again.</p>
+            </fieldset>
+          </details>
         </div>
       </details>
       <div id="bluetooth-radio" hidden>
