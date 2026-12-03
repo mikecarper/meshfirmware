@@ -8,7 +8,7 @@ const publicKey='52'.repeat(32);
 const version='Companion v1.18.0.1-halo-keymind-cascade-dev-03214a16 (protocol 14, build 24-Oct-2026)';
 const frame=payload=>Uint8Array.from([0x3e,payload.length&255,payload.length>>8,...payload]);
 
-function terminalRadio({firstReply,role='companion',reportedVersion=version,logging='usb.logging off; port: USB primary',handoff='OK - Binary mode',binaryKey=publicKey,latePrompt=false,binaryTimeout=false,startInBinary=false,fragmentControl=false,opaqueTraffic=false,omitFreshNonce=false,omitFullBanner=false}={}){
+function terminalRadio({firstReply,role='companion',reportedVersion=version,logging='usb.logging off; port: USB primary',loggingChangeReply=null,handoff='OK - Binary mode',binaryKey=publicKey,latePrompt=false,binaryTimeout=false,startInBinary=false,fragmentControl=false,opaqueTraffic=false,omitFreshNonce=false,omitFullBanner=false}={}){
   const commands=[],writes=[],rawWrites=[],events=[],queue=[],buffer=[];let recovered=false;
   const self=new Uint8Array(66),info=new Uint8Array(82);
   self.set([5,1,22,22]);self.set(Buffer.from(binaryKey,'hex'),4);self.set(encode('52525252'),58);
@@ -23,6 +23,10 @@ function terminalRadio({firstReply,role='companion',reportedVersion=version,logg
   return {commands,writes,rawWrites,events,buffer,
     command:async command=>{
       commands.push(command);events.push(command);
+      if(command==='set usb.logging off'&&loggingChangeReply!==null){
+        if(loggingChangeReply==='OK - USB logging off (saved)')replies['get usb.logging']='usb.logging off; port: USB primary';
+        return loggingChangeReply;
+      }
       assert.ok(Object.hasOwn(replies,command),`Unexpected text command: ${command}`);
       if(command==='get public.key'&&startInBinary&&!recovered)return '\u0088opaque binary packet log';
       return replies[command];
@@ -100,6 +104,30 @@ test('logging on or stream remains an explicitly identified ASCII Companion with
     assert.equal(device.role,'common-cli');assert.equal(device.companionTerminal,true);assert.equal(device.catalogRole,'companionFull');assert.equal(device.usbLogging,logging);assert.equal(device.publicKey,publicKey);assert.match(device.companionModeReason,/detection did not change it/);
     assert.deepEqual(radio.commands,['get public.key','get name','ver','board','get role','get usb.logging']);assert.equal(radio.writes.length,0);assertReadOnly(radio);
   }
+});
+
+test('an authorized bootloader handoff proves the terminal, disables logging, and returns the same binary identity',async()=>{
+  for(const mode of ['on','stream']){
+    const radio=terminalRadio({logging:`usb.logging ${mode}; port: USB primary`,loggingChangeReply:'OK - USB logging off (saved)',omitFullBanner:true});
+    const device=await detectMeshCore(radio,{expectedCompanionKey:publicKey,timeoutMs:50});
+    assert.equal(device.role,'companion');
+    assert.equal(device.publicKey,publicKey);
+    assert.equal(radio.events[0],'terminal-start');
+    assert.deepEqual(radio.commands.slice(-3),['get usb.logging','set usb.logging off','get usb.logging']);
+    assert.ok(radio.events.indexOf('set usb.logging off')<radio.events.indexOf('terminal-stop'));
+    assert.deepEqual(radio.writes.map(payload=>payload[0]),[1,22]);
+  }
+});
+
+test('bootloader handoff stops on changed identity or a logging change that requires reboot',async()=>{
+  const mismatched=terminalRadio({logging:'usb.logging on'});
+  await assert.rejects(detectMeshCore(mismatched,{expectedCompanionKey:'11'.repeat(32),timeoutMs:50}),/identity changed/);
+  assert.deepEqual(mismatched.commands,['get public.key']);
+  assertReadOnly(mismatched);
+  const needsReboot=terminalRadio({logging:'usb.logging on',loggingChangeReply:'OK - USB logging off (saved); reboot required'});
+  await assert.rejects(detectMeshCore(needsReboot,{expectedCompanionKey:publicKey,timeoutMs:50}),/without reboot/);
+  assert.equal(needsReboot.events.includes('terminal-stop'),false);
+  assert.deepEqual(needsReboot.writes,[]);
 });
 
 test('unsupported, ambiguous, or error logging replies cannot authorize a binary handoff',async()=>{

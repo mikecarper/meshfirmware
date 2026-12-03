@@ -462,14 +462,18 @@ export class MeshCore {
 
 // Deliberate handoff for Full Companion text mode; callers must explicitly
 // acknowledge the temporary logging change before setting allowLoggingChange.
+async function disableLoggingForCompanionHandoff(link,timeoutMs){
+  const command='set usb.logging off';
+  const reply=cleanCliReply(await link.command(command,timeoutMs),command);
+  if(!/^OK - USB logging off \(saved\)$/i.test(reply))fail('Logging could not be disabled without reboot.');
+}
 export async function enterCompanionBinary(link,{allowLoggingChange=false}={}) {
   await link.command('+++MESHCORE-TERM-START',500);
   const state=loggingState(await link.command('get usb.logging',700));
   if(state===null)fail('This terminal did not report its USB logging state.');
   if(state==='on') {
     if(!allowLoggingChange)fail('USB logging is on. Explicit permission is required to disable it for binary access.');
-    const reply=await link.command('set usb.logging off',700);
-    if(!/OK - USB logging off \(saved\)/i.test(reply)||/reboot required/i.test(reply))fail('Logging could not be disabled without reboot.');
+    await disableLoggingForCompanionHandoff(link,700);
   }
   if(!/OK - Binary mode/i.test(await link.command('+++MESHCORE-TERM-STOP',700))){if(state==='on')await link.command('set usb.logging on',700).catch(()=>{});fail('Binary-mode handoff was not confirmed. Check the current mode and logging state before retrying.');}
   return {originalLogging:state};
@@ -552,7 +556,7 @@ async function readCompanionBoundary(link,marker,timeoutMs){
   }
   throw Error('Companion terminal boundary was not confirmed before the timeout.');
 }
-async function recoverFullCompanionTerminal(link,timeoutMs){
+async function recoverFullCompanionTerminal(link,timeoutMs,{requireBanner=true}={}){
   const challenge=companionProbeChallenge();
   // A first read can begin inside an opaque packet-log frame. Neither a banner
   // nor a framed SELF_INFO found inside those bytes establishes a boundary.
@@ -561,7 +565,7 @@ async function recoverFullCompanionTerminal(link,timeoutMs){
   await link.write(encode(`+++MESHCORE-TERM-START\r\n${challenge}\r\n`));
   const marker=encode(`${challenge}\r\n  ERROR: unknown command: ${challenge}\r\n> `);
   const result=await readCompanionBoundary(link,marker,timeoutMs);
-  if(rawMarkerOffset(result.before,encode('===== MeshCore Full Companion Terminal =====\r\n'))<0)throw Error('No nonce-bound Full Companion terminal banner was received.');
+  if(requireBanner&&rawMarkerOffset(result.before,encode('===== MeshCore Full Companion Terminal =====\r\n'))<0)throw Error('No nonce-bound Full Companion terminal banner was received.');
 }
 async function handoffCompanionTerminal(link,timeoutMs){
   const challenge=companionProbeChallenge();
@@ -600,7 +604,7 @@ export async function detectMeshCoreCompanion(link,{timeoutMs=1500,publicKey=nul
     return {role:'companion',publicKey:bytesToHex(self.subarray(4,36)),name:text(self.subarray(58)).split('\0')[0],model:text(info.subarray(20,60)).split('\0')[0],version,shortVersion,protocol:info[1],...(terminalVersion?{catalogRole:'companionFull'}:{})};
 }
 
-export async function detectMeshCore(link,{timeoutMs=1500}={}) {
+export async function detectMeshCore(link,{timeoutMs=1500,expectedCompanionKey=null,assertCurrent=()=>{}}={}) {
   async function textDevice(reply,{fullTerminalProven=false}={}){
     // A quiet Companion prints the same key in its banner and its getter.
     // Embedded log text is not evidence; conflicting complete keys fail closed.
@@ -608,6 +612,7 @@ export async function detectMeshCore(link,{timeoutMs=1500}={}) {
     if(keys.length>1)throw companionDetectionError('Conflicting public identities were reported on the selected serial port. Choose the intended application port again.','MESHCORE_IDENTITY_CONFLICT');
     const publicKey=keys.length===1?keys[0]:null;
     if(!publicKey){if(fullTerminalProven)throw companionDetectionError('The proven Full Companion terminal did not report one public identity.');return null;}
+    if(expectedCompanionKey!==null&&publicKey!==expectedCompanionKey)throw companionDetectionError('The USB Companion identity changed before switching modes.','MESHCORE_IDENTITY_MISMATCH');
     const name=cleanCliReply(await link.command('get name',350),'get name'),version=cleanCliReply(await link.command('ver',350),'ver'),board=cleanCliReply(await link.command('board',350),'board');
     let catalogRole=null,reportedRole='';
     try{reportedRole=cleanCliReply(await link.command('get role',350),'get role');catalogRole=reportedCatalogRole(reportedRole);}catch{/* Optional role hints never replace the independently read public identity. */}
@@ -616,13 +621,34 @@ export async function detectMeshCore(link,{timeoutMs=1500}={}) {
       if(fullTerminalProven)throw companionDetectionError('The proven Full Companion terminal did not confirm its role and complete version.');
       return asciiDevice;
     }
-    const loggingReply=cleanCliReply(await link.command('get usb.logging',Math.min(timeoutMs,700)),'get usb.logging');
-    const logging=/^usb\.logging\s+(on|off|stream)(?:;[^\r\n]*)?$/i.exec(loggingReply)?.[1].toLowerCase()??null;
-    if(logging!=='off')return {...asciiDevice,catalogRole:'companionFull',companionTerminal:true,usbLogging:logging,companionModeReason:logging===null?'The Companion terminal did not confirm USB logging is off. Binary access was not requested.':`USB logging is ${logging}. Binary access requires explicitly turning logging off; detection did not change it.`};
+    const loggingTimeout=Math.min(timeoutMs,700);
+    const readLogging=async()=>{
+      const reply=cleanCliReply(await link.command('get usb.logging',loggingTimeout),'get usb.logging');
+      return /^usb\.logging\s+(on|off|stream)(?:;[^\r\n]*)?$/i.exec(reply)?.[1].toLowerCase()??null;
+    };
+    const logging=await readLogging();
+    if(logging!=='off'){
+      if(expectedCompanionKey===null)return {...asciiDevice,catalogRole:'companionFull',companionTerminal:true,usbLogging:logging,companionModeReason:logging===null?'The Companion terminal did not confirm USB logging is off. Binary access was not requested.':`USB logging is ${logging}. Binary access requires explicitly turning logging off; detection did not change it.`};
+      if(logging===null)throw companionDetectionError('The Companion did not report its USB logging state.');
+      assertCurrent();
+      await disableLoggingForCompanionHandoff(link,loggingTimeout);
+      assertCurrent();
+      if(await readLogging()!=='off')throw companionDetectionError('The Companion did not confirm USB logging was off after the change.');
+    }
+    assertCurrent();
     const initialBytes=await handoffCompanionTerminal(link,timeoutMs);
     // Retain every byte after the proven ACK, including a partial opaque push.
     // Subsequent serial bytes remain in link.buffer; neither is cleared here.
     return detectMeshCoreCompanion(link,{timeoutMs,publicKey,terminalVersion:version,initialBytes});
+  }
+  if(expectedCompanionKey!==null){
+    if(typeof expectedCompanionKey!=='string'||!/^[a-f0-9]{64}$/.test(expectedCompanionKey))throw companionDetectionError('Select the Companion application again before switching USB modes.');
+    assertCurrent();
+    // An active text session may not print another banner. Prove a fresh
+    // command boundary, then confirm its role, version and expected identity.
+    await recoverFullCompanionTerminal(link,timeoutMs,{requireBanner:false});
+    assertCurrent();
+    return textDevice(await link.command('get public.key',Math.min(timeoutMs,450)),{fullTerminalProven:true});
   }
   const reply=await link.command('get public.key',Math.min(timeoutMs,450));
   const ascii=await textDevice(reply);if(ascii)return ascii;

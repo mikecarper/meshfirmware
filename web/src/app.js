@@ -1404,7 +1404,7 @@ async function readSelectedBootloaderInfo(){
   $('device-name').textContent=state.device.name;$('device-meta').textContent=`Read from INFO_UF2.TXT${info.version?' · bootloader '+info.version:''} · USB device identity and mode are not verified`;
   selectDetectedBoard();notice(result.hardware?`Read INFO_UF2.TXT and selected ${result.hardware}. ${bootloaderInfoWarning}`:result.reason+' '+bootloaderInfoWarning);
 }
-async function readApplication(link,{verification=null,reportOnly=false}={}) {
+async function readApplication(link,{verification=null,reportOnly=false,expectedCompanionKey=null}={}) {
   const port=state.port,generation=state.generation,assertCurrent=()=>{
     if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while reading the node. Re-select and detect again.');
     if(verification&&state.verification!==verification)fail('The firmware awaiting startup verification changed.');
@@ -1415,7 +1415,9 @@ async function readApplication(link,{verification=null,reportOnly=false}={}) {
   let device;
   try{
     detection?.onProgress({stage:afterNrfTransfer||observedRomBoot?'startup':'meshcore'});
-    device=await detectApplication(link,{assertCurrent,onProgress:detection?.onProgress,afterNrfTransfer});
+    device=expectedCompanionKey===null
+      ?await detectApplication(link,{assertCurrent,onProgress:detection?.onProgress,afterNrfTransfer})
+      :{...await detectMeshCore(link,{expectedCompanionKey,assertCurrent}),firmwareFamily:'meshcore'};
   }
   finally{detection?.finish(!!device);}
   assertCurrent();
@@ -1850,17 +1852,23 @@ function saveWadameshBackup(archive,{port=null,downloadFile=true}={}) {
   if(downloadFile){rememberWadameshBackup(result);downloadSettingsBackup(result,'Wadamesh backup');}
   return result;
 }
-async function captureBackup({wadamesh=false,downloadFile=true,detectedDevice=null,onProgress=progress}={}) {
+async function captureBackup({wadamesh=false,downloadFile=true,detectedDevice=null,onProgress=progress,bootloaderTarget=null}={}) {
   if(wadamesh){
     if(restoreWorkflowBlocked())fail('Finish the pending device operation before backing up Wadamesh.');
     $('backup-role').value='companion';
   }
-  if($('backup-role').value==='ripple')return captureRippleBackup();
+  if(!bootloaderTarget&&$('backup-role').value==='ripple')return captureRippleBackup();
   if(dfuIds.has(portId(state.port))||$('already-bootloader').checked||currentManualNrfDfu()||currentAcknowledgedNrfDfu()){if(!await tryBackupApplication())throw backupApplicationRequired();}
   requireMeshCoreApplication();
   if(!detectedDevice){clearBackupJson();state.backup=null;state.backupApproved=null;}
   const port=state.port,generation=state.generation;
   const archive=await linkOperation(async link=>{
+    if(bootloaderTarget){
+      const device=await readApplication(link,{expectedCompanionKey:bootloaderTarget.switchToBinary?bootloaderTarget.publicKey:null});
+      if(device.role!=='companion'||device.publicKey!==bootloaderTarget.publicKey||applicationBoard(device).hardware!==bootloaderTarget.hardware)
+        fail('The expected Companion did not answer in binary mode on the selected USB port. The bootloader update was stopped before DFU.');
+      return new MeshCore(link).backup(onProgress);
+    }
     const device=detectedDevice||($('backup-role').value==='auto'?await readApplication(link):null);
     if(!device && !state.device) { try {await readApplication(link);}catch{/* Explicit interface choice is still attempted and independently validates identity. */} }
     requireMeshCoreApplication();
@@ -3039,13 +3047,11 @@ function canPrepareBootloaderUpdate(context){return !!context?.assessment.offerU
 function bootloaderShortcut(context){
   if(state.installMode!=='update')return {reason:'Choose Update under Advanced options & troubleshooting → Installation to prepare the bootloader update.'};
   if(!currentApplicationEvidence())return {reason:'Choose the running radio again with Choose USB port. The flasher needs to identify the application before backing it up.'};
-  if(state.device.role!=='companion'){
-    return {reason:state.device.companionTerminal
-      ?'The radio is in Companion text mode. Under Advanced options & troubleshooting → Full Companion text mode, select MeshCore text → binary, then Detect again.'
-      :'The running radio did not expose the Companion backup interface over USB. The bootloader shortcut needs that interface to save contacts and channels before DFU.'};
-  }
+  const switchToBinary=state.device.role==='common-cli'&&state.device.companionTerminal===true;
+  if(state.device.role!=='companion'&&!switchToBinary)return {reason:'The running radio did not expose the Companion backup interface over USB. The bootloader shortcut needs that interface to save contacts and channels before DFU.'};
+  if(!/^[a-f0-9]{64}$/.test(state.device.publicKey||''))return {reason:'Detect the running Companion over USB again so the flasher can verify its identity before backing it up.'};
   const item=$('artifact').value?state.items[Number($('artifact').value)]:null;
-  if(item?.architecture==='nrf52'&&/^companion/i.test(item.role)&&item.hardware===context?.board.hardware&&httpsUrl(item.url)===item.url)return {application:item};
+  if(item?.architecture==='nrf52'&&/^companion/i.test(item.role)&&item.hardware===context?.board.hardware&&httpsUrl(item.url)===item.url)return {application:item,switchToBinary};
   return {reason:'Select a Companion firmware build for this exact board. The bootloader update needs that application to reinstall afterward.'};
 }
 function saveBootloaderBackup(backup){
@@ -3102,10 +3108,11 @@ function updateBootloaderOffer(){
   else message=`The installed bootloader version could not be verified. Our ${reference} is available in advanced options; an unknown version is not assumed outdated. Application updates can continue.`;
   $('nrf-bootloader-status').textContent=message;
   const canOffer=canPrepareBootloaderUpdate(context);
-  const {application,reason}=bootloaderShortcut(context);
+  const {application,reason,switchToBinary}=bootloaderShortcut(context);
   button.hidden=!canOffer;button.disabled=state.busy||!canOffer||!application;
   $('nrf-bootloader-warning').hidden=!canOffer;
-  $('nrf-bootloader-warning').textContent=reason||'Backs up settings before entering DFU. Reinstall the selected application, then restore the saved settings.';
+  $('nrf-bootloader-warning').textContent=reason||(switchToBinary?'Switches Companion USB to binary mode and turns off USB logging to back up settings before DFU. ':'Backs up settings before entering DFU. ')+
+    'Reinstall the selected application, then restore the saved settings.';
 }
 function updateDownload() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=bootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
@@ -3445,7 +3452,7 @@ $('prepare-bootloader-update').onclick=()=>operation(async()=>{
   const context=bootloaderUpdateContext();
   if(!canPrepareBootloaderUpdate(context)||state.bootloaderBackup)
     fail('The board-specific bootloader update is unavailable for the current selection or operation.');
-  const {application,reason}=bootloaderShortcut(context);
+  const {application,reason,switchToBinary}=bootloaderShortcut(context);
   if(!application)fail(reason);
   const port=state.port,identity=state.device.publicKey;
   updateDownload();$('bootloader-source').value=context.info.url;
@@ -3457,11 +3464,18 @@ $('prepare-bootloader-update').onclick=()=>operation(async()=>{
       fail('The radio or firmware changed during bootloader preparation.');
   };
   assertCurrent();
-  const backup=await captureBackup({downloadFile:false});
-  const payload=verifyBackup(backup.archive);
-  assertCurrent();
-  if(backup.port!==port||payload.role!=='companion'||payload.publicKey!==identity)
-    fail('A verified settings backup from this radio is required before the bootloader update.');
+  if(switchToBinary)notice('Switching Companion USB to binary mode for the settings backup.');
+  let backup;
+  try{
+    backup=await captureBackup({downloadFile:false,bootloaderTarget:{publicKey:identity,hardware:context.board.hardware,switchToBinary}});
+    const payload=verifyBackup(backup.archive);
+    assertCurrent();
+    if(backup.port!==port||payload.role!=='companion'||payload.publicKey!==identity)
+      fail('A verified settings backup from this radio is required before the bootloader update.');
+  }catch(error){
+    if(state.pkg===pkg&&!state.plan&&!continuingDeviceFlow())await clearFirmwareSelection();
+    throw error;
+  }
   saveBootloaderBackup({phase:'prepared',bootloaderSha:pkg.sha256,hardware:canonicalHardware(application.hardware),
     applicationName:application.name,applicationUrl:application.url,archive:backup.archive});
   downloadSettingsBackup(backup);

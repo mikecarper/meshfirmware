@@ -5110,8 +5110,11 @@ test('a disabled bootloader shortcut identifies the actual prerequisite',async()
   assert.equal(shortcut.disabled,true);
   assert.match(hint.textContent,/Choose Update.*Installation/);
   ui.evaluate("state.installMode='update';state.device.role='common-cli';state.device.companionTerminal=true;controls();");
+  assert.equal(shortcut.disabled,false);
+  assert.match(hint.textContent,/Switches Companion USB to binary mode.*turns off USB logging/);
+  ui.evaluate("state.device.companionTerminal=false;controls();");
   assert.equal(shortcut.disabled,true);
-  assert.match(hint.textContent,/Companion text mode.*MeshCore text → binary.*Detect again/);
+  assert.match(hint.textContent,/did not expose the Companion backup interface/);
   ui.evaluate("state.device.role='companion';state.portLabelEvidence=null;controls();");
   assert.equal(shortcut.disabled,true);
   assert.match(hint.textContent,/Choose the running radio again/);
@@ -5429,7 +5432,7 @@ test('disconnecting during optional bootloader reporting cannot retain version e
   await assert.rejects(ui.evaluate('readApplication(testLink);'),/changed or disconnected.*bootloader/i);assert.equal(ui.evaluate('state.device'),null);assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.elements.get('prepare-bootloader-update').hidden,true);assert.deepEqual(ui.calls,[]);
 });
 
-async function retainedBootloaderWorkbench(){
+async function retainedBootloaderWorkbench({realCapture=false}={}){
   const ui=await bootloaderOfferWorkbench({role:'companion'});ui.calls.length=0;
   const name=new URL(ui.info.url).pathname.split('/').pop();ui.context.bootPkg=fakePackage({name,kind:'softdevice_bootloader',destructive:true,sha256:ui.info.sha256});
   ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
@@ -5438,7 +5441,7 @@ async function retainedBootloaderWorkbench(){
   const archive={payload},tabStorage=new Map();
   ui.context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   ui.context.verifyBackup=backup=>backup.payload;
-  ui.context.captureBackup=async({downloadFile})=>{
+  if(!realCapture)ui.context.captureBackup=async({downloadFile})=>{
     assert.equal(downloadFile,false);
     ui.calls.push('capture-backup');
     return {archive,port:ui.port,filename:'saved.json',json:'{}'};
@@ -5448,6 +5451,38 @@ async function retainedBootloaderWorkbench(){
   ui.context.touch1200=async port=>{assert.equal(port,ui.port);ui.calls.push('enter-dfu');};
   return {...ui,archive,tabStorage};
 }
+
+test('the bootloader shortcut switches text Companion, backs it up on the same link, and only then enters DFU',async()=>{
+  for(const connection of ['same-radio','changed-identity']){
+    const ui=await retainedBootloaderWorkbench({realCapture:true});
+    ui.evaluate("state.device.role='common-cli';state.device.companionTerminal=true;controls();");
+    const identity=ui.device.publicKey;
+    ui.elements.get('backup-role').value='ripple';
+    ui.context.linkOperation=async callback=>callback(ui.link);
+    ui.context.detectMeshCore=async(link,options)=>{
+      assert.equal(link,ui.link);
+      assert.equal(options.expectedCompanionKey,identity);
+      options.assertCurrent();
+      ui.calls.push('switch-to-binary');
+      return {...ui.device,publicKey:connection==='same-radio'?identity:'22'.repeat(32)};
+    };
+    ui.context.MeshCore=class{
+      constructor(link){assert.equal(link,ui.link);}
+      async cli(){return ui.device.bootloaderVersion||'0.11.0-OTAFIX2.4.3';}
+      async backup(){ui.calls.push('capture-backup');return ui.archive;}
+    };
+    ui.context.exportNativeBackup=async()=>({payload:{}});
+    ui.context.backupSummary=()=>({complete:true,reasons:[]});
+    await ui.elements.get('prepare-bootloader-update').onclick();
+    if(connection==='same-radio')assert.deepEqual(ui.calls,['download-bootloader','switch-to-binary','capture-backup','download-backup','enter-dfu']);
+    else{
+      assert.deepEqual(ui.calls,['download-bootloader','switch-to-binary']);
+      assert.match(ui.elements.get('notice').textContent,/stopped before DFU/);
+      assert.ok(!ui.evaluate('state.bootloaderBackup'));
+      assert.equal(ui.evaluate('state.pkg'),null);
+    }
+  }
+});
 
 test('bootloader shortcut saves a verified backup before DFU and retains it through reinstall and restore',async()=>{
   const ui=await retainedBootloaderWorkbench(),key='meshfirmware.bootloaderBackup';
