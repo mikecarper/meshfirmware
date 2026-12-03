@@ -1866,7 +1866,7 @@ async function captureBackup({wadamesh=false,downloadFile=true,detectedDevice=nu
     if(bootloaderTarget){
       const device=await readApplication(link,{expectedCompanionKey:bootloaderTarget.switchToBinary?bootloaderTarget.publicKey:null});
       if(device.role!=='companion'||device.publicKey!==bootloaderTarget.publicKey||applicationBoard(device).hardware!==bootloaderTarget.hardware)
-        fail('The expected Companion did not answer in binary mode on the selected USB port. The bootloader update was stopped before DFU.');
+        fail('The expected Companion did not answer in binary mode on the selected USB port.');
       return new MeshCore(link).backup(onProgress);
     }
     const device=detectedDevice||($('backup-role').value==='auto'?await readApplication(link):null);
@@ -1883,11 +1883,13 @@ async function captureBackup({wadamesh=false,downloadFile=true,detectedDevice=nu
     if(archive.payload.role!=='companion')fail('Wadamesh backup requires a verified companion response.');
     return saveWadameshBackup(archive.payload.wadamesh?archive:sealBackup({...verifyBackup(archive),wadamesh:{version:1,files:[],filesExcluded:0}}),{port,downloadFile});
   }
+  onProgress(1,'Preparing the backup file…');
   const info=port.getInfo(),native=await exportNativeBackup(archive,{usbIdentity:{vendor_id:info.usbVendorId??null,product_id:info.usbProductId??null},deviceHint:state.device?.model||$('hardware').value,sealNative:args=>(state.planner ||=new BrowserPlanner()).call('sealBackup',args)});
   if(state.port!==port||state.generation!==generation)fail('Selected port changed during backup. No saved-backup approval was retained; select and back up the intended radio again.');
   const summary=backupSummary(archive),completeness=native.payload?.completeness;if(completeness){summary.complete=completeness.status==='api-snapshot-complete';summary.reasons=[...new Set([...summary.reasons,...(completeness.missing_required||[]).map(n=>'Missing '+n),...(completeness.optional_errors||[]).map(n=>'Query failed: '+n)])];}
   const filename=`mc.config_backup.web.${new Date().toISOString().replace(/[:.]/g,'-')}.json`;
   const coverage=backupCoverage(archive,native),json=JSON.stringify(native,null,2);state.backup={archive,summary,coverage,filename,port,json};
+  onProgress(1,'Settings backup ready.');
   if(downloadFile)downloadSettingsBackup(state.backup);
   return state.backup;
 }
@@ -1919,8 +1921,11 @@ function startEarlyUsbBackup(){
   state.earlyUsbBackup=backup;
   if(!earlyUsbBackupCurrent(backup)||dfuIds.has(portId(port))){discardEarlyUsbBackup();return;}
   backup.task=operation(async()=>{
-    const report=value=>{
-      if(earlyUsbBackupCurrent(backup))progress(value,backup.reviewQueued?'Finishing the settings backup before review…':'Reading settings backup…');
+    const report=(value,message='Reading settings backup…')=>{
+      if(earlyUsbBackupCurrent(backup)){
+        backup.message=message;
+        progress(value,backup.reviewQueued?`Review queued · ${message}`:message);
+      }
     };
     try {
       report(0);
@@ -3455,6 +3460,7 @@ $('prepare-bootloader-update').onclick=()=>operation(async()=>{
   const {application,reason,switchToBinary}=bootloaderShortcut(context);
   if(!application)fail(reason);
   const port=state.port,identity=state.device.publicKey;
+  progress(0,'Preparing the bootloader image…');
   updateDownload();$('bootloader-source').value=context.info.url;
   await loadBootloaderFirmware();
   const pkg=state.pkg,generation=state.generation;
@@ -3464,7 +3470,7 @@ $('prepare-bootloader-update').onclick=()=>operation(async()=>{
       fail('The radio or firmware changed during bootloader preparation.');
   };
   assertCurrent();
-  if(switchToBinary)notice('Switching Companion USB to binary mode for the settings backup.');
+  if(switchToBinary)progress(0,'Switching Companion USB to binary mode for the settings backup…');
   let backup;
   try{
     backup=await captureBackup({downloadFile:false,bootloaderTarget:{publicKey:identity,hardware:context.board.hardware,switchToBinary}});
@@ -3474,7 +3480,9 @@ $('prepare-bootloader-update').onclick=()=>operation(async()=>{
       fail('A verified settings backup from this radio is required before the bootloader update.');
   }catch(error){
     if(state.pkg===pkg&&!state.plan&&!continuingDeviceFlow())await clearFirmwareSelection();
-    throw error;
+    const message=`Bootloader update stopped before DFU. ${error.message}`;
+    progress(0,message);
+    throw new Error(message,{cause:error});
   }
   saveBootloaderBackup({phase:'prepared',bootloaderSha:pkg.sha256,hardware:canonicalHardware(application.hardware),
     applicationName:application.name,applicationUrl:application.url,archive:backup.archive});
@@ -3955,7 +3963,7 @@ $('flash').onclick = async () => {
     if(!canQueueUsbBackupReview())return;
     const generation=state.generation;
     backup.reviewQueued=true;
-    progress($('progress').value,'Finishing the settings backup before review…');controls();
+    progress($('progress').value,`Review queued · ${backup.message||'Reading settings backup…'}`);controls();
     await backup.task;
     if(state.port!==backup.port||state.device!==backup.device||state.generation!==generation)return;
   }

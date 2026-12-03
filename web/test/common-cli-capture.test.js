@@ -10,8 +10,12 @@ const exportOptions={usbIdentity:{vendor_id:0x303a,product_id:0x1001},deviceHint
 const regionSnapshot=()=>({schema:'org.meshfirmware.regions/v1',entries:[{name:'north',parent:'*',floodAllowed:true},{name:'west',parent:'north',floodAllowed:false}],wildcardFloodAllowed:true,home:'*',default:'north'});
 
 test('CommonCLI capture queries expanded exposed preferences without changing logging or reading messages',async()=>{
-  const commands=[],link={async command(command){commands.push(command);if(command==='get public.key')return `> ${publicKey}`;if(command==='get prv.key')return `> ${privateHex}`;if(command==='get usb.logging')return '> usb.logging off';return '> value';}};
-  const archive=await backupCommonCli(link);
+  const commands=[],updates=[];
+  const link={async command(command){commands.push(command);if(command==='get public.key')return `> ${publicKey}`;if(command==='get prv.key'){assert.equal(updates.at(-1),'Reading · Private identity…');return `> ${privateHex}`;}if(command==='get usb.logging')return '> usb.logging off';return '> value';}};
+  const archive=await backupCommonCli(link,(_value,message)=>updates.push(message));
+  assert.ok(updates.includes('Reading · Primary radio settings…'));
+  assert.ok(updates.includes('Reading · Wi-Fi password…'));
+  assert.ok(!updates.some(message=>message.includes(privateHex)||message.includes(publicKey)));
   for(const command of ['get bluetooth','get bluetooth.name','get usb.logging','get radio.cad','get radio.rxgain','get radio.fem.rxgain','get radio.fem.txgain','get radio.rxps.config','get display.rotation','get powersaving','get radio2','get radio2.cross'])assert.ok(commands.includes(command),command);
   assert.equal(commands.filter(command=>command==='get public.key').length,2);assert.equal(archive.payload.replies['get usb.logging'],'> usb.logging off');assert.ok(!commands.some(command=>/^set |reboot|reset|erase|msg|message/i.test(command)));assert.equal(verifyBackup(archive).publicKey,publicKey);
 });

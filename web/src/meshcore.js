@@ -8,6 +8,9 @@ import { fail, hash, words, text } from './firmware.js';
 import { COMMON_CLI_COMMANDS, commonCliReplyState, isCommonCliScalarBackupQuery } from './common-cli.js';
 import { captureRegions, validateRegions } from './regions.js';
 import { captureSettingCapabilities, validateSettingCapabilityRecord, shouldSkipSetting, settingCapability } from './setting-capabilities.js';
+import { backupCommands } from './backup-fields.js';
+
+const readingField = command => `Reading · ${backupCommands[command]?.[1] ?? (command==='region'?'Region list':'Settings')}…`;
 
 const encode = value => new TextEncoder().encode(value);
 const unhex = value => { if (typeof value !== 'string' || !/^(?:[a-f0-9]{2})*$/i.test(value)) fail('Invalid backup hex data.'); return hexToBytes(value); };
@@ -286,14 +289,20 @@ export class MeshCore {
     } finally {this.busy=false;}
   }
   async backup(progress = () => {}) {
+    progress(0,'Reading node name, location and radio settings…');
     const self = await this.self(); if (self[1] !== 1) fail('This framed API is not a companion. Choose CommonCLI capture.');
+    progress(.02,'Reading firmware information and Bluetooth PIN…');
     const info = await this.info(), publicKey = bytesToHex(self.subarray(4,36));
     const p = { role: 'companion', publicKey, self: bytesToHex(self), info: bytesToHex(info), channels: [], contacts: [], options: {}, cli: {}, safeForWipe: false, excluded: ['Unread messages (not consumed)', 'Firmware/bootloader', 'Unexposed or unsupported preferences'] };
+    progress(.04,'Reading supported settings…');
     p.capabilities=await captureSettingCapabilities({command:command=>this.cli(command)});
+    progress(.06,readingField('get prv.key'));
     try { const key = await this.request([23],14); if (key.length !== 65 || publicFromPrivate(key.subarray(1)) !== publicKey) fail('Exported identity is inconsistent.'); p.privateKey = bytesToHex(key); } catch (error) { p.identityWarning = error.message; }
+    progress(.08,readingField('version'));
     try {p.cli.version=await this.cli('version');}catch{p.cli.version=null;}
     if(isWadameshProtocolProfile(info,p.cli.version))p.wadamesh={version:1,files:[],filesExcluded:0};
-    const contacts=await this.contacts({maxContacts:companionContactCapacity(info,p.cli.version),onProgress:(received,total)=>progress(total?received/total*.25:0,`Reading contacts ${received}/${total}`)});
+    progress(.10,'Reading contacts…');
+    const contacts=await this.contacts({maxContacts:companionContactCapacity(info,p.cli.version),onProgress:(received,total)=>progress(.10+.30*received/total,`Reading contacts ${received}/${total}…`)});
     let repaired=0;
     p.contacts=contacts.map(row=>{
       const captured=captureContact(row);
@@ -301,19 +310,25 @@ export class MeshCore {
       return bytesToHex(captured);
     });
     if(repaired)p.contactNamesRepaired=repaired;
-    for (let i = 0; i < info[3]; i++) { const row = await this.request([31,i],18); if (row.length !== 50 || row[1] !== i) fail('Channel response mismatch.'); p.channels.push(bytesToHex(row)); progress(i / info[3],`Reading channel ${i + 1}/${info[3]}`); }
-    for (const [name,command,response] of [['autoadd',59,25],['tuning',43,23],['custom',40,21],['scope',64,28]]) {
+    for (let i = 0; i < info[3]; i++) { progress(.40+.20*i/info[3],`Reading channel ${i + 1}/${info[3]}…`); const row = await this.request([31,i],18); if (row.length !== 50 || row[1] !== i) fail('Channel response mismatch.'); p.channels.push(bytesToHex(row)); }
+    const options=[['autoadd',59,25,'Automatic contact-add preferences'],['tuning',43,23,'Radio tuning'],['custom',40,21,'Custom preferences'],['scope',64,28,'Default flood scope']];
+    for (const [i,[name,command,response,label]] of options.entries()) {
+      progress(.60+.10*i/options.length,`Reading · ${label}…`);
       try { p.options[name] = bytesToHex(await this.request([command],response)); } catch (error) { p.options[name] = { unavailable: error.message }; }
     }
+    progress(.70,'Reading battery level and storage usage…');
     try { const battery=await this.request([20],12); if(![3,11].includes(battery.length))fail('Invalid battery/storage response.');const view=new DataView(battery.buffer,battery.byteOffset,battery.byteLength);p.batteryAndStorage={level:view.getUint16(1,true)};if(battery.length===11){p.batteryAndStorage.used_kb=view.getUint32(3,true);p.batteryAndStorage.total_kb=view.getUint32(7,true);if(p.batteryAndStorage.used_kb>p.batteryAndStorage.total_kb)fail('Storage counters are internally inconsistent.');}}catch(error){p.batteryAndStorage={unavailable:error.message};}
-    for (const command of ['get bluetooth.name','get usb.logging','get usb.logging.always','get usb.debug','get system.watchdog','get bluetooth','get radio.cad','get radio.rxgain','get radio.fem.rxgain','get radio.fem.txgain','get display.rotation','get powersaving','get radio.rxps.config','get radio.rxps.rfrx_disabled','get radio2','get radio2.cross','get storage.layout','get radio.preamble']) {
+    const commands=['get bluetooth.name','get usb.logging','get usb.logging.always','get usb.debug','get system.watchdog','get bluetooth','get radio.cad','get radio.rxgain','get radio.fem.rxgain','get radio.fem.txgain','get display.rotation','get powersaving','get radio.rxps.config','get radio.rxps.rfrx_disabled','get radio2','get radio2.cross','get storage.layout','get radio.preamble'];
+    for (const [i,command] of commands.entries()) {
       if(shouldSkipSetting(p.capabilities,command))continue;
+      progress(.72+.24*i/commands.length,readingField(command));
       try { p.cli[command] = await this.cli(command); } catch { p.cli[command] = null; }
     }
     if(p.cli['get radio.preamble'])try{primaryPreamble(p.cli['get radio.preamble']);}catch{p.cli['get radio.preamble']=null;}
+    progress(.97,'Checking that the radio’s identity is unchanged…');
     if (bytesToHex((await this.self()).subarray(4,36)) !== publicKey) fail('Identity changed during backup.');
     if(p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])) { try { p.cli['get bluetooth.name']=bluetoothName(p.cli['get bluetooth.name']); } catch { p.cli['get bluetooth.name']=null; } }
-    progress(1,'Logical backup captured; not a complete flash image.'); const archive=sealBackup(p);verifyBackup(archive);return archive;
+    const archive=sealBackup(p);verifyBackup(archive);progress(1,'Settings backup verified.');return archive;
   }
   async restore(archive, { newHardware = false, replaceIdentity = false, expectedTargetPublicKey = null, keepTargetIdentity = false } = {}, progress = () => {}) {
     const p = verifyBackup(archive); if (p.role !== 'companion') fail('CommonCLI captures are partial and cannot be automatically restored.');
@@ -481,18 +496,20 @@ export async function enterCompanionBinary(link,{allowLoggingChange=false}={}) {
 
 export async function backupCommonCli(link, progress = () => {}) {
   const commands = [...new Set([...COMMON_CLI_COMMANDS,'get radio.preamble'])];
+  progress(0,readingField('get public.key'));
   const replies = {'get public.key':await link.command('get public.key',600)};
   const key=/(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])/i.exec(replies['get public.key'])?.[0].toLowerCase();
   if(!key)fail('No MeshCore CommonCLI public identity response. A connected DFU/ROM port cannot provide a configuration backup.');
+  progress(.03,'Reading supported settings…');
   const capabilities=await captureSettingCapabilities(link);
   const framedReplies=capabilities.state==='complete';
   for (const [i,command] of commands.entries()) {
-    if(!shouldSkipSetting(capabilities,command)){
-      replies[command]=await link.command(command,600,{framedReply:framedReplies&&isCommonCliScalarBackupQuery(command)});
-    }
-    progress(.85*(i+1)/commands.length,command);
+    if(shouldSkipSetting(capabilities,command))continue;
+    progress(.05+.80*i/commands.length,readingField(command));
+    replies[command]=await link.command(command,600,{framedReply:framedReplies&&isCommonCliScalarBackupQuery(command)});
   }
   const regions=await captureRegions(link,{framedReplies},(value,message)=>progress(.85+.14*value,message));
+  progress(.99,'Checking that the radio’s identity is unchanged…');
   const final=/(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])/i.exec(await link.command('get public.key',600))?.[0].toLowerCase();
   if(final!==key)fail('CommonCLI identity changed during backup.');
   const privateHex=/(?<![a-f0-9])[a-f0-9]{128}(?![a-f0-9])/i.exec(replies['get prv.key'])?.[0];
@@ -627,16 +644,22 @@ export async function detectMeshCore(link,{timeoutMs=1500,expectedCompanionKey=n
       return /^usb\.logging\s+(on|off|stream)(?:;[^\r\n]*)?$/i.exec(reply)?.[1].toLowerCase()??null;
     };
     const logging=await readLogging();
-    if(logging!=='off'){
-      if(expectedCompanionKey===null)return {...asciiDevice,catalogRole:'companionFull',companionTerminal:true,usbLogging:logging,companionModeReason:logging===null?'The Companion terminal did not confirm USB logging is off. Binary access was not requested.':`USB logging is ${logging}. Binary access requires explicitly turning logging off; detection did not change it.`};
-      if(logging===null)throw companionDetectionError('The Companion did not report its USB logging state.');
+    if(logging!=='off'&&expectedCompanionKey===null)return {...asciiDevice,catalogRole:'companionFull',companionTerminal:true,usbLogging:logging,companionModeReason:logging===null?'The Companion terminal did not confirm USB logging is off. Binary access was not requested.':`USB logging is ${logging}. Binary access requires explicitly turning logging off; detection did not change it.`};
+    if(logging==='on'||logging==='stream'){
       assertCurrent();
       await disableLoggingForCompanionHandoff(link,loggingTimeout);
       assertCurrent();
       if(await readLogging()!=='off')throw companionDetectionError('The Companion did not confirm USB logging was off after the change.');
     }
     assertCurrent();
-    const initialBytes=await handoffCompanionTerminal(link,timeoutMs);
+    let initialBytes;
+    try{initialBytes=await handoffCompanionTerminal(link,timeoutMs);}
+    catch(error){
+      // Older Companion firmware can accept the terminal handoff without
+      // implementing the logging getter. Never write an unconfirmed setting.
+      if(logging===null)throw companionDetectionError('The Companion did not report USB logging or confirm its switch to binary mode.');
+      throw error;
+    }
     // Retain every byte after the proven ACK, including a partial opaque push.
     // Subsequent serial bytes remain in link.buffer; neither is cleared here.
     return detectMeshCoreCompanion(link,{timeoutMs,publicKey,terminalVersion:version,initialBytes});

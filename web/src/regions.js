@@ -92,14 +92,23 @@ function requests(link,assertCurrent,{framedReplies=false}={}){
 }
 async function readSnapshot(request,progress){
   progress?.(0,'Reading public region hierarchy');const parsed=treeSnapshot(await request('region'));
-  const home=parseHome(unwrap(await request('region home'),'region home')),defaultName=parseDefault(unwrap(await request('region default'),'region default'));
+  progress?.(.04,'Reading the home region');
+  const home=parseHome(unwrap(await request('region home'),'region home'));
+  progress?.(.08,'Reading the default flood scope');
+  const defaultName=parseDefault(unwrap(await request('region default'),'region default'));
   if(home!==parsed.home)fail('Region home changed during capture.');
   const snapshot=validateRegions({...parsed,default:defaultName});
-  for(const [index,entry]of [{name:'*',parent:'*',floodAllowed:snapshot.wildcardFloodAllowed},...snapshot.entries].entries()){
+  const entries=[{name:'*',parent:'*',floodAllowed:snapshot.wildcardFloodAllowed},...snapshot.entries];
+  for(const [index,entry]of entries.entries()){
+    progress?.(.12+.68*index/entries.length,`Checking region hierarchy and flood policy ${index+1}/${entries.length}`);
     const command='region get '+entry.name,actual=parseEntry(unwrap(await request(command),command));
-    if(!equal(actual,entry))fail('Region entry changed or its full name could not be verified.');progress?.((index+1)/(snapshot.entries.length+2),'Checking region hierarchy and flood policy');
+    if(!equal(actual,entry))fail('Region entry changed or its full name could not be verified.');
   }
-  const repeated=validateRegions({...treeSnapshot(await request('region')),default:parseDefault(unwrap(await request('region default'),'region default'))});
+  progress?.(.84,'Verifying the region hierarchy');
+  const tree=treeSnapshot(await request('region'));
+  progress?.(.89,'Verifying the default flood scope');
+  const repeated=validateRegions({...tree,default:parseDefault(unwrap(await request('region default'),'region default'))});
+  progress?.(.94,'Verifying the home region');
   if(!equal(snapshot,repeated)||parseHome(unwrap(await request('region home'),'region home'))!==snapshot.home)fail('Region settings changed during capture.');
   return snapshot;
 }

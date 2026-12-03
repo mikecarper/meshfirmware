@@ -2914,21 +2914,24 @@ async function connectedRepeaterBackupWorkbench(){
 
 test('USB detection stages the repeater settings and a Review click reuses the completed backup',async()=>{
   const ui=await connectedRepeaterBackupWorkbench();let finishCapture;
-  ui.context.backupCommonCli=async()=>{
+  ui.context.backupCommonCli=async(_link,report)=>{
     ui.calls.push('read-backup');
+    report(.25,'Reading · Node name…');
     await new Promise(resolve=>{finishCapture=resolve;});
+    report(.5,'Reading · Primary radio settings…');
+    assert.equal(ui.elements.get('progress-label').textContent,'Review queued · Reading · Primary radio settings…');
     return ui.archive;
   };
   const connection=ui.elements.get('select-port').onclick();
   for(let turn=0;!finishCapture&&turn<45;turn++)await Promise.resolve();
   assert.equal(typeof finishCapture,'function');
   assert.equal(ui.elements.get('hardware').value,'Heltec Mesh Node T096');
-  assert.match(ui.elements.get('progress-label').textContent,/Reading settings backup/);
+  assert.equal(ui.elements.get('progress-label').textContent,'Reading · Node name…');
   assert.equal(ui.elements.get('flash').disabled,false);
   assert.equal(ui.elements.get('backup-json').value,'');
   assert.equal(ui.downloads.length,0);
   const review=ui.elements.get('flash').onclick();
-  assert.match(ui.elements.get('progress-label').textContent,/Finishing.*before review/);
+  assert.equal(ui.elements.get('progress-label').textContent,'Review queued · Reading · Node name…');
   assert.equal(ui.elements.get('flash').disabled,true);
   assert.ok(!ui.calls.includes('load-firmware'));
   finishCapture();await connection;await review;
@@ -5478,6 +5481,7 @@ test('the bootloader shortcut switches text Companion, backs it up on the same l
     else{
       assert.deepEqual(ui.calls,['download-bootloader','switch-to-binary']);
       assert.match(ui.elements.get('notice').textContent,/stopped before DFU/);
+      assert.match(ui.elements.get('progress-label').textContent,/Bootloader update stopped before DFU/);
       assert.ok(!ui.evaluate('state.bootloaderBackup'));
       assert.equal(ui.evaluate('state.pkg'),null);
     }

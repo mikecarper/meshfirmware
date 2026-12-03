@@ -130,6 +130,18 @@ test('bootloader handoff stops on changed identity or a logging change that requ
   assert.deepEqual(needsReboot.writes,[]);
 });
 
+test('an older Companion can confirm a bootloader handoff without a logging getter',async()=>{
+  const radio=terminalRadio({logging:'Unknown command',omitFullBanner:true});
+  const device=await detectMeshCore(radio,{expectedCompanionKey:publicKey,timeoutMs:50});
+  assert.equal(device.publicKey,publicKey);
+  assert.deepEqual(radio.writes.map(payload=>payload[0]),[1,22]);
+  assertReadOnly(radio);
+  const rejected=terminalRadio({logging:'Unknown command',handoff:'ERROR: set usb.logging off before Binary mode',omitFullBanner:true});
+  await assert.rejects(detectMeshCore(rejected,{expectedCompanionKey:publicKey,timeoutMs:20}),/did not report USB logging or confirm/);
+  assert.deepEqual(rejected.writes,[]);
+  assertReadOnly(rejected);
+});
+
 test('unsupported, ambiguous, or error logging replies cannot authorize a binary handoff',async()=>{
   for(const logging of ['Unknown command','','ERROR: use usb.logging off first','usb.logging off\nusb.logging on','unrelated usb.logging off','usb.logging off trailing']){
     const radio=terminalRadio({logging}),device=await detectMeshCore(radio,{timeoutMs:50});
