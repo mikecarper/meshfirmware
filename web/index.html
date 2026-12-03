@@ -20,6 +20,15 @@
         <a id="open-bluefy" class="button primary" href="bluefy://open?url=https%3A%2F%2Fmikecarper.github.io%2Fmeshfirmware%2F" hidden>Open in Bluefy</a>
         <a id="get-bluefy" class="button secondary" href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" hidden>Get Bluefy</a>
       </div>
+      <details id="windows-usb-help" hidden>
+        <summary>Radio missing from the USB list? Check Windows drivers</summary>
+        <div class="usb-workflow-help">
+          <p>Plug the radio directly into the computer with a USB data cable. In <strong>Device Manager</strong>, unplug and reconnect the radio to see which entry changes. Look under <strong>Ports (COM &amp; LPT)</strong> and <strong>Other devices</strong>.</p>
+          <p>If a COM port appears, try <strong>Choose USB port</strong> again. If the device’s properties show <a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-install" target="_blank" rel="noopener">Code 28</a>, Windows hasn’t installed the driver. If no entry changes, try another data cable or USB port.</p>
+          <p id="windows-usb-heltec-v3"><strong>Heltec V3.</strong> If the CP210x bridge appears without a COM port, install the <a href="https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers" target="_blank" rel="noopener">Silicon Labs CP210x Universal Windows Driver</a>, then reconnect the radio.</p>
+          <p id="windows-usb-heltec-v4"><strong>Heltec V4.</strong> Windows normally shows the built-in ESP32-S3 USB connection as <strong>USB Serial Device (COM…)</strong>. If you only see USB JTAG/serial debug entries, follow <a href="https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-usb-driver.html" target="_blank" rel="noopener">Espressif’s USB serial driver steps</a>. If the running firmware exposes no USB port, hold <strong>PRG</strong>, tap <strong>RST</strong>, then release <strong>PRG</strong> to check for a bootloader COM port.</p>
+        </div>
+      </details>
       <div id="bluetooth-radio" hidden>
         <p id="bluetooth-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
         <div class="inline-actions"><button id="bluetooth-hardware" class="secondary" type="button" data-lock hidden>Use detected hardware</button></div>

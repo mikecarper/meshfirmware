@@ -191,6 +191,10 @@ details { margin-top: 14px; border-top: 1px solid #e3eaee; padding-top: 12px; }
 summary { font-size: 12px; font-weight: 600; color: #526b7d; cursor: pointer; line-height: 1.6; }
 summary:hover { color: var(--teal); }
 details[open] > summary { margin-bottom: 10px; }
+#windows-usb-help { max-width: 780px; margin: 0; padding: 0; border: 0; }
+#windows-usb-help > summary { font-size: 14px; }
+#windows-usb-help .usb-workflow-help { background: white; border: 1px solid var(--line); border-radius: 7px; padding: 0 14px; }
+#windows-usb-help a { text-decoration: underline; }
 #iphone-bluetooth-help { width: min(100%, 680px); margin: 0; padding: 0; border: 0; }
 #iphone-bluetooth-help > summary { min-height: 44px; padding: 9px 0; font-size: 16.8px; }
 #iphone-bluetooth-help fieldset { min-width: 0; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 7px; line-height: 1.55; }

@@ -201,6 +201,33 @@ test('Apple mobile browsers offer collapsed Bluetooth help and show Bluefy links
   }
 });
 
+test('Windows USB help opens after an empty selection and follows the chosen Heltec board', {timeout: 30000}, async t => {
+  const {page, verifyTraffic} = await openSite(t);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgentData', {value: {platform: 'Windows'}});
+    Object.defineProperty(navigator, 'serial', {value: Object.assign(new EventTarget(), {
+      async requestPort() { throw new DOMException('No port selected by the user.', 'NotFoundError'); }
+    })});
+  });
+  await visit(page);
+  const help = page.locator('#windows-usb-help');
+  const v3 = help.getByRole('link', {name: 'Silicon Labs CP210x Universal Windows Driver'});
+  const v4 = help.getByRole('link', {name: 'Espressif’s USB serial driver steps'});
+  assert.equal(await help.isVisible(), true);
+  assert.equal(await help.evaluate(details => details.open), false);
+  await page.locator('#select-port').click();
+  await v3.waitFor({state:'visible'});
+  assert.equal(await v4.isVisible(), true);
+  assert.match(await page.locator('#notice').textContent(), /If your radio was missing from the list/);
+  await page.locator('#hardware').selectOption('Heltec v3');
+  assert.equal(await v3.isVisible(), true);
+  assert.equal(await v4.isVisible(), false);
+  await page.locator('#hardware').selectOption('Heltec v4');
+  assert.equal(await v3.isVisible(), false);
+  assert.equal(await v4.isVisible(), true);
+  verifyTraffic();
+});
+
 test('built Chromium flasher derives, reopens, and restores a signing key locally', {timeout: 60000}, async t => {
   const phrase = 'Controlled interoperability fixture';
   const fingerprint = 'BD41EE0E3709FDEA';

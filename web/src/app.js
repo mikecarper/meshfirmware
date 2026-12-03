@@ -70,6 +70,8 @@ const $ = id => document.getElementById(id);
 // iPad Safari can identify itself as a Mac when it requests desktop sites.
 const appleMobile = /iPhone|iPad|iPod/i.test(`${navigator.platform} ${navigator.userAgent}`)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const windowsDesktop = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform || '')
+  || /\bWindows NT\b/i.test(navigator.userAgent || '');
 let readerBooks, petTracking;
 const chooserCancelled=Symbol('chooser-cancelled');
 // A detected Meshtastic radio defaults to a fresh install. A later manual
@@ -852,6 +854,11 @@ function controls() {
   $('role').disabled ||= custom;$('version').disabled ||= custom;
   updateBootloaderInfoPanel();
   $('select-port').disabled ||= !('serial' in navigator);
+  const windowsUsbHelp=$('windows-usb-help'),hardware=$('hardware').value;
+  windowsUsbHelp.hidden=!windowsDesktop||!('serial' in navigator)||!!state.port||continuingDeviceFlow()||!!state.backupApplicationRequest;
+  if(windowsUsbHelp.hidden)windowsUsbHelp.open=false;
+  $('windows-usb-heltec-v3').hidden=!!hardware&&!/^Heltec v3$/i.test(hardware);
+  $('windows-usb-heltec-v4').hidden=!!hardware&&!/^Heltec v4\b/i.test(hardware);
   updateBluetoothControls();
   $('prepare').hidden=isMeshtasticMigration();$('skip-backup-option').hidden=isMeshtasticMigration()||backupBeforeBootloaderWrite();
   $('prepare').disabled ||= !!completedFirmwareSelection() || !!state.plan?.written || directFlashSelected() || (!state.pkg&&!$('artifact').value) || (!state.port && state.pkg?.architecture !== 'uf2');
@@ -3196,7 +3203,9 @@ async function selectUsbPort({flashResult=null}={}){
   try{port = await navigator.serial.requestPort();} // Must remain the first awaited browser operation after the click.
   catch(error){
     if(error?.name==='NotFoundError'&&/^(?:Failed to execute 'requestPort' on 'Serial': )?No port selected by the user\.?$/.test(error.message||'')){
-      notice('USB selection cancelled. Your current radio and firmware selection are unchanged.');
+      const help=$('windows-usb-help');
+      if(!help.hidden)help.open=true;
+      notice(help.hidden?'USB selection cancelled. Your current radio and firmware selection are unchanged.':'No USB port selected. If your radio was missing from the list, check the Windows USB help above.');
       log('USB selection cancelled by the user. No device operation was sent.');
       return chooserCancelled;
     }
