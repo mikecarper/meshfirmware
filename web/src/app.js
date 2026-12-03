@@ -3030,11 +3030,17 @@ function bootloaderUpdateContext(){
   return {board,info,assessment:assessBootloaderVersion(device.bootloaderVersion,info.version)};
 }
 function canPrepareBootloaderUpdate(context){return !!context?.assessment.offerUpdate&&!continuingDeviceFlow()&&!state.esp&&!state.plan&&(!state.pkg||state.pkg.architecture==='nrf52'&&state.pkg.kind==='application'&&!state.pkg.erase);}
-function bootloaderShortcutApplication(context){
+function bootloaderShortcut(context){
+  if(state.installMode!=='update')return {reason:'Choose Update under Advanced options & troubleshooting → Installation to prepare the bootloader update.'};
+  if(!currentApplicationEvidence())return {reason:'Choose the running radio again with Choose USB port. The flasher needs to identify the application before backing it up.'};
+  if(state.device.role!=='companion'){
+    return {reason:state.device.companionTerminal
+      ?'The radio is in Companion text mode. Under Advanced options & troubleshooting → Full Companion text mode, select MeshCore text → binary, then Detect again.'
+      :'The running radio did not expose the Companion backup interface over USB. The bootloader shortcut needs that interface to save contacts and channels before DFU.'};
+  }
   const item=$('artifact').value?state.items[Number($('artifact').value)]:null;
-  return state.installMode==='update'&&currentApplicationEvidence()&&state.device.role==='companion'&&
-    item?.architecture==='nrf52'&&/^companion/i.test(item.role)&&item.hardware===context?.board.hardware&&
-    httpsUrl(item.url)===item.url?item:null;
+  if(item?.architecture==='nrf52'&&/^companion/i.test(item.role)&&item.hardware===context?.board.hardware&&httpsUrl(item.url)===item.url)return {application:item};
+  return {reason:'Select a Companion firmware build for this exact board. The bootloader update needs that application to reinstall afterward.'};
 }
 function saveBootloaderBackup(backup){
   state.bootloaderBackup=backup;
@@ -3090,12 +3096,10 @@ function updateBootloaderOffer(){
   else message=`The installed bootloader version could not be verified. Our ${reference} is available in advanced options; an unknown version is not assumed outdated. Application updates can continue.`;
   $('nrf-bootloader-status').textContent=message;
   const canOffer=canPrepareBootloaderUpdate(context);
-  const application=bootloaderShortcutApplication(context);
+  const {application,reason}=bootloaderShortcut(context);
   button.hidden=!canOffer;button.disabled=state.busy||!canOffer||!application;
   $('nrf-bootloader-warning').hidden=!canOffer;
-  $('nrf-bootloader-warning').textContent=application
-    ?'Backs up settings before entering DFU. Reinstall the selected application, then restore the saved settings.'
-    :'Connect the running Companion over USB and select the application build to reinstall after the bootloader update.';
+  $('nrf-bootloader-warning').textContent=reason||'Backs up settings before entering DFU. Reinstall the selected application, then restore the saved settings.';
 }
 function updateDownload() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=bootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
@@ -3432,9 +3436,11 @@ updateDfuKeyStatus().catch(() => {
 });
 
 $('prepare-bootloader-update').onclick=()=>operation(async()=>{
-  const context=bootloaderUpdateContext(),application=bootloaderShortcutApplication(context);
-  if(!canPrepareBootloaderUpdate(context)||!application||state.bootloaderBackup)
-    fail('Connect the running Companion and select its application build before updating the bootloader.');
+  const context=bootloaderUpdateContext();
+  if(!canPrepareBootloaderUpdate(context)||state.bootloaderBackup)
+    fail('The board-specific bootloader update is unavailable for the current selection or operation.');
+  const {application,reason}=bootloaderShortcut(context);
+  if(!application)fail(reason);
   const port=state.port,identity=state.device.publicKey;
   updateDownload();$('bootloader-source').value=context.info.url;
   await loadBootloaderFirmware();

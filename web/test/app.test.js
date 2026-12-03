@@ -5072,6 +5072,24 @@ test('a read-only nRF52 bootloader query offers the exact board update separatel
   assert.equal(ui.elements.get('artifact').value,'0');assert.deepEqual(artifactChoices(ui),['0']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['binary-query:get bootloader.ver']);
 });
 
+test('a disabled bootloader shortcut identifies the actual prerequisite',async()=>{
+  const hardware='Seeed Studio SenseCAP T1000-E';
+  const ui=await bootloaderOfferWorkbench({hardware,model:'Seeed Tracker T1000-E',role:'companion',
+    reported:'0.11.0-OTAFIX2.4.3-4-g13ff7c2-test-version-0x02040404',bootloaderInfo:{version:'2.4.13',profile:'t1000_e',hardwareId:'t1000e'}});
+  const {elements}=ui;
+  const shortcut=elements.get('prepare-bootloader-update'),hint=elements.get('nrf-bootloader-warning');
+  assert.equal(shortcut.disabled,false);
+  ui.evaluate("state.installMode='install';controls();");
+  assert.equal(shortcut.disabled,true);
+  assert.match(hint.textContent,/Choose Update.*Installation/);
+  ui.evaluate("state.installMode='update';state.device.role='common-cli';state.device.companionTerminal=true;controls();");
+  assert.equal(shortcut.disabled,true);
+  assert.match(hint.textContent,/Companion text mode.*MeshCore text → binary.*Detect again/);
+  ui.evaluate("state.device.role='companion';state.portLabelEvidence=null;controls();");
+  assert.equal(shortcut.disabled,true);
+  assert.match(hint.textContent,/Choose the running radio again/);
+});
+
 test('XIAO bootloader recommendation follows the connected repeater status, not the shared application image',async()=>{
   const snapshot=xiaoBootloaderSnapshot();
   for(const [board,profile] of [['28860044','xiao_nrf52840_ble'],['28860045','xiao_nrf52840_ble_sense']]){
