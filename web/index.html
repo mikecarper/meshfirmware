@@ -20,42 +20,69 @@
         <a id="open-bluefy" class="button primary" href="bluefy://open?url=https%3A%2F%2Fmikecarper.github.io%2Fmeshfirmware%2F" hidden>Open in Bluefy</a>
         <a id="get-bluefy" class="button secondary" href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" hidden>Get Bluefy</a>
       </div>
-      <details id="windows-usb-help" hidden>
-        <summary>Windows USB drivers</summary>
+      <details id="usb-driver-help" hidden>
+        <summary>USB drivers</summary>
         <div class="usb-workflow-help">
-          <dl class="windows-driver-list">
+          <div class="usb-driver-platform">
+            <label for="usb-driver-os">Operating system</label>
+            <select id="usb-driver-os">
+              <option value="windows">Windows</option>
+              <option value="macos">macOS</option>
+              <option value="linux">Linux</option>
+            </select>
+          </div>
+          <dl class="usb-driver-list">
             <div data-driver-boards="Heltec v2|Heltec v3|Heltec WSL3">
               <dt>Heltec V2, V3 and Wireless Stick Lite V3</dt>
-              <dd><a href="https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers" target="_blank" rel="noopener">Silicon Labs CP210x Universal Windows Driver</a></dd>
+              <dd data-driver-os="windows"><a href="https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers" target="_blank" rel="noopener">Silicon Labs CP210x Universal Windows Driver</a></dd>
+              <dd data-driver-os="macos" hidden><a href="https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers" target="_blank" rel="noopener">Silicon Labs CP210x macOS driver</a></dd>
+              <dd data-driver-os="linux" hidden>Built-in CP210x driver</dd>
             </div>
             <div data-driver-boards="LilyGo T-Beam (SX1262)|LilyGo T-Beam 1.2 (SX1276)|LilyGo LoRa32 V2.1_1.6">
               <dt>LilyGO T-Beam (classic) and LoRa32 V1.6.1</dt>
-              <dd><a href="https://www.wch-ic.com/downloads/CH343SER_ZIP.html" target="_blank" rel="noopener">WCH driver for CH9102 or CH343</a></dd>
+              <dd data-driver-os="windows"><a href="https://www.wch-ic.com/downloads/CH343SER_ZIP.html" target="_blank" rel="noopener">WCH driver for CH9102 or CH343</a></dd>
+              <dd data-driver-os="macos" hidden><a href="https://www.wch-ic.com/downloads/CH341SER_MAC_ZIP.html" target="_blank" rel="noopener">WCH macOS driver for CH9102 or CH343</a></dd>
+              <dd data-driver-os="linux" hidden>Built-in USB serial driver (CDC mode)</dd>
             </div>
             <div data-driver-boards="Heltec v4|Heltec v4 R8|Heltec v4 + Expansion Kit (Touch)|Heltec v4 R8 + Expansion Kit (Touch)|LilyGo T-Deck|LilyGo T-Lora Pager (LR1121)|LilyGo T-Lora Pager (SX1262)">
               <dt>Heltec V4 and V4 R8, LilyGO T-Deck and T-LoRa Pager</dt>
-              <dd><a href="https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-usb-driver.html" target="_blank" rel="noopener">Built-in Windows driver · Espressif setup</a></dd>
+              <dd data-driver-os="windows"><a href="https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-usb-driver.html" target="_blank" rel="noopener">Built-in Windows driver · Espressif setup</a></dd>
+              <dd data-driver-os="macos linux" hidden>Built-in USB serial driver</dd>
             </div>
             <div data-driver-boards="RAK WisBlock / WisMesh (RAK 4631)|Seeed Studio Xiao nRF52 WIO|Seeed Studio SenseCAP T1000-E|LilyGo T-Echo|Heltec Mesh Node T096|Heltec T114">
               <dt>RAK4631, XIAO nRF52840, T1000-E, T-Echo, Heltec T096 and T114</dt>
-              <dd><a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids" target="_blank" rel="noopener">Built-in Windows USB serial driver</a></dd>
+              <dd data-driver-os="windows"><a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids" target="_blank" rel="noopener">Built-in Windows USB serial driver</a></dd>
+              <dd data-driver-os="macos linux" hidden>Built-in USB serial driver</dd>
             </div>
             <div>
               <dt>Radios and USB-to-serial adapters with CH340 or CH341</dt>
-              <dd><a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener">WCH CH341SER Windows driver</a></dd>
+              <dd data-driver-os="windows"><a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener">WCH CH341SER Windows driver</a></dd>
+              <dd data-driver-os="macos" hidden><a href="https://www.wch-ic.com/downloads/CH341SER_MAC_ZIP.html" target="_blank" rel="noopener">WCH CH340/CH341 macOS driver</a></dd>
+              <dd data-driver-os="linux" hidden>Built-in CH341 driver</dd>
             </div>
             <div>
               <dt>FTDI USB-to-serial adapters</dt>
-              <dd><a href="https://ftdichip.com/drivers/vcp-drivers/" target="_blank" rel="noopener">FTDI Virtual COM Port driver</a></dd>
+              <dd data-driver-os="windows macos"><a href="https://ftdichip.com/drivers/vcp-drivers/" target="_blank" rel="noopener">FTDI Virtual COM Port driver</a></dd>
+              <dd data-driver-os="linux" hidden>Built-in FTDI driver</dd>
             </div>
           </dl>
-          <details id="windows-usb-troubleshooting">
+          <details id="usb-driver-troubleshooting">
             <summary>USB connection help</summary>
-            <fieldset>
-              <legend>Missing USB port</legend>
+            <fieldset data-driver-os="windows">
+              <legend>Windows USB troubleshooting</legend>
               <p>In <strong>Device Manager</strong>, unplug and reconnect the radio to see what changes under <strong>Ports (COM &amp; LPT)</strong>, <strong>Other devices</strong>, or <strong>Universal Serial Bus devices</strong>. The USB chip can vary by board revision. Match the driver to the chip Windows shows.</p>
               <p>If the device’s properties show <a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-install" target="_blank" rel="noopener">Code 28</a>, Windows hasn’t installed the driver. If only a USB JTAG/serial debug entry appears for an ESP32-S3, follow Espressif’s steps above. If no entry changes, try another USB data cable or port.</p>
               <p>For a Heltec V4 with no application USB port, hold <strong>PRG</strong>, tap <strong>RST</strong>, then release <strong>PRG</strong> to check for a bootloader COM port. Once a COM port appears, try <strong>Choose USB port</strong> again.</p>
+            </fieldset>
+            <fieldset data-driver-os="macos" hidden>
+              <legend>macOS USB troubleshooting</legend>
+              <p>On a Mac laptop with Apple silicon, unlock it and choose <strong>Allow</strong> if macOS asks to connect the radio. <a href="https://support.apple.com/en-us/102282" target="_blank" rel="noopener">Apple USB accessory help</a></p>
+              <p>Check <strong>System Information → USB</strong> for the radio. In Terminal, <code>ls /dev/cu.*</code> lists serial ports. If USB shows a bridge chip and no serial port appears, use the matching macOS driver above. <a href="https://support.apple.com/guide/system-information/welcome/mac" target="_blank" rel="noopener">Open System Information</a></p>
+            </fieldset>
+            <fieldset data-driver-os="linux" hidden>
+              <legend>Linux USB troubleshooting</legend>
+              <p>Use <code>lsusb</code> to check whether Linux sees the radio. Its serial port usually appears as <code>/dev/ttyACM*</code> or <code>/dev/ttyUSB*</code>.</p>
+              <p>If the port exists but won’t open, check your account’s serial port permissions. The group is often <code>dialout</code>, or <code>uucp</code> on Arch. Sign out and back in after a group change. <a href="https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/establish-serial-connection.html" target="_blank" rel="noopener">Linux serial port permissions</a></p>
             </fieldset>
           </details>
         </div>

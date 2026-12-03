@@ -210,15 +210,15 @@ test('Windows USB help opens after an empty selection and highlights the driver 
     })});
   });
   await visit(page);
-  const help = page.locator('#windows-usb-help');
+  const help = page.locator('#usb-driver-help');
   const cp210x = help.getByRole('link', {name: 'Silicon Labs CP210x Universal Windows Driver'});
   const selected = help.locator('.driver-match');
   assert.equal(await help.isVisible(), true);
   assert.equal(await help.evaluate(details => details.open), false);
   await page.locator('#select-port').click();
   await cp210x.waitFor({state:'visible'});
-  const troubleshooting = help.locator('#windows-usb-troubleshooting');
-  const instructions = troubleshooting.locator('fieldset');
+  const troubleshooting = help.locator('#usb-driver-troubleshooting');
+  const instructions = troubleshooting.locator('fieldset[data-driver-os="windows"]');
   assert.equal(await instructions.isVisible(), false);
   await troubleshooting.locator('summary').click();
   assert.equal(await instructions.isVisible(), true);
@@ -226,7 +226,7 @@ test('Windows USB help opens after an empty selection and highlights the driver 
   await troubleshooting.locator('summary').click();
   assert.equal(await instructions.isVisible(), false);
   assert.match(await page.locator('#notice').textContent(), /If your radio was missing from the list/);
-  const driverLinks = help.locator('.windows-driver-list a');
+  const driverLinks = help.locator('.usb-driver-list a:visible');
   const driverUrls = [
     'https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers',
     'https://www.wch-ic.com/downloads/CH343SER_ZIP.html',
@@ -240,14 +240,45 @@ test('Windows USB help opens after an empty selection and highlights the driver 
   for (const [hardware, driver] of [['Heltec v2', 0], ['Heltec v3', 0], ['LilyGo T-Beam 1.2 (SX1276)', 1], ['Heltec v4', 2], ['Seeed Studio SenseCAP T1000-E', 3]]) {
     await page.locator('#hardware').selectOption(hardware);
     assert.equal(await selected.count(), 1, hardware);
-    assert.equal(await selected.locator('a').getAttribute('href'), driverUrls[driver], hardware);
-    assert.equal(await help.locator('.windows-driver-list a:visible').count(), driverUrls.length);
+    assert.equal(await selected.locator('a:visible').getAttribute('href'), driverUrls[driver], hardware);
+    assert.equal(await driverLinks.count(), driverUrls.length);
   }
   await page.locator('#hardware').selectOption('');
   assert.equal(await selected.count(), 0);
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   verifyTraffic();
+});
+
+test('USB drivers default to the desktop OS and keep the selected troubleshooting fieldset collapsed', {timeout: 30000}, async t => {
+  for (const [platform, initialOs] of [['macOS', 'macos'], ['Linux', 'linux']]) {
+    const {page, verifyTraffic} = await openSite(t);
+    await page.addInitScript(platform => {
+      Object.defineProperty(navigator, 'userAgentData', {value: {platform}});
+      delete Navigator.prototype.serial;
+    }, platform);
+    await visit(page);
+    const help = page.locator('#usb-driver-help');
+    await help.locator(':scope > summary').click();
+    const select = help.getByLabel('Operating system');
+    assert.equal(await select.inputValue(), initialOs);
+    const troubleshooting = help.locator('#usb-driver-troubleshooting');
+    for (const [os, link, label] of [
+      ['macos', 'https://www.wch-ic.com/downloads/CH341SER_MAC_ZIP.html', 'macOS USB troubleshooting'],
+      ['linux', null, 'Linux USB troubleshooting'],
+      ['windows', 'https://www.wch-ic.com/downloads/CH341SER_EXE.html', 'Windows USB troubleshooting']
+    ]) {
+      await select.selectOption(os);
+      assert.equal(await troubleshooting.locator('fieldset:visible').count(), 0);
+      const driverLinks = help.locator('.usb-driver-list a:visible');
+      if (link) assert.ok(await driverLinks.evaluateAll((links, url) => links.some(a => a.href === url), link));
+      else assert.equal(await driverLinks.count(), 0);
+      await troubleshooting.locator('summary').click();
+      assert.deepEqual(await troubleshooting.locator('legend:visible').allTextContents(), [label]);
+      await troubleshooting.locator('summary').click();
+    }
+    verifyTraffic();
+  }
 });
 
 test('built Chromium flasher derives, reopens, and restores a signing key locally', {timeout: 60000}, async t => {

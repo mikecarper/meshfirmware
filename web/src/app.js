@@ -70,8 +70,11 @@ const $ = id => document.getElementById(id);
 // iPad Safari can identify itself as a Mac when it requests desktop sites.
 const appleMobile = /iPhone|iPad|iPod/i.test(`${navigator.platform} ${navigator.userAgent}`)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const windowsDesktop = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform || '')
-  || /\bWindows NT\b/i.test(navigator.userAgent || '');
+const browserPlatform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+const usbDriverOs = appleMobile || /Android|CrOS/i.test(navigator.userAgent || '') ? ''
+  : /\bWin/i.test(browserPlatform) ? 'windows'
+  : /\bMac/i.test(browserPlatform) ? 'macos'
+  : /\bLinux/i.test(browserPlatform) ? 'linux' : '';
 let readerBooks, petTracking;
 const chooserCancelled=Symbol('chooser-cancelled');
 // A detected Meshtastic radio defaults to a fresh install. A later manual
@@ -854,12 +857,12 @@ function controls() {
   $('role').disabled ||= custom;$('version').disabled ||= custom;
   updateBootloaderInfoPanel();
   $('select-port').disabled ||= !('serial' in navigator);
-  const windowsUsbHelp=$('windows-usb-help');
-  windowsUsbHelp.hidden=!windowsDesktop||!('serial' in navigator)||!!state.port||continuingDeviceFlow()||!!state.backupApplicationRequest;
-  if(windowsUsbHelp.hidden)windowsUsbHelp.open=false;
+  const usbDriverHelp=$('usb-driver-help');
+  usbDriverHelp.hidden=!usbDriverOs||!!state.port||continuingDeviceFlow()||!!state.backupApplicationRequest;
+  if(usbDriverHelp.hidden)usbDriverHelp.open=false;
   else {
     const hardware=$('hardware').value;
-    for(const row of document.querySelectorAll('#windows-usb-help [data-driver-boards]')){
+    for(const row of document.querySelectorAll('#usb-driver-help [data-driver-boards]')){
       row.classList.toggle('driver-match',row.getAttribute('data-driver-boards').split('|').includes(hardware));
     }
   }
@@ -3207,9 +3210,9 @@ async function selectUsbPort({flashResult=null}={}){
   try{port = await navigator.serial.requestPort();} // Must remain the first awaited browser operation after the click.
   catch(error){
     if(error?.name==='NotFoundError'&&/^(?:Failed to execute 'requestPort' on 'Serial': )?No port selected by the user\.?$/.test(error.message||'')){
-      const help=$('windows-usb-help');
+      const help=$('usb-driver-help');
       if(!help.hidden)help.open=true;
-      notice(help.hidden?'USB selection cancelled. Your current radio and firmware selection are unchanged.':'No USB port selected. If your radio was missing from the list, check the Windows USB help above.');
+      notice(help.hidden?'USB selection cancelled. Your current radio and firmware selection are unchanged.':'No USB port selected. If your radio was missing from the list, open USB connection help above.');
       log('USB selection cancelled by the user. No device operation was sent.');
       return chooserCancelled;
     }
@@ -4642,6 +4645,14 @@ if(state.migration) notice('A partition migration is pending in this browser. Ke
 if(state.recovery)notice('An nRF52 erase/recovery is pending. Select its original final ZIP and explicitly choose the same radio’s DFU port.');
 if(state.espRecovery)notice('An interrupted ESP32 write is pending. Select its original exact image and the same radio’s waiting ROM port without resetting it.');
 $('iphone-bluetooth-help').hidden=!appleMobile;
+const usbDriverOsSelect=$('usb-driver-os');
+usbDriverOsSelect.value=usbDriverOs||'windows';
+usbDriverOsSelect.onchange=()=>{
+  for(const content of document.querySelectorAll('#usb-driver-help [data-driver-os]')){
+    content.hidden=!content.getAttribute('data-driver-os').split(' ').includes(usbDriverOsSelect.value);
+  }
+};
+usbDriverOsSelect.onchange();
 if ('serial' in navigator) {
   $('browser-status').textContent = 'Web Serial available';
   navigator.serial.addEventListener('connect',event=>{

@@ -191,20 +191,23 @@ details { margin-top: 14px; border-top: 1px solid #e3eaee; padding-top: 12px; }
 summary { font-size: 12px; font-weight: 600; color: #526b7d; cursor: pointer; line-height: 1.6; }
 summary:hover { color: var(--teal); }
 details[open] > summary { margin-bottom: 10px; }
-#windows-usb-help { max-width: 780px; margin: 0; padding: 0; border: 0; }
-#windows-usb-help > summary { font-size: 14px; }
-#windows-usb-help .usb-workflow-help { background: white; border: 1px solid var(--line); border-radius: 7px; padding: 0 14px; }
-#windows-usb-help a { text-decoration: underline; }
-.windows-driver-list { margin: 8px 0; }
-.windows-driver-list > div { padding: 8px 10px; border-inline-start: 3px solid transparent; }
-.windows-driver-list > div + div { border-top: 1px solid var(--line); }
-.windows-driver-list .driver-match { border-inline-start-color: var(--teal); background: #eaf4f2; }
-.windows-driver-list dt { font-weight: 650; color: var(--navy); }
-.windows-driver-list dd { margin: 2px 0 0; }
-#windows-usb-troubleshooting { margin: 0; padding: 8px 0; }
-#windows-usb-troubleshooting fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 7px; }
-#windows-usb-troubleshooting fieldset p { margin: 0 0 8px; }
-#windows-usb-troubleshooting fieldset p:last-child { margin-bottom: 0; }
+#usb-driver-help { max-width: 780px; margin: 0; padding: 0; border: 0; }
+#usb-driver-help > summary { font-size: 14px; }
+#usb-driver-help .usb-workflow-help { background: white; border: 1px solid var(--line); border-radius: 7px; padding: 0 14px; }
+#usb-driver-help a { text-decoration: underline; }
+.usb-driver-platform { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 0 0; }
+.usb-driver-platform label { margin: 0; }
+.usb-driver-platform select { width: auto; }
+.usb-driver-list { margin: 8px 0; }
+.usb-driver-list > div { padding: 8px 10px; border-inline-start: 3px solid transparent; }
+.usb-driver-list > div + div { border-top: 1px solid var(--line); }
+.usb-driver-list .driver-match { border-inline-start-color: var(--teal); background: #eaf4f2; }
+.usb-driver-list dt { font-weight: 650; color: var(--navy); }
+.usb-driver-list dd { margin: 2px 0 0; }
+#usb-driver-troubleshooting { margin: 0; padding: 8px 0; }
+#usb-driver-troubleshooting fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 7px; }
+#usb-driver-troubleshooting fieldset p { margin: 0 0 8px; }
+#usb-driver-troubleshooting fieldset p:last-child { margin-bottom: 0; }
 #iphone-bluetooth-help { width: min(100%, 680px); margin: 0; padding: 0; border: 0; }
 #iphone-bluetooth-help > summary { min-height: 44px; padding: 9px 0; font-size: 16.8px; }
 #iphone-bluetooth-help fieldset { min-width: 0; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 7px; line-height: 1.55; }
