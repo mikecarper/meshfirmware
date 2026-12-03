@@ -195,6 +195,12 @@ details[open] > summary { margin-bottom: 10px; }
 #windows-usb-help > summary { font-size: 14px; }
 #windows-usb-help .usb-workflow-help { background: white; border: 1px solid var(--line); border-radius: 7px; padding: 0 14px; }
 #windows-usb-help a { text-decoration: underline; }
+.windows-driver-list { margin: 12px 0; border-block: 1px solid var(--line); }
+.windows-driver-list > div { padding: 8px 10px; border-inline-start: 3px solid transparent; }
+.windows-driver-list > div + div { border-top: 1px solid var(--line); }
+.windows-driver-list .driver-match { border-inline-start-color: var(--teal); background: #eaf4f2; }
+.windows-driver-list dt { font-weight: 650; color: var(--navy); }
+.windows-driver-list dd { margin: 2px 0 0; }
 #iphone-bluetooth-help { width: min(100%, 680px); margin: 0; padding: 0; border: 0; }
 #iphone-bluetooth-help > summary { min-height: 44px; padding: 9px 0; font-size: 16.8px; }
 #iphone-bluetooth-help fieldset { min-width: 0; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 7px; line-height: 1.55; }

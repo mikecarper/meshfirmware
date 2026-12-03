@@ -201,7 +201,7 @@ test('Apple mobile browsers offer collapsed Bluetooth help and show Bluefy links
   }
 });
 
-test('Windows USB help opens after an empty selection and follows the chosen Heltec board', {timeout: 30000}, async t => {
+test('Windows USB help opens after an empty selection and highlights the driver for the chosen radio', {timeout: 30000}, async t => {
   const {page, verifyTraffic} = await openSite(t);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgentData', {value: {platform: 'Windows'}});
@@ -211,20 +211,34 @@ test('Windows USB help opens after an empty selection and follows the chosen Hel
   });
   await visit(page);
   const help = page.locator('#windows-usb-help');
-  const v3 = help.getByRole('link', {name: 'Silicon Labs CP210x Universal Windows Driver'});
-  const v4 = help.getByRole('link', {name: 'Espressif’s USB serial driver steps'});
+  const cp210x = help.getByRole('link', {name: 'Silicon Labs CP210x Universal Windows Driver'});
+  const selected = help.locator('.driver-match');
   assert.equal(await help.isVisible(), true);
   assert.equal(await help.evaluate(details => details.open), false);
   await page.locator('#select-port').click();
-  await v3.waitFor({state:'visible'});
-  assert.equal(await v4.isVisible(), true);
+  await cp210x.waitFor({state:'visible'});
   assert.match(await page.locator('#notice').textContent(), /If your radio was missing from the list/);
-  await page.locator('#hardware').selectOption('Heltec v3');
-  assert.equal(await v3.isVisible(), true);
-  assert.equal(await v4.isVisible(), false);
-  await page.locator('#hardware').selectOption('Heltec v4');
-  assert.equal(await v3.isVisible(), false);
-  assert.equal(await v4.isVisible(), true);
+  const driverLinks = help.locator('.windows-driver-list a');
+  const driverUrls = [
+    'https://www.silabs.com/software-and-tools/usb-to-uart-bridge-vcp-drivers',
+    'https://www.wch-ic.com/downloads/CH343SER_ZIP.html',
+    'https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-usb-driver.html',
+    'https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-driver-installation-based-on-compatible-ids',
+    'https://www.wch-ic.com/downloads/CH341SER_EXE.html',
+    'https://ftdichip.com/drivers/vcp-drivers/'
+  ];
+  assert.deepEqual(await driverLinks.evaluateAll(links => links.map(link => link.href)), driverUrls);
+  assert.equal(await selected.count(), 0);
+  for (const [hardware, driver] of [['Heltec v2', 0], ['Heltec v3', 0], ['LilyGo T-Beam 1.2 (SX1276)', 1], ['Heltec v4', 2], ['Seeed Studio SenseCAP T1000-E', 3]]) {
+    await page.locator('#hardware').selectOption(hardware);
+    assert.equal(await selected.count(), 1, hardware);
+    assert.equal(await selected.locator('a').getAttribute('href'), driverUrls[driver], hardware);
+    assert.equal(await help.locator('.windows-driver-list a:visible').count(), driverUrls.length);
+  }
+  await page.locator('#hardware').selectOption('');
+  assert.equal(await selected.count(), 0);
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   verifyTraffic();
 });
 

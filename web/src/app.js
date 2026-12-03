@@ -854,11 +854,15 @@ function controls() {
   $('role').disabled ||= custom;$('version').disabled ||= custom;
   updateBootloaderInfoPanel();
   $('select-port').disabled ||= !('serial' in navigator);
-  const windowsUsbHelp=$('windows-usb-help'),hardware=$('hardware').value;
+  const windowsUsbHelp=$('windows-usb-help');
   windowsUsbHelp.hidden=!windowsDesktop||!('serial' in navigator)||!!state.port||continuingDeviceFlow()||!!state.backupApplicationRequest;
   if(windowsUsbHelp.hidden)windowsUsbHelp.open=false;
-  $('windows-usb-heltec-v3').hidden=!!hardware&&!/^Heltec v3$/i.test(hardware);
-  $('windows-usb-heltec-v4').hidden=!!hardware&&!/^Heltec v4\b/i.test(hardware);
+  else {
+    const hardware=$('hardware').value;
+    for(const row of document.querySelectorAll('#windows-usb-help [data-driver-boards]')){
+      row.classList.toggle('driver-match',row.getAttribute('data-driver-boards').split('|').includes(hardware));
+    }
+  }
   updateBluetoothControls();
   $('prepare').hidden=isMeshtasticMigration();$('skip-backup-option').hidden=isMeshtasticMigration()||backupBeforeBootloaderWrite();
   $('prepare').disabled ||= !!completedFirmwareSelection() || !!state.plan?.written || directFlashSelected() || (!state.pkg&&!$('artifact').value) || (!state.port && state.pkg?.architecture !== 'uf2');
