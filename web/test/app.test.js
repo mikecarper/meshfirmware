@@ -3089,7 +3089,7 @@ test('automatic backup asks before downloading and only saves a file on request'
     ui.context.navigator.clipboard={writeText:async()=>assert.fail('Unexpected clipboard write')};
     ui.context.choose=async(title,detail,buttons,options)=>{
       assert.equal(title,'Save settings backup?');assert.match(detail,/Keep the file private/);
-      assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save','Save backup & continue']]);
+      assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save-stop','Save backup & cancel update'],['save','Save backup & continue']]);
       assert.equal(options.backupJson,undefined);assert.match(options.backupDetails,/Not backed up:/);
       assert.equal(ui.downloads.length,0);assert.equal(ui.elements.get('backup-json').value,'');
       return choice;
@@ -3171,18 +3171,25 @@ test('Stop or Escape on either complete or partial backup prevents preparation a
   }
 });
 
-test('nRF52 backup Continue enters DFU once without another typed prompt and Stop sends no reset',async()=>{
-  for(const answer of ['continue','stop','cancel']){
+test('nRF52 backup Continue enters DFU once and all cancel options stop before reset',async()=>{
+  for(const answer of ['continue','stop','cancel','save-stop']){
     const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'nrf52',kind:'application'});ui.evaluate('state.pkg=pkg;state.device.architecture="nrf52";state.portLabelEvidence={port:state.port,device:state.device};');ui.elements.get('transport-mode').value='nrf52';
     ui.context.backupSummary=()=>({complete:false,privateIdentity:true,reasons:[]});
-    ui.context.choose=async(title,_detail,buttons,options)=>{assert.equal(title,'Save settings backup?');assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save','Save backup & continue']]);assert.match(options.backupDetails,/Not backed up:/);assert.doesNotMatch(options.backupDetails,/partial backup/i);return answer;};
+    ui.context.choose=async(title,_detail,buttons,options)=>{assert.equal(title,'Save settings backup?');assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save-stop','Save backup & cancel update'],['save','Save backup & continue']]);assert.match(options.backupDetails,/Not backed up:/);assert.doesNotMatch(options.backupDetails,/partial backup/i);return answer;};
     ui.context.confirm=async()=>{throw Error('nRF52 DFU entry must not ask for another typed confirmation');};
     ui.context.touch1200=async(port,mode)=>{assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('enter-dfu');};ui.context.flashNrf=async()=>{throw Error('DFU entry is not permission to write firmware');};
     await ui.elements.get('prepare').onclick();
     assert.deepEqual(ui.calls,answer==='continue'?['open','capture-backup','close','enter-dfu']:['open','capture-backup','close'],answer);
     assert.equal(ui.evaluate('state.plan'),null,answer);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg,answer);
     if(answer==='continue'){assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.handoff'),true);assert.match(ui.elements.get('notice').textContent,/same radio.*DFU serial port/i);}
-    else{assert.equal(ui.evaluate('state.port'),ui.port);assert.match(ui.elements.get('notice').textContent,/Update cancelled.*backup kept/);}
+    else{
+      assert.equal(ui.evaluate('state.port'),ui.port);
+      assert.equal(ui.evaluate('state.handoff'),false);
+      assert.equal(ui.evaluate('state.backupApproved'),null);
+      assert.ok(ui.evaluate('state.backup.json'));
+      assert.match(ui.elements.get('notice').textContent,answer==='save-stop'?/Backup download started. Update cancelled/:/Update cancelled.*backup kept/);
+    }
+    assert.equal(ui.downloads.length,answer==='save-stop'?1:0);
   }
 });
 
@@ -3649,6 +3656,26 @@ test('cancelling Bluetooth update review retains the backup without approving a 
   await ui.elements.get('flash-secure-bluetooth').onclick();
   assert.deepEqual(downloads,[retained.json]);assert.deepEqual(ui.events,[]);
   assert.equal(captures,1);assert.equal(session.backup,retained);
+});
+
+test('saving a Bluetooth backup and cancelling downloads it without opening the DFU chooser',async()=>{
+  const ui=await wirelessUpdateWorkbench();
+  const publicKey='11'.repeat(32),downloads=[];
+  const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey},backup:null};
+  ui.context.session=session;
+  ui.evaluate('state.bluetooth=session;controls();');
+  const archive={payload:{role:'companion',publicKey}};
+  ui.context.MeshCore=class{async backup(){return archive;}};
+  ui.context.verifyBackup=backup=>backup.payload;
+  ui.context.download=(_name,json)=>downloads.push(JSON.parse(json));
+  ui.context.choose=async()=> 'save-stop';
+  await ui.elements.get('flash-secure-bluetooth').onclick();
+  assert.deepEqual(downloads,[archive]);
+  assert.deepEqual(ui.events,[]);
+  assert.equal(session.backup.archive,archive);
+  assert.equal(session.pendingBackup,null);
+  assert.equal(session.reviewedUpdate,undefined);
+  assert.match(ui.elements.get('notice').textContent,/Backup download started. Update cancelled/);
 });
 
 test('Windows and Mac browsers with Web Serial use the same Bluetooth update without a USB connection',async()=>{

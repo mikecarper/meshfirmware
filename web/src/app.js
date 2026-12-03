@@ -957,7 +957,7 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
   let outcome;
   try { outcome=await callback(); }
   catch (error) {
-    if(error?.code==='BACKUP_REVIEW_CANCELLED'){notice(error.message);return;}
+    if(error?.code==='BACKUP_REVIEW_CANCELLED'){outcome=chooserCancelled;notice(error.message);return;}
     const nrfDfuDetail=nrfDfuFailureDetail(error);
     if(reportStage){
       const port=state.port||startingPort;
@@ -1234,10 +1234,10 @@ async function updateOverSecureBluetooth() {
   const session=state.bluetooth;
   if(bluetoothUpdateNeedsBackup(item)){
     const result=await captureBluetoothBackup({downloadFile:false});
-    const saved=await askToSaveBackup(result,()=>{
+    const {saved,cancelled}=await askToSaveBackup(result,()=>{
       if(selectedSecureBleItem()!==item||state.bluetooth!==session||!session.link.connected)fail('The Bluetooth radio or firmware changed. Review the update again.');
     },{label:'Bluetooth backup'});
-    if(saved===null)keepBluetoothBackupAndCancel(session,result);
+    if(cancelled)keepBluetoothBackupAndCancel(session,result,saved);
     session.pendingBackup=null;
     if(saved)session.backup=result;
     session.reviewedUpdate=item;
@@ -1933,23 +1933,25 @@ async function askToSaveBackup(result,assertCurrent,{detail='',label='Backup'}={
   const coverage=result.coverage||backupCoverage(result.archive);
   const answer=await choose('Save settings backup?',
     ['Your settings backup is ready. Keep the file private.',detail].filter(Boolean).join(' '),
-    [['stop','Cancel update'],['continue','Continue without saving'],['save','Save backup & continue']],
+    [['stop','Cancel update'],['continue','Continue without saving'],['save-stop','Save backup & cancel update'],['save','Save backup & continue']],
     {backupDetails:[contactNameRepairNote(result.archive.payload).trim(),coverage.notIncludedText].filter(Boolean).join(' ')});
   assertCurrent();
-  if(answer==='save'){
+  const saved=answer==='save'||answer==='save-stop';
+  if(saved){
     downloadSettingsBackup(result,label);
     if(result.archive.payload.wadamesh)rememberWadameshBackup(result);
-    return true;
   }
-  return answer==='continue'?false:null;
+  return {saved,cancelled:answer!=='continue'&&answer!=='save'};
 }
-function stopUpdateWithBackup(){
-  throw Object.assign(new Error('Update cancelled. Settings backup kept in this tab.'),{code:'BACKUP_REVIEW_CANCELLED'});
+function stopUpdateWithBackup(saved=false){
+  const message=saved?'Backup download started. Update cancelled.':'Update cancelled. Settings backup kept in this tab.';
+  throw Object.assign(new Error(message),{code:'BACKUP_REVIEW_CANCELLED'});
 }
-function keepBluetoothBackupAndCancel(session,result){
-  session.pendingBackup=result;
+function keepBluetoothBackupAndCancel(session,result,saved=false){
+  if(saved)session.backup=result;
+  session.pendingBackup=saved?null:result;
   bluetoothStatus(session);
-  stopUpdateWithBackup();
+  stopUpdateWithBackup(saved);
 }
 function backupBeforeBootloaderWrite(pkg=state.pkg){
   return pkg?.architecture==='nrf52'&&['bootloader','softdevice','softdevice_bootloader'].includes(pkg.kind)
@@ -2010,8 +2012,11 @@ async function ensureBackup() {
         if(answer!=='continue')keepBluetoothBackupAndCancel(bluetooth,result);
         downloadSettingsBackup(result,'Bluetooth backup');
         saved=true;
-      }else saved=await askToSaveBackup(result,assertCurrent,{label:'Bluetooth backup',detail:next});
-      if(saved===null)keepBluetoothBackupAndCancel(bluetooth,result);
+      }else{
+        const decision=await askToSaveBackup(result,assertCurrent,{label:'Bluetooth backup',detail:next});
+        saved=decision.saved;
+        if(decision.cancelled)keepBluetoothBackupAndCancel(bluetooth,result,saved);
+      }
       bluetooth.pendingBackup=null;
       if(saved){bluetooth.backup=result;state.backup={...result,port};}
       bluetoothStatus(bluetooth);
@@ -2078,12 +2083,13 @@ async function ensureBackup() {
         if(result.archive.payload.wadamesh)rememberWadameshBackup(result);
         saved=true;
       }else{
-        saved=await askToSaveBackup(result,assertBackupCurrent,{label});
-        if(saved===null){
+        const decision=await askToSaveBackup(result,assertBackupCurrent,{label});
+        saved=decision.saved;
+        if(decision.cancelled){
           state.earlyUsbBackup={port,device,role,result};
-          $('backup-summary').textContent=keptUsbBackupSummary;
-          progress(1,earlyUsbBackupReady);
-          stopUpdateWithBackup();
+          if(!saved)$('backup-summary').textContent=keptUsbBackupSummary;
+          progress(1,saved?'Backup download started. Update cancelled.':earlyUsbBackupReady);
+          stopUpdateWithBackup(saved);
         }
       }
     }finally{
