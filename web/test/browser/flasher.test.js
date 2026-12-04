@@ -185,6 +185,7 @@ test('Apple mobile browsers offer collapsed Bluetooth help and show Bluefy links
     if (appleMobile) {
       await help.locator('summary').click();
       assert.equal(await directions.isVisible(), true);
+      assert.match(await directions.textContent(), /OTAFIX 2\.4\.13 or later/);
       assert.match(await directions.locator('li').first().textContent(), /Disconnect the radio in the MeshCore app/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await help.locator('summary').click();

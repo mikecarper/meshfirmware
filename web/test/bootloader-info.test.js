@@ -34,6 +34,7 @@ test('exact reviewed OTAFIX T114 pair and explicit Tower model distinguish the s
   assert.equal(t114.architecture, 'nrf52');
   assert.match(t114.reason, /not physical-board proof/);
   assert.match(t114.reason, /not.*board-safety override/);
+  assert.deepEqual(detectBootloaderBoard({items, info: info({version: '0.11.0-OTAFIX2.4.13'}), usbInfo}), t114);
   const tower = detectBootloaderBoard({items, info: info({model: 'Heltec MeshTower V2'}), usbInfo});
   assert.equal(tower.hardware, 'Heltec MeshTower V2');
   assert.deepEqual(tower.candidates, ['Heltec MeshTower V2']);
@@ -41,7 +42,7 @@ test('exact reviewed OTAFIX T114 pair and explicit Tower model distinguish the s
 });
 
 test('stock or unreviewed generic HT-n5262 remains manual even when the catalog is filtered', () => {
-  for (const version of ['0.9.2', '0.9.0-2-g836c8dc-dirty', '0.11.0-OTAFIX2.4.11', '0.11.0-OTAFIX2.4.13', '0.11.0-OTAFIX2.4.12-preview.1']) {
+  for (const version of ['0.9.2', '0.9.0-2-g836c8dc-dirty', '0.11.0-OTAFIX2.4.11', '0.11.0-OTAFIX2.4.14', '0.11.0-OTAFIX2.4.13-preview.1']) {
     for (const items of [[item('Heltec T114')], [item('Heltec T114'), item('Heltec MeshTower V2'), item('Heltec MeshPocket')]]) {
       const result = detectBootloaderBoard({items, info: info({version})});
       assert.equal(result.hardware, null);

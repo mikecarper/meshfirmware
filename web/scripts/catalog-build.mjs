@@ -1,4 +1,4 @@
-import {catalogItems,catalogProvider,combineProviderItems,compareVersions,validateCatalog,inheritOfficialUtilities} from '../src/catalog.js';
+import {catalogItems,catalogProvider,combineProviderItems,compareVersions,validateCatalog,inheritOfficialUtilities,MINIMUM_OTAFIX_VERSION,supportsOtafixCatalogVersion} from '../src/catalog.js';
 import {BOOTLOADER_LATEST_URL,bootloaderManifestAsset,validateBootloaderSnapshot,applyBootloaderCatalog,signedOnlyReleaseUrl} from '../src/bootloader-catalog.js';
 import {recoveryBundleAsset,createRecoveryCatalog,validateRecoveryCatalog} from '../src/bootloader-recovery.js';
 import {WADAMESH_PROVIDER,WADAMESH_LATEST_URL,wadameshBoardsUrl,wadameshCatalog} from './wadamesh-catalog.mjs';
@@ -20,7 +20,11 @@ export function keymindProviderPaths(tree,variant) {
 }
 export async function buildCatalog({readJson,readBytes,previous=async()=>null,now=()=>new Date().toISOString()}) {
   const warnings=[],items=[];let cached,bootloaderCatalog=null,recoveryCatalog=null;
-  const latestRelease=Promise.resolve().then(()=>readJson(BOOTLOADER_LATEST_URL));
+  const latestRelease=Promise.resolve().then(async()=>{
+    const release=await readJson(BOOTLOADER_LATEST_URL),version=/OTAFIX(\d+\.\d+\.\d+)$/.exec(release?.tag_name)?.[1];
+    if(!supportsOtafixCatalogVersion(version))throw new Error(`OTAFIX ${MINIMUM_OTAFIX_VERSION} or later is required for catalog downloads.`);
+    return release;
+  });
   const prior=async()=>{if(cached===undefined){try{cached=validateCatalog(await previous());}catch{cached=null;}}return cached;};
   async function source(urls,validate,label) {
     const failures=[];

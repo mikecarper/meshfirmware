@@ -97,7 +97,10 @@ export function detectBoard({items=[],deviceModel='',usbInfo={}}={}) {
     if(candidates.length===1)return {hardware:candidates[0],candidates,source:'application-model',reason:'Exact running-firmware model matched the catalog. This selects hardware only; it is not independent physical-board proof.'};
     return {hardware:null,candidates,source:'application-model',reason:candidates.length?'The reported model matches multiple catalog boards; choose the exact hardware manually.':'No complete exact catalog match for the reported model; choose hardware manually. Truncated or similar names are not guessed.'};
   }
-  const id=usbIdentity(usbInfo),hints=new Set((usbHints.get(id)||[]).map(normalize)),profileHints=recoveryUsb.get(id)||[],candidates=unique(available.filter(item=>hints.has(normalize(canonicalHardware(item.hardware)))||(item.bootloaderInfo?.tag===recoveryTag&&profileHints.includes(item.bootloaderInfo.profile))).map(item=>canonicalHardware(item.hardware)));
+  const id=usbIdentity(usbInfo),hints=new Set((usbHints.get(id)||[]).map(normalize)),candidates=unique(available.filter(item=>{
+    const bootloader=item.bootloaderInfo;
+    return hints.has(normalize(canonicalHardware(item.hardware)))||recoveryUsb.get(bootloader?.tag)?.get(id)?.includes(bootloader.profile);
+  }).map(item=>canonicalHardware(item.hardware)));
   return {hardware:null,candidates,source:candidates.length?'usb-hint':'unknown',reason:candidates.length?`USB ${id} provides candidate hints only, not physical-board proof. Read the running node or choose hardware manually.`:'USB IDs do not identify this physical board. Read the running node or choose hardware manually.'};
 }
 
@@ -105,9 +108,8 @@ export function detectBoard({items=[],deviceModel='',usbInfo={}}={}) {
 // headers. Scope to that release and its FULL recovery inventory: filtering the
 // catalog must never make a shared PID appear unique. UF2 and CDC-only PIDs are
 // included; this reads USB metadata only and never opens a mounted drive.
-const recoveryTag='v0.11.0-OTAFIX2.4.12';
 const rakRecovery=['wiscore_rak3401','wiscore_rak3401_auto','wiscore_rak3401_rak13302_w25q16','wiscore_rak4631_auto','wiscore_rak4631_board','wiscore_rak4631_board_rak15001_slot_c','wiscore_rak4631_w25q16','wismesh_tag'];
-const recoveryUsb=new Map([
+const recoveryUsb2412=new Map([
   ['2886:0044',['sensecap_solar_p1','xiao_nrf52840_ble']],
   ['2886:0045',['xiao_nrf52840_ble_sense']],
   ['2886:0057',['t1000_e']],
@@ -118,11 +120,14 @@ const recoveryUsb=new Map([
   ['239a:00b3',['keepteen_lt1','promicro_nrf52840']],
   ['239a:00da',['lilygo_techo_lite','pca10056','thinknode_m1','thinknode_m3','thinknode_m6']],
 ]);
-const recoveryUniverse=unique([...recoveryUsb.values()].flat());
+const recoveryUsb=new Map([
+  ['v0.11.0-OTAFIX2.4.12',recoveryUsb2412],
+  ['v0.11.0-OTAFIX2.4.13',new Map([...recoveryUsb2412,['2886:0057',['t1000_e','meshtracker_x1']]])],
+]);
 const recoveryVolumes=new Map([
   ['GAT562BOOT',['gat562']],['MESHPOCKET',['heltec_mesh_pocket']],['HT-n5262G',['heltec_t096']],
   ['HELTEC-T1',['heltec_t1']],['HT-n5262',['heltec_mesh_tower_v2_sdcard','heltec_t114']],['KEEPTEENLT1',['keepteen_lt1']],
-  ['TECHOBOOT',['lilygo_techo']],['TECHOLITE',['lilygo_techo_lite']],['MX25LE01',['minewsemi_mx25le01']],
+  ['TECHOBOOT',['lilygo_techo']],['TECHOLITE',['lilygo_techo_lite']],['MX25LE01',['minewsemi_mx25le01']],['X1',['meshtracker_x1']],
   ['PCA10056',['pca10056']],['PROMICRO',['promicro_nrf52840']],['SENSECAP',['sensecap_solar_p1']],
   ['T1000-E',['t1000_e']],['ThinkNodeM1',['thinknode_m1']],['ThinkNodeM3',['thinknode_m3']],['ThinkNodeM6',['thinknode_m6']],
   ['TRACKER L1',['wio_tracker_l1']],['RAK3401',['wiscore_rak3401']],['3401A',['wiscore_rak3401_auto']],
@@ -136,12 +141,13 @@ const knownSharedIdentity=new Map([
 ]);
 
 export function detectRecoveryProfile({profiles=[],installedIdentity='',usbInfo={},tag=''}={}) {
-  const valid=profiles.filter(p=>typeof p?.id==='string'),identity=normalize(installedIdentity),ids=valid.map(p=>p.id),reviewed=tag===recoveryTag&&ids.length===recoveryUniverse.length&&new Set(ids).size===ids.length&&ids.every(id=>recoveryUniverse.includes(id));
+  const profileUsb=recoveryUsb.get(tag),inventory=new Set(profileUsb?[...profileUsb.values()].flat():[]);
+  const valid=profiles.filter(p=>typeof p?.id==='string'),identity=normalize(installedIdentity),ids=valid.map(p=>p.id),reviewed=profileUsb&&ids.length===inventory.size&&new Set(ids).size===ids.length&&ids.every(id=>inventory.has(id));
   // An explicit ID remains usable in new releases; version-specific labels/PIDs
   // require a complete reviewed inventory. New release profiles are not guessed.
   const aliases=reviewed?recoveryVolumes.get(identity)||[]:[];
   const textCandidates=identity?unique(valid.filter(p=>identity===normalize(p.id)||identity===normalize(`R_${p.id}`)||identity===normalize(p.installedIdentity)||aliases.includes(p.id)).map(p=>p.id)):[];
-  const usbCandidates=reviewed?recoveryUsb.get(usbIdentity(usbInfo))||[]:[];
+  const usbCandidates=reviewed?profileUsb.get(usbIdentity(usbInfo))||[]:[];
   if(!reviewed&&knownSharedIdentity.has(identity))return {profile:null,candidates:knownSharedIdentity.get(identity).filter(id=>ids.includes(id)),source:'identity',reason:'This known installed identity is shared. An incomplete or unreviewed inventory cannot make it unique; enter the full exact installed profile ID or select it manually.'};
   if(identity&&!textCandidates.length)return {profile:null,candidates:[],source:'identity',reason:'No exact installed-bootloader identity/profile matched. The USB hint cannot override an unknown or truncated supplied identity.'};
   let candidates=textCandidates.length?textCandidates:usbCandidates,source=textCandidates.length?'identity':usbCandidates.length?'usb':'unknown';

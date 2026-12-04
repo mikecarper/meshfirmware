@@ -45,8 +45,8 @@ test('other exact USB groups include factory/current source aliases and exclude 
 
 test('exact reviewed profile metadata adds catalog display aliases but never uses a similar or unreviewed profile', () => {
   const profile = {tag: 'v0.11.0-OTAFIX2.4.12', profile: 'wiscore_rak4631_auto'};
-  const items = [item('Reviewed carrier alias', {bootloaderInfo: profile}), item('Similar profile', {bootloaderInfo: {...profile, profile: 'wiscore_rak4631_auto_extra'}}), item('New release alias', {bootloaderInfo: {...profile, tag: 'v0.11.0-OTAFIX2.4.13'}}), item('Wrong architecture', {architecture: 'esp32', bootloaderInfo: profile}), item('Foreign project', {project: 'Other', bootloaderInfo: profile})];
-  assert.deepEqual(candidates(items, '239a:002a').candidates, ['Reviewed carrier alias']);
+  const items = [item('Reviewed carrier alias', {bootloaderInfo: profile}), item('Similar profile', {bootloaderInfo: {...profile, profile: 'wiscore_rak4631_auto_extra'}}), item('Current release alias', {bootloaderInfo: {...profile, tag: 'v0.11.0-OTAFIX2.4.13'}}), item('Unreviewed release alias', {bootloaderInfo: {...profile, tag: 'v0.11.0-OTAFIX2.4.14'}}), item('Wrong architecture', {architecture: 'esp32', bootloaderInfo: profile}), item('Foreign project', {project: 'Other', bootloaderInfo: profile})];
+  assert.deepEqual(candidates(items, '239a:002a').candidates, ['Current release alias', 'Reviewed carrier alias']);
   assert.deepEqual(candidates(items, '2886:0044').candidates, []);
 });
 

@@ -32,6 +32,8 @@ export function compareVersions(a,b) {
   if(x&&y) {for(let i=0;i<Math.max(x.numbers.length,y.numbers.length);i++){const delta=(y.numbers[i]||0)-(x.numbers[i]||0);if(delta)return delta;}if(!x.suffix&&y.suffix)return -1;if(x.suffix&&!y.suffix)return 1;}
   return String(b).localeCompare(String(a),undefined,{numeric:true,sensitivity:'base'});
 }
+export const MINIMUM_OTAFIX_VERSION='2.4.13';
+export const supportsOtafixCatalogVersion=version=>/^\d+\.\d+\.\d+$/.test(version)&&compareVersions(version,MINIMUM_OTAFIX_VERSION)<=0;
 function assets(value,config) {return (Array.isArray(value)?value:value?[value]:[]).map(name=>artifactUrl(/^[a-z][a-z0-9+.-]*:|^\/|^releases\/download\//i.test(name)?name:`${config.staticPath||'/firmware'}/${name}`));}
 function metadata(config,device,firmware,release={}) {
   const role=config.role?.[firmware.role]||{},bootloader=assets(device.bootloader,config).filter(url=>device.type!=='nrf52'||/\.zip(?:[?#]|$)/i.test(url));
@@ -117,11 +119,19 @@ export function validateCatalog(value) {
     return url===item.url?item:{...item,url};
   });
   const linked=combineProviderItems(repaired?items:value.items),enriched=inheritOfficialUtilities(linked);
-  const bootloaderCatalog=value.bootloaderCatalog?validateBootloaderSnapshot({...value.bootloaderCatalog,cached:value.cached===true||value.bootloaderCatalog.cached===true}):null;
-  const recommended=combineProviderItems(applyBootloaderCatalog(enriched,bootloaderCatalog));
   let recoveryCatalog=null;const warnings=repaired?[...value.warnings,`Repaired ${repaired} legacy official release URLs missing the repository path.`]:[...value.warnings];
+  let bootloaderCatalog=value.bootloaderCatalog?validateBootloaderSnapshot({...value.bootloaderCatalog,cached:value.cached===true||value.bootloaderCatalog.cached===true}):null;
+  if(bootloaderCatalog&&!supportsOtafixCatalogVersion(bootloaderCatalog.manifest.version)){
+    warnings.push(`Automatic bootloader selection requires OTAFIX ${MINIMUM_OTAFIX_VERSION} or later.`);
+    bootloaderCatalog=null;
+  }
+  const recommended=combineProviderItems(applyBootloaderCatalog(enriched,bootloaderCatalog));
   if(value.recoveryCatalog)try{recoveryCatalog=validateRecoveryCatalog({...value.recoveryCatalog,cached:value.cached===true||value.recoveryCatalog.cached===true});}catch{warnings.push('Recovery catalog could not be verified; recovery recommendations are disabled. Normal bootloader and application firmware remain available.');}
-  return {...value,...(bootloaderCatalog?{bootloaderCatalog}:{}),recoveryCatalog,items:recommended,warnings};
+  if(recoveryCatalog&&!supportsOtafixCatalogVersion(recoveryCatalog.version)){
+    warnings.push(`Built-in recovery selection requires OTAFIX ${MINIMUM_OTAFIX_VERSION} or later.`);
+    recoveryCatalog=null;
+  }
+  return {...value,bootloaderCatalog,recoveryCatalog,items:recommended,warnings};
 }
 function encodeCache(value) {
   const bytes=gzipSync(strToU8(JSON.stringify(value)),{level:6});let binary='';

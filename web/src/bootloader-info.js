@@ -56,8 +56,8 @@ export function parseBootloaderInfo(text) {
 
 // Full exact Model + Board-ID pairs reviewed against src/boards/**/board.h,
 // including inherited headers and source-confirmed factory identities. No
-// substring/case folding. The original OTAFIX 2.4.12 profile reference is:
-// https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.12/src/boards
+// substring/case folding. The OTAFIX 2.4.13 profile reference is:
+// https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.13/src/boards
 // These describe the INSTALLED loader, never independent physical-board proof.
 const records = [
   ['HT-n5262', 'HT-n5262', ['Heltec T114'], ['239a:0071'], 'legacy-heltec'],
@@ -109,7 +109,7 @@ const records = [
 ];
 const reviewed = new Map(records.map(([model, boardId, hardware, usbIds, restriction]) => [JSON.stringify([model, boardId]), {hardware, usbIds, restriction}]));
 const legacyHeltecHardware = ['Heltec T114','Heltec MeshTower V2','Heltec MeshPocket','Heltec MeshSolar / MeshTower'];
-const reviewedHeltecVersion = /^(?:v)?0\.11\.0-OTAFIX2\.4\.12$/;
+const reviewedHeltecVersion = /^(?:v)?0\.11\.0-OTAFIX2\.4\.(?:12|13)$/;
 
 function usbIdentity(info) {
   const values = [info?.usbVendorId, info?.usbProductId];
@@ -130,7 +130,7 @@ export function detectBootloaderBoard({items = [], info, usbInfo = {}} = {}) {
   const available = Array.isArray(items) ? items : [];
   const candidates = [...new Set(available.filter(item => item?.project === 'MeshCore' && item.architecture === 'nrf52' && names.includes(canonicalHardware(item.hardware))).map(item => canonicalHardware(item.hardware)))].sort();
   if (/^(?:R|TEST)_/.test(info.version)) return answer(null, candidates, 'A recovery/test loader can be installed on a different board. Its information is not a physical-board identity; choose the actual hardware manually.', true);
-  if (sharedLegacy) return answer(null, candidates, 'The legacy HT-n5262 Model + Board-ID is shared by Heltec products. Only the exact reviewed OTAFIX release distinguishes these installed profiles; check the physical label and choose hardware manually.', true);
+  if (sharedLegacy) return answer(null, candidates, 'The legacy HT-n5262 Model + Board-ID is shared by Heltec products. Only exact reviewed OTAFIX releases distinguish these installed profiles; check the physical label and choose hardware manually.', true);
   if (entry.restriction === 'shared') return answer(null, candidates, 'This installed bootloader identity does not establish the exact physical carrier, radio or storage profile. Check the physical board and choose hardware manually, even when only one catalog candidate is present.', true);
   if (candidates.length !== 1) return answer(null, candidates, candidates.length ? 'Multiple exact catalog hardware labels match this installed loader; choose hardware manually.' : 'No exact compatible nRF52 catalog entry matches this installed loader. Choose hardware manually; other revisions and architectures are not substituted.', true);
   return answer(candidates[0], candidates, 'Exact reviewed Model + Board-ID matched an installed-bootloader hint. Confirm the physical board and that the file belongs to the selected radio. This is not physical-board proof, a MeshCore identity, a board-safety override or permission to write.', true);

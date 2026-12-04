@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {buildCatalog} from '../scripts/catalog-build.mjs';
 import {bytes,json} from '../scripts/catalog.mjs';
+import {validateCatalog} from '../src/catalog.js';
 import {BOOTLOADER_LATEST_URL,BOOTLOADER_REPOSITORY} from '../src/bootloader-catalog.js';
 import {createRecoveryCatalog} from '../src/bootloader-recovery.js';
 import {recoveryFixture} from './fixtures/recovery-bundle.js';
@@ -16,21 +17,21 @@ function normalMetadata(release){
 }
 
 test('recovery build reuses latest API response and remains available when the normal manifest fails',async()=>{
-  const fixture=recoveryFixture(),seen=[],loads=[];
+  const fixture=recoveryFixture({version:'2.4.13'}),seen=[],loads=[];
   const result=await buildCatalog({now:()=>checkedAt,previous:async()=>previous(),readJson:async url=>{seen.push(url);if(url===BOOTLOADER_LATEST_URL)return fixture.release;throw Error('metadata offline');},readBytes:async(url,options)=>{loads.push([url,options]);return fixture.bundle;}});
-  assert.equal(seen.filter(url=>url===BOOTLOADER_LATEST_URL).length,1);assert.equal(result.bootloaderCatalog,null);assert.equal(result.recoveryCatalog.version,'2.4.12');assert.equal(result.recoveryCatalog.profiles.length,2);assert.equal(result.recoveryCatalog.cached,false);
+  assert.equal(seen.filter(url=>url===BOOTLOADER_LATEST_URL).length,1);assert.equal(result.bootloaderCatalog,null);assert.equal(result.recoveryCatalog.version,'2.4.13');assert.equal(result.recoveryCatalog.profiles.length,2);assert.equal(result.recoveryCatalog.cached,false);
   assert.deepEqual(loads,[[fixture.asset.browser_download_url,{sha256:fixture.asset.digest.slice(7),size:fixture.asset.size}]]);
   assert.equal(result.items[0].url,application.url);assert.deepEqual(result.items[0].bootloader,[]);
 });
 
 test('recovery failure does not poison normal bootloader or application metadata',async()=>{
-  const fixture=recoveryFixture(),normal=normalMetadata(fixture.release);
+  const fixture=recoveryFixture({version:'2.4.13'}),normal=normalMetadata(fixture.release);
   const result=await buildCatalog({now:()=>checkedAt,previous:async()=>previous(),readJson:async url=>{if(url===BOOTLOADER_LATEST_URL)return normal.release;if(url===normal.url)return normal.manifest;throw Error('provider offline');},readBytes:async()=>{throw Error('bundle download failed');}});
-  assert.equal(result.recoveryCatalog,null);assert.equal(result.bootloaderCatalog.manifest.version,'2.4.12');assert.equal(result.items[0].bootloaderInfo.version,'2.4.12');assert.equal(result.items[0].url,application.url);assert.ok(result.warnings.some(w=>w.includes('bundle download failed')));
+  assert.equal(result.recoveryCatalog,null);assert.equal(result.bootloaderCatalog.manifest.version,'2.4.13');assert.equal(result.items[0].bootloaderInfo.version,'2.4.13');assert.equal(result.items[0].url,application.url);assert.ok(result.warnings.some(w=>w.includes('bundle download failed')));
 });
 
 test('only a validated cached recovery catalog survives an outage with an explicit last-known warning',async()=>{
-  const fixture=recoveryFixture(),snapshot=createRecoveryCatalog(fixture.release,fixture.bundle,checkedAt),raw=previous({recoveryCatalog:snapshot});
+  const fixture=recoveryFixture({version:'2.4.13'}),snapshot=createRecoveryCatalog(fixture.release,fixture.bundle,checkedAt),raw=previous({recoveryCatalog:snapshot});
   const result=await buildCatalog({previous:async()=>raw,readJson:async()=>{throw Error('offline');},readBytes:async()=>{throw Error('must not fetch after failed release lookup');}});
   assert.equal(result.recoveryCatalog.cached,true);assert.equal(result.recoveryCatalog.bundle.sha256,snapshot.bundle.sha256);assert.ok(result.warnings.some(w=>w.includes('last verified public recovery')&&w.includes('latest recovery bundle could not be checked')));assert.equal(result.items[0].url,application.url);
   const invalid=structuredClone(raw);invalid.recoveryCatalog.bundle.sha256='f'.repeat(64);
@@ -39,9 +40,33 @@ test('only a validated cached recovery catalog survives an outage with an explic
 });
 
 test('legacy byte-loader absence declines recovery without implicit fetches or disabling normal selection',async()=>{
-  const fixture=recoveryFixture(),normal=normalMetadata(fixture.release),seen=[];
+  const fixture=recoveryFixture({version:'2.4.13'}),normal=normalMetadata(fixture.release),seen=[];
   const result=await buildCatalog({previous:async()=>previous(),readJson:async url=>{seen.push(url);if(url===BOOTLOADER_LATEST_URL)return normal.release;if(url===normal.url)return normal.manifest;throw Error('provider offline');}});
-  assert.equal(result.recoveryCatalog,null);assert.equal(result.items[0].bootloaderInfo.version,'2.4.12');assert.ok(result.warnings.some(w=>w.includes('No verified recovery-bundle byte loader')));assert.ok(!seen.includes(fixture.asset.browser_download_url));assert.equal(seen.filter(url=>url===BOOTLOADER_LATEST_URL).length,1);
+  assert.equal(result.recoveryCatalog,null);assert.equal(result.items[0].bootloaderInfo.version,'2.4.13');assert.ok(result.warnings.some(w=>w.includes('No verified recovery-bundle byte loader')));assert.ok(!seen.includes(fixture.asset.browser_download_url));assert.equal(seen.filter(url=>url===BOOTLOADER_LATEST_URL).length,1);
+});
+
+test('2.4.12 fresh and cached catalogs cannot offer bootloader downloads',async()=>{
+  const fixture=recoveryFixture(),{release,manifest,url}=normalMetadata(fixture.release);
+  const old=previous({
+    bootloaderCatalog:{schemaVersion:1,checkedAt,release,manifest},
+    recoveryCatalog:createRecoveryCatalog(fixture.release,fixture.bundle,checkedAt),
+    items:[{...application,bootloader:[manifest.profiles[0].files.zip.url]}],
+  });
+  const requested=[];
+  const refreshed=await buildCatalog({previous:async()=>old,readJson:async request=>{
+    requested.push(request);
+    if(request===BOOTLOADER_LATEST_URL)return release;
+    throw Error('offline');
+  },readBytes:async request=>{requested.push(request);throw Error('offline');}});
+  assert.ok(!requested.includes(url));
+  assert.ok(!requested.includes(fixture.asset.browser_download_url));
+  for(const result of [refreshed,validateCatalog({...old,cached:true})]){
+    assert.equal(result.bootloaderCatalog,null);
+    assert.equal(result.recoveryCatalog,null);
+    assert.deepEqual(result.items[0].bootloader,[]);
+    assert.equal(result.items[0].url,application.url);
+    assert.ok(result.warnings.some(w=>w.includes('2.4.13 or later')));
+  }
 });
 
 test('production raw-byte loader enforces release size and SHA before returning binary data',async()=>{

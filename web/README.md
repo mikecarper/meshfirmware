@@ -85,8 +85,8 @@ Reconnect to the running radio to check its version. On a T096 with the new
 OTAFIX bootloader, run on battery, hold the user button during reset, and wait
 for `T096_DFU` to appear.
 
-The board must already have an OTAFIX bootloader offering Nordic Secure DFU
-(`FE59`). The page checks the catalog application ZIP and sends its original
+The board must already have standard OTAFIX 2.4.13 or later with Nordic Secure
+DFU (`FE59`). The page checks the catalog application ZIP and sends its original
 application bytes with an unsigned, board-specific Secure DFU header. This
 works with standard builds that accept unsigned applications. A Legacy-only
 bootloader can use the Nordic phone app with the original Legacy ZIP.

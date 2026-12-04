@@ -7,7 +7,7 @@ import {canonicalHardware} from './hardware-aliases.js';
 // board.h, including inherited headers and the factory identities reviewed in
 // bootloader-info.js. The full union is retained before catalog intersection:
 // provider/role filtering must not turn a shared USB ID into board proof.
-// Source: https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.12/src/boards
+// Source: https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.13/src/boards
 // Additional factory/current source headers: gat562_mesh_watch13, meshtiny,
 // muzi_base, nano_g2_ultra, lilygo_techo_card, lilygo_t_impulse_plus,
 // heltec_mesh_solar and meshtracker_x1. These are hints, not bootloader offers.
@@ -29,7 +29,7 @@ const usbCandidates = new Map([
   ['2886:1667', {hardware: ['Seeed Studio Wio Tracker L1 Pro', 'Seeed Studio Wio Tracker L1 E-Ink', 'Seeed WioTracker L1 1W'], profiles: ['wio_tracker_l1']}],
   ['4251:8695', {hardware: ['UnitEng Nano G2 Ultra'], profiles: ['nano_g2_ultra']}],
 ]);
-const reviewedProfileTag = 'v0.11.0-OTAFIX2.4.12';
+const reviewedProfileTags = new Set(['v0.11.0-OTAFIX2.4.12', 'v0.11.0-OTAFIX2.4.13']);
 const unique = values => [...new Set(values)].sort();
 const usbIdentity = info => [info?.usbVendorId, info?.usbProductId].every(value => Number.isInteger(value) && value >= 0 && value <= 65535)
   ? [info.usbVendorId, info.usbProductId].map(value => value.toString(16).padStart(4, '0')).join(':') : '';
@@ -44,7 +44,7 @@ export function nrfBoardCandidates({items = [], usbInfo = {}, hardware = ''} = {
   const id = usbIdentity(usbInfo), reviewed = usbCandidates.get(id);
   if (!reviewed) return {candidates: [], source: 'unknown', reason: 'No reviewed nRF52 bootloader USB candidate list is available. Keep all nRF52 hardware available for manual selection.'};
   const names = new Set(reviewed.hardware.map(canonicalHardware));
-  const candidates = unique(available.filter(item => names.has(canonicalHardware(item.hardware)) || (item.bootloaderInfo?.tag === reviewedProfileTag && reviewed.profiles.includes(item.bootloaderInfo.profile))).map(item => canonicalHardware(item.hardware)));
+  const candidates = unique(available.filter(item => names.has(canonicalHardware(item.hardware)) || (reviewedProfileTags.has(item.bootloaderInfo?.tag) && reviewed.profiles.includes(item.bootloaderInfo.profile))).map(item => canonicalHardware(item.hardware)));
   return {
     candidates, source: 'usb-hint',
     reason: candidates.length ? `USB ${id} is shared by the listed installed-bootloader candidates. Choose the physical board; this is not board proof. Show all nRF52 hardware if a different bootloader was installed.` : `No catalog boards match the reviewed USB ${id} hints. Keep all nRF52 hardware available; USB identity is not physical-board proof.`,

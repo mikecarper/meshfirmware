@@ -130,6 +130,18 @@ test('all shared reviewed recovery PID groups remain ambiguous',()=>{
     const result=detectRecoveryProfile({...reviewed,usbInfo:usb(vid,pid)});assert.equal(result.profile,null);assert.equal(result.candidates.length,count);
   }
 });
+test('2.4.13 recovery distinguishes X1 from T1000-E by installed identity when USB is shared',()=>{
+  const x1={id:'meshtracker_x1',installedIdentity:'X1INT_DFU'},profiles=[...reviewedProfiles,x1];
+  const current={tag:'v0.11.0-OTAFIX2.4.13',profiles,usbInfo:usb(0x2886,0x0057)};
+  const shared=detectRecoveryProfile(current);
+  assert.equal(shared.profile,null);
+  assert.deepEqual(shared.candidates,['meshtracker_x1','t1000_e']);
+  assert.equal(detectRecoveryProfile({...current,installedIdentity:'X1'}).profile,x1.id);
+  assert.equal(detectRecoveryProfile({...current,installedIdentity:'T1000-E'}).profile,'t1000_e');
+  assert.equal(detectRecoveryProfile({...current,usbInfo:usb(0x2886,0x1667)}).profile,'wio_tracker_l1');
+  assert.equal(detectRecoveryProfile({...current,profiles:reviewedProfiles}).profile,null);
+  assert.equal(detectRecoveryProfile({...current,tag:'v0.11.0-OTAFIX2.4.14',installedIdentity:'X1'}).profile,null);
+});
 test('filtered incomplete inventories, new or duplicate profiles, and unreviewed tags never make USB unique',()=>{
   const usbInfo=usb(0x2886,0x0057);
   for(const overrides of [{profiles:reviewedProfiles.filter(p=>p.id==='t1000_e')},{profiles:[...reviewedProfiles,{id:'new_board'}]},{profiles:[...reviewedProfiles.slice(1),reviewedProfiles[1]]},{tag:'v0.11.0-OTAFIX2.4.13'},{tag:''}])assert.equal(detectRecoveryProfile({...reviewed,...overrides,usbInfo}).profile,null);
