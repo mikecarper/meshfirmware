@@ -5,55 +5,109 @@
       "chapters": [
         {
           "title": "Lost Right Now",
-          "passages": [
-            "Stop somewhere safe and keep the group together. Note the last trail sign, junction, crossing, or other point you can place on the map. Check for injuries, failing light, and weather.",
-            "If everyone can walk safely and you recognize the way back, retrace to the last confirmed point. If the route is uncertain, stop. Don't follow a creek downhill or strike out toward a road you cannot verify.",
-            "If you cannot safely get back, or someone is badly injured or too weak to walk, call the local emergency number (911 in the U.S.). Look for nearby shelter while you wait. See First Aid for immediate care."
+          "sections": [
+            {
+              "title": "Stop and assess",
+              "text": "Stop somewhere safe and keep the group together. Note the last trail sign, junction, crossing, or other point you can place on the map. Check for injuries, failing light, and weather."
+            },
+            {
+              "title": "Retrace or stay put",
+              "text": "If everyone can walk safely and you recognize the way back, retrace to the last confirmed point. If the route is uncertain, stop. Don't follow a creek downhill or strike out toward a road you cannot verify."
+            },
+            {
+              "title": "Call for help",
+              "text": "If you cannot safely get back, or someone is badly injured or too weak to walk, call the local emergency number (911 in the U.S.). Look for nearby shelter while you wait. See First Aid for immediate care."
+            }
           ]
         },
         {
           "title": "No Cell Service",
-          "passages": [
-            "Try the emergency call. If it does not connect, use satellite SOS on a supported phone or emergency beacon if available. Follow its prompts and find a clear view of the sky only if you can do so safely.",
-            "If a hiker passes, ask them to call for help. If mesh radio reaches someone, ask them to contact dispatch and confirm back that dispatch received your location. A mesh delivery mark alone does not mean rescue is on the way.",
-            "Use a whistle, bright gear, or a light to make yourself easier to find. Avoid climbing exposed terrain to look for a signal."
+          "sections": [
+            {
+              "title": "Call or use SOS",
+              "text": "Try the emergency call. If it does not connect, use satellite SOS on a supported phone or emergency beacon if available. Follow its prompts and find a clear view of the sky only if you can do so safely."
+            },
+            {
+              "title": "Ask for a relay",
+              "text": "If a hiker passes, ask them to call for help. If mesh radio reaches someone, ask them to contact dispatch and confirm back that dispatch received your location. A mesh delivery mark alone does not mean rescue is on the way."
+            },
+            {
+              "title": "Make yourself seen",
+              "text": "Use a whistle, bright gear, or a light to make yourself easier to find. Avoid climbing exposed terrain to look for a signal."
+            }
           ]
         },
         {
           "title": "Tell Rescue Where You Are",
-          "passages": [
-            "Give location first. Read your current coordinates, including the format and any minus signs or compass letters. If you have no fix, give the trail or area, last confirmed place and time, direction traveled, and nearby landmarks.",
-            "Report how many people are there, what happened, whether anyone is hurt or unable to move, what you are wearing, and how dispatch can reach you. Say which details are estimates.",
-            "After reporting your position, stay there unless rescuers tell you to move or a hazard forces you to leave. If you must move, get to the nearest safe spot and report the new location as soon as you can."
+          "sections": [
+            {
+              "title": "Give your location",
+              "text": "Give location first. Read your current coordinates, including the format and any minus signs or compass letters. If you have no fix, give the trail or area, last confirmed place and time, direction traveled, and nearby landmarks."
+            },
+            {
+              "title": "Describe the group",
+              "text": "Report how many people are there, what happened, whether anyone is hurt or unable to move, what you are wearing, and how dispatch can reach you. Say which details are estimates."
+            },
+            {
+              "title": "Stay where reported",
+              "text": "After reporting your position, stay there unless rescuers tell you to move or a hazard forces you to leave. If you must move, get to the nearest safe spot and report the new location as soon as you can."
+            }
           ]
         },
         {
           "title": "Stuck Out After Dark",
-          "passages": [
-            "If you cannot safely follow the route, shelter close to where you stopped. Get out of wind and rain. Avoid washes, unstable trees, and exposed ridges. Put dry layers on and place a pad, pack, or spare clothing between you and the ground.",
-            "Put bright gear where it is visible without leaving safety. Use a whistle if you hear people. At night, flash three short, three long, then three short bursts of light to signal distress.",
-            "Keep the group together and conserve energy. Save your phone battery by dimming the screen and closing apps you aren't using. Keep the device you used to call for help ready to receive replies."
+          "sections": [
+            {
+              "title": "Pick a shelter spot",
+              "text": "If you cannot safely follow the route, shelter close to where you stopped. Get out of wind and rain. Avoid washes, unstable trees, and exposed ridges. Put dry layers on and place a pad, pack, or spare clothing between you and the ground."
+            },
+            {
+              "title": "Signal for help",
+              "text": "Put bright gear where it is visible without leaving safety. Use a whistle if you hear people. At night, flash three short, three long, then three short bursts of light to signal distress."
+            },
+            {
+              "title": "Energy and power",
+              "text": "Keep the group together and conserve energy. Save your phone battery by dimming the screen and closing apps you aren't using. Keep the device you used to call for help ready to receive replies."
+            }
           ]
         },
         {
           "title": "Water Is Rising",
-          "passages": [
-            "If water rises, turns muddy, or carries debris, leave the streambed, wash, or canyon bottom immediately for higher ground. Heavy rain upstream can flood you even under clear skies.",
-            "Do not walk or swim through floodwater. A marked trail crossing may be underwater, and its footing may have washed away. Wait on higher ground and tell rescuers if the crossing blocks your exit."
+          "sections": [
+            {
+              "title": "Reach higher ground",
+              "text": "If water rises, turns muddy, or carries debris, leave the streambed, wash, or canyon bottom immediately for higher ground. Heavy rain upstream can flood you even under clear skies."
+            },
+            {
+              "title": "Avoid floodwater",
+              "text": "Do not walk or swim through floodwater. A marked trail crossing may be underwater, and its footing may have washed away. Wait on higher ground and tell rescuers if the crossing blocks your exit."
+            }
           ]
         },
         {
           "title": "Thunder on Exposed Ground",
-          "passages": [
-            "When you hear thunder, get to an enclosed building or hard-topped vehicle if you can reach it safely. If you are stranded outdoors, move away from ridges, peaks, open water, and isolated tall trees without entering a flood channel.",
-            "A tent does not protect you from lightning. Spread the group out while staying in contact, and do not lie flat. Once you reach safer ground, update rescuers if your location changed."
+          "sections": [
+            {
+              "title": "Find safe shelter",
+              "text": "When you hear thunder, get to an enclosed building or hard-topped vehicle if you can reach it safely. If you are stranded outdoors, move away from ridges, peaks, open water, and isolated tall trees without entering a flood channel."
+            },
+            {
+              "title": "Spread out and wait",
+              "text": "A tent does not protect you from lightning. Spread the group out while staying in contact, and do not lie flat. Once you reach safer ground, update rescuers if your location changed."
+            }
           ]
         },
         {
           "title": "Drinking Water Runs Low",
-          "passages": [
-            "If you can safely collect clear water and heat it, bring it to a rolling boil for 1 minute, or 3 minutes above 6,500 feet (about 2,000 meters). Let it cool before drinking.",
-            "If boiling is unavailable, filter and then disinfect according to the product directions, including the listed contact time. If you suspect fuel, chemicals, or harmful algal toxins, use another water source. Boiling will not make it safe."
+          "sections": [
+            {
+              "title": "Boiling",
+              "text": "If you can safely collect clear water and heat it, bring it to a rolling boil for 1 minute, or 3 minutes above 6,500 feet (about 2,000 meters). Let it cool before drinking."
+            },
+            {
+              "title": "Filter and treat",
+              "text": "If boiling is unavailable, filter and then disinfect according to the product directions, including the listed contact time. If you suspect fuel, chemicals, or harmful algal toxins, use another water source. Boiling will not make it safe."
+            }
           ]
         }
       ]
@@ -63,49 +117,100 @@
       "chapters": [
         {
           "title": "The Trail Disappeared",
-          "passages": [
-            "Stop when the trail fades or the terrain stops matching the map. Identify the last place you are sure of, such as a numbered junction, bridge, or campsite. Note when you were there and which way you went.",
-            "Check your GPS position or recorded track against signs and terrain. If you can identify your return path and it is still safe, retrace it to the last confirmed point. Avoid unmarked shortcuts or game trails.",
-            "If you cannot confirm the return route, stay in a safe place and call for help. A bearing or a straight line on a screen does not tell you whether the ground between here and there is passable."
+          "sections": [
+            {
+              "title": "Last known point",
+              "text": "Stop when the trail fades or the terrain stops matching the map. Identify the last place you are sure of, such as a numbered junction, bridge, or campsite. Note when you were there and which way you went."
+            },
+            {
+              "title": "Check the GPS track",
+              "text": "Check your GPS position or recorded track against signs and terrain. If you can identify your return path and it is still safe, retrace it to the last confirmed point. Avoid unmarked shortcuts or game trails."
+            },
+            {
+              "title": "Stay put if unsure",
+              "text": "If you cannot confirm the return route, stay in a safe place and call for help. A bearing or a straight line on a screen does not tell you whether the ground between here and there is passable."
+            }
           ]
         },
         {
           "title": "Read a GPS Fix for Rescue",
-          "passages": [
-            "Open the location or coordinates screen on your phone or GPS. It may show a satellite fix without cell service. Stand still somewhere safe and check that the fix is current. Trees and steep canyon walls can make it less accurate.",
-            "Read latitude and longitude in that order, exactly as displayed including signs or N/S and E/W. Name the format, such as decimal degrees. If you use UTM, give the zone, hemisphere, easting, northing, and datum if shown.",
-            "Send the time and displayed accuracy if available. Say whether the point is current, your last known location, or just an estimate. Add trail names, signs, or nearby landmarks so responders can cross-check it."
+          "sections": [
+            {
+              "title": "Open coordinates",
+              "text": "Open the location or coordinates screen on your phone or GPS. It may show a satellite fix without cell service. Stand still somewhere safe and check that the fix is current. Trees and steep canyon walls can make it less accurate."
+            },
+            {
+              "title": "Read the format",
+              "text": "Read latitude and longitude in that order, exactly as displayed including signs or N/S and E/W. Name the format, such as decimal degrees. If you use UTM, give the zone, hemisphere, easting, northing, and datum if shown."
+            },
+            {
+              "title": "Time and accuracy",
+              "text": "Send the time and displayed accuracy if available. Say whether the point is current, your last known location, or just an estimate. Add trail names, signs, or nearby landmarks so responders can cross-check it."
+            }
           ]
         },
         {
           "title": "GPS Is Dead or Uncertain",
-          "passages": [
-            "Lay the paper map flat and turn it so two or more recognizable features line up with the real terrain. Try different kinds of features, such as a stream bend and a ridge. A single landmark can look like several places.",
-            "If using a compass, hold it level and away from your phone, pack hardware, and other metal. Use the map's north reference and its local magnetic declination if known. If you cannot reconcile the compass and terrain, keep your position uncertain.",
-            "Use your last confirmed point, direction, elapsed time, and the features you passed to narrow the possible area. Tell rescuers the area and landmarks if you cannot pin down a point."
+          "sections": [
+            {
+              "title": "Orient the map",
+              "text": "Lay the paper map flat and turn it so two or more recognizable features line up with the real terrain. Try different kinds of features, such as a stream bend and a ridge. A single landmark can look like several places."
+            },
+            {
+              "title": "True or map north",
+              "text": "If using a compass, hold it level and away from your phone, pack hardware, and other metal. Use the map's north reference and its local magnetic declination if known. If you cannot reconcile the compass and terrain, keep your position uncertain."
+            },
+            {
+              "title": "Estimate your area",
+              "text": "Use your last confirmed point, direction, elapsed time, and the features you passed to narrow the possible area. Tell rescuers the area and landmarks if you cannot pin down a point."
+            }
           ]
         },
         {
           "title": "Two Landmarks in View",
-          "passages": [
-            "If you recognize two or more well-separated mapped landmarks and know how your compass and map reference north, take a bearing from your position to each landmark. Convert each bearing to the map's north reference.",
-            "From each landmark on the map, draw a line in the reverse direction of its bearing. Reverse a bearing by adding 180 degrees if it is below 180, or subtracting 180 if it is 180 or higher. Your position is near where the lines meet.",
-            "A third landmark helps check the estimate. If the lines do not meet closely or the terrain does not fit, report an approximate area. Do not commit to a hazardous route based on the estimate."
+          "sections": [
+            {
+              "title": "Take two bearings",
+              "text": "If you recognize two or more well-separated mapped landmarks and know how your compass and map reference north, take a bearing from your position to each landmark. Convert each bearing to the map's north reference."
+            },
+            {
+              "title": "Reverse bearings",
+              "text": "From each landmark on the map, draw a line in the reverse direction of its bearing. Reverse a bearing by adding 180 degrees if it is below 180, or subtracting 180 if it is 180 or higher. Your position is near where the lines meet."
+            },
+            {
+              "title": "Check a third point",
+              "text": "A third landmark helps check the estimate. If the lines do not meet closely or the terrain does not fit, report an approximate area. Do not commit to a hazardous route based on the estimate."
+            }
           ]
         },
         {
           "title": "Fog or Darkness Closes In",
-          "passages": [
-            "Stop before visibility prevents you from identifying the path. Retrace a known route only if you have enough light and can verify it is safe. Otherwise shelter nearby and signal or call for help.",
-            "Avoid descending unfamiliar slopes in poor visibility. Tracks can disappear in wind or snowfall, and a GPS arrow cannot show cliffs, ice, or washed-out bridges. If you must move out of danger, report where you moved."
+          "sections": [
+            {
+              "title": "Stop while you see",
+              "text": "Stop before visibility prevents you from identifying the path. Retrace a known route only if you have enough light and can verify it is safe. Otherwise shelter nearby and signal or call for help."
+            },
+            {
+              "title": "Avoid steep terrain",
+              "text": "Avoid descending unfamiliar slopes in poor visibility. Tracks can disappear in wind or snowfall, and a GPS arrow cannot show cliffs, ice, or washed-out bridges. If you must move out of danger, report where you moved."
+            }
           ]
         },
         {
           "title": "The Way Back Is Blocked",
-          "passages": [
-            "Stop before the obstacle. Do not test rising water or try to descend an unknown cliff or gully. A mapped bridge or trail can be closed, missing, or impassable today.",
-            "If everyone can travel safely, return to the last confirmed junction or other checkpoint. Use a known, passable alternate route only if you can verify it from the map and terrain. Otherwise call for help and wait somewhere safe.",
-            "If you have a safe way back, move between checkpoints you can identify. Check the map and terrain at each one. If you pass the turn or lose track again, stop and return to the last confirmed point only if safe."
+          "sections": [
+            {
+              "title": "Stop at the barrier",
+              "text": "Stop before the obstacle. Do not test rising water or try to descend an unknown cliff or gully. A mapped bridge or trail can be closed, missing, or impassable today."
+            },
+            {
+              "title": "Check other routes",
+              "text": "If everyone can travel safely, return to the last confirmed junction or other checkpoint. Use a known, passable alternate route only if you can verify it from the map and terrain. Otherwise call for help and wait somewhere safe."
+            },
+            {
+              "title": "Known checkpoints",
+              "text": "If you have a safe way back, move between checkpoints you can identify. Check the map and terrain at each one. If you pass the turn or lose track again, stop and return to the last confirmed point only if safe."
+            }
           ]
         }
       ]
@@ -115,76 +220,163 @@
       "chapters": [
         {
           "title": "Leg or Arm Bleeding Badly",
-          "passages": [
-            "Act if blood spurts, keeps flowing, or pools fast. If it is safe to get close, expose the wound and press hard right on it with gauze or a clean cloth. Have someone call emergency services, or use speakerphone while you press.",
-            "Keep steady pressure without lifting the cloth to look. If there is an object stuck in the wound, leave it there and press firmly around it.",
-            "For life-threatening arm or leg bleeding, use a manufactured tourniquet as soon as it is available. Put it 2 to 3 inches toward the heart from the wound, clear of any joint. If that spot is on a joint, place it above the joint.",
-            "Follow the tourniquet's directions. On a windlass model, pull the strap tight and twist until bleeding stops. Lock the rod in place. If bleeding continues with the first fully tightened, add a second above it if available.",
-            "Write down the time. Leave the tourniquet in place for medical professionals, even if rescue is delayed. If you have no tourniquet, keep pressing hard on the wound.",
-            "For a deep wound in the groin or armpit where a tourniquet will not fit, pack with gauze if trained, then maintain firm pressure. Keep pressing if you cannot pack it. Do not pack a chest or belly wound."
+          "sections": [
+            {
+              "title": "Direct pressure",
+              "text": "Act if blood spurts, keeps flowing, or pools fast. If it is safe to get close, expose the wound and press hard right on it with gauze or a clean cloth. Have someone call emergency services, or use speakerphone while you press."
+            },
+            {
+              "title": "Keep pressure on",
+              "text": "Keep steady pressure without lifting the cloth to look. If there is an object stuck in the wound, leave it there and press firmly around it."
+            },
+            {
+              "title": "Place a tourniquet",
+              "text": "For life-threatening arm or leg bleeding, use a manufactured tourniquet as soon as it is available. Put it 2 to 3 inches toward the heart from the wound, clear of any joint. If that spot is on a joint, place it above the joint."
+            },
+            {
+              "title": "Tighten and secure",
+              "text": "Follow the tourniquet's directions. On a windlass model, pull the strap tight and twist until bleeding stops. Lock the rod in place. If bleeding continues with the first fully tightened, add a second above it if available."
+            },
+            {
+              "title": "Record the time",
+              "text": "Write down the time. Leave the tourniquet in place for medical professionals, even if rescue is delayed. If you have no tourniquet, keep pressing hard on the wound."
+            },
+            {
+              "title": "Pack a deep wound",
+              "text": "For a deep wound in the groin or armpit where a tourniquet will not fit, pack with gauze if trained, then maintain firm pressure. Keep pressing if you cannot pack it. Do not pack a chest or belly wound."
+            }
           ]
         },
         {
           "title": "Pale or Weak After Injury",
-          "passages": [
-            "Pale, clammy skin, fast breathing, weakness, or confusion after a serious injury may mean shock. Call for medical rescue now and control any bleeding.",
-            "Keep them still and protected from the weather. Put insulation underneath if you can do it without moving an injury. Give no food or drink.",
-            "Keep checking breathing and alertness. Tell dispatch if either changes. Record the injury time, care given, and changes to tell responders."
+          "sections": [
+            {
+              "title": "Recognize shock",
+              "text": "Pale, clammy skin, fast breathing, weakness, or confusion after a serious injury may mean shock. Call for medical rescue now and control any bleeding."
+            },
+            {
+              "title": "Keep them still",
+              "text": "Keep them still and protected from the weather. Put insulation underneath if you can do it without moving an injury. Give no food or drink."
+            },
+            {
+              "title": "Check and report",
+              "text": "Keep checking breathing and alertness. Tell dispatch if either changes. Record the injury time, care given, and changes to tell responders."
+            }
           ]
         },
         {
           "title": "Collapsed and Not Breathing",
-          "passages": [
-            "If an adult will not wake and is not breathing normally or only gasps, call emergency services, send someone for an AED, and start CPR. Follow dispatch on speakerphone if available.",
-            "Put them on their back on a firm surface. Push in the middle of the chest at 100 to 120 times a minute, about 2 inches deep. Let the chest rise fully after each push.",
-            "If trained and able, give 2 breaths after every 30 compressions. If unable, keep doing chest compressions. Breaths matter especially after drowning and for children. Follow dispatcher instructions.",
-            "Turn on the AED when available and follow its prompts. Keep clear during analysis or a shock and restart compressions as soon as prompted."
+          "sections": [
+            {
+              "title": "Call and get an AED",
+              "text": "If an adult will not wake and is not breathing normally or only gasps, call emergency services, send someone for an AED, and start CPR. Follow dispatch on speakerphone if available."
+            },
+            {
+              "title": "Chest compressions",
+              "text": "Put them on their back on a firm surface. Push in the middle of the chest at 100 to 120 times a minute, about 2 inches deep. Let the chest rise fully after each push."
+            },
+            {
+              "title": "Rescue breaths",
+              "text": "If trained and able, give 2 breaths after every 30 compressions. If unable, keep doing chest compressions. Breaths matter especially after drowning and for children. Follow dispatcher instructions."
+            },
+            {
+              "title": "Use the AED",
+              "text": "Turn on the AED when available and follow its prompts. Keep clear during analysis or a shock and restart compressions as soon as prompted."
+            }
           ]
         },
         {
           "title": "Bad Fall or Broken Leg",
-          "passages": [
-            "Call for rescue if they cannot get out safely, a bone sticks out, or the foot is numb, pale, blue, or cold. Control major bleeding first. Do not push exposed bone back in.",
-            "Support the injured limb in the position you found it. Do not straighten it or make them walk on it. Protect them from cold ground and watch for shock.",
-            "If you suspect a head, neck, or spine injury, keep them still unless danger or immediate lifesaving care requires moving them. Follow dispatch on positioning and watch their breathing."
+          "sections": [
+            {
+              "title": "When to call rescue",
+              "text": "Call for rescue if they cannot get out safely, a bone sticks out, or the foot is numb, pale, blue, or cold. Control major bleeding first. Do not push exposed bone back in."
+            },
+            {
+              "title": "Support the limb",
+              "text": "Support the injured limb in the position you found it. Do not straighten it or make them walk on it. Protect them from cold ground and watch for shock."
+            },
+            {
+              "title": "Possible spine harm",
+              "text": "If you suspect a head, neck, or spine injury, keep them still unless danger or immediate lifesaving care requires moving them. Follow dispatch on positioning and watch their breathing."
+            }
           ]
         },
         {
           "title": "Cold, Wet and Confused",
-          "passages": [
-            "Stumbling, slurred speech, confusion, or unusual drowsiness after cold exposure means possible hypothermia. Call for rescue. Handle the person gently.",
-            "Shelter them from wind and rain. Replace soaked clothes with dry layers under shelter if available. Cover the head and neck and insulate underneath, keeping the airway clear.",
-            "If using a heat pack, put a layer between it and the skin and warm the torso. Do not rub or heat the arms and legs. Give nothing by mouth if drowsy, confused, or unable to swallow safely."
+          "sections": [
+            {
+              "title": "Spot hypothermia",
+              "text": "Stumbling, slurred speech, confusion, or unusual drowsiness after cold exposure means possible hypothermia. Call for rescue. Handle the person gently."
+            },
+            {
+              "title": "Shelter and dry off",
+              "text": "Shelter them from wind and rain. Replace soaked clothes with dry layers under shelter if available. Cover the head and neck and insulate underneath, keeping the airway clear."
+            },
+            {
+              "title": "Warm the torso",
+              "text": "If using a heat pack, put a layer between it and the skin and warm the torso. Do not rub or heat the arms and legs. Give nothing by mouth if drowsy, confused, or unable to swallow safely."
+            }
           ]
         },
         {
           "title": "Confused in the Heat",
-          "passages": [
-            "Confusion, staggering, or collapse in the heat can mean heat stroke. Call for rescue and start cooling immediately. Move them to shade if safe and remove excess layers.",
-            "Soak the skin and fan them continuously. If you can safely cool them in cold water with helpers to support them, keep their head and airway above water. Keep checking breathing.",
-            "Do not give fluids to someone who is confused or unable to swallow. Follow dispatch and report when cooling began."
+          "sections": [
+            {
+              "title": "Spot heat stroke",
+              "text": "Confusion, staggering, or collapse in the heat can mean heat stroke. Call for rescue and start cooling immediately. Move them to shade if safe and remove excess layers."
+            },
+            {
+              "title": "Cool them quickly",
+              "text": "Soak the skin and fan them continuously. If you can safely cool them in cold water with helpers to support them, keep their head and airway above water. Keep checking breathing."
+            },
+            {
+              "title": "Fluids and dispatch",
+              "text": "Do not give fluids to someone who is confused or unable to swallow. Follow dispatch and report when cooling began."
+            }
           ]
         },
         {
           "title": "Trouble Breathing After a Sting",
-          "passages": [
-            "Throat swelling, wheezing, or collapse after a sting or food exposure may be a severe allergic reaction. Call for rescue. Help them use their prescribed epinephrine right away according to its directions.",
-            "Stay with them and keep watching their breathing. Note when the dose was given. Follow their action plan or dispatch instructions if symptoms persist or return."
+          "sections": [
+            {
+              "title": "Severe reaction",
+              "text": "Throat swelling, wheezing, or collapse after a sting or food exposure may be a severe allergic reaction. Call for rescue. Help them use their prescribed epinephrine right away according to its directions."
+            },
+            {
+              "title": "Watch breathing",
+              "text": "Stay with them and keep watching their breathing. Note when the dose was given. Follow their action plan or dispatch instructions if symptoms persist or return."
+            }
           ]
         },
         {
           "title": "Burned by Flame or Hot Water",
-          "passages": [
-            "Move them away from the source if safe. Cool the burned skin with clean, cool running water if available, aiming for 20 minutes. Keep the rest of the person warm.",
-            "Take off tight items near the burn before it swells, leaving anything stuck to the skin. Avoid ice and ointment. After cooling, loosely cover with a clean, nonstick dressing.",
-            "Get medical help for deep or large burns, or burns on the face, hands, feet, or genitals. Call for rescue immediately if they have trouble breathing or inhaled smoke in an enclosed space."
+          "sections": [
+            {
+              "title": "Cool the burn",
+              "text": "Move them away from the source if safe. Cool the burned skin with clean, cool running water if available, aiming for 20 minutes. Keep the rest of the person warm."
+            },
+            {
+              "title": "Remove tight items",
+              "text": "Take off tight items near the burn before it swells, leaving anything stuck to the skin. Avoid ice and ointment. After cooling, loosely cover with a clean, nonstick dressing."
+            },
+            {
+              "title": "When to get help",
+              "text": "Get medical help for deep or large burns, or burns on the face, hands, feet, or genitals. Call for rescue immediately if they have trouble breathing or inhaled smoke in an enclosed space."
+            }
           ]
         },
         {
           "title": "Face Droops or Speech Slurs",
-          "passages": [
-            "Sudden facial droop, weakness in one arm, or slurred speech can mean stroke. Call for rescue immediately, even if the signs go away.",
-            "Tell dispatch when the signs started or when they were last known to be well. Keep them still, give nothing by mouth, and watch their breathing."
+          "sections": [
+            {
+              "title": "Spot a stroke",
+              "text": "Sudden facial droop, weakness in one arm, or slurred speech can mean stroke. Call for rescue immediately, even if the signs go away."
+            },
+            {
+              "title": "Report onset time",
+              "text": "Tell dispatch when the signs started or when they were last known to be well. Keep them still, give nothing by mouth, and watch their breathing."
+            }
           ]
         }
       ]

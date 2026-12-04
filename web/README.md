@@ -158,7 +158,7 @@ Companion firmware. **Preview notes** plays the current draft in the browser;
 Reader ships empty on compatible Full Companion builds. In the web flasher,
 **Reader books** loads three field guides automatically: Survivor Guide, Land
 Navigation, and First Aid. Select a guide or import a book, then open **Read
-selected book** for the chapter and passage references. To install one, select
+selected book** for the chapter and section references. To install one, select
 the running radio's USB port and choose **Add to radio**.
 **Read radio library** shows installed books and available space. Removing one
 book does not change firmware, settings, or other books. Open Reader from the
@@ -166,7 +166,7 @@ radio page on a display-equipped Companion: press Select or hold the user
 button. On single-button devices, click to move, double-click to select, and
 hold to go back. While reading, double-click goes to the previous page.
 Triple- and quadruple-click jump through menus or go directly to the next
-and previous passage, respectively.
+and previous section, respectively.
 
 The bundled guides focus on what to do during an emergency in the field.
 Their sources include the [NPS Outdoor Emergency Plan](https://www.nps.gov/articles/gtgemergencyplan.htm),
@@ -179,13 +179,15 @@ and Red Cross guidance on [tourniquets](https://www.redcross.org/take-a-class/re
 and [adult CPR](https://www.redcross.org/take-a-class/cpr/performing-cpr/cpr-steps).
 
 Use UTF-8 text (`.txt`), Markdown (`.md`), or JSON. Blank lines split plain-text
-passages and Markdown headings name chapters. The numbered text format uses
-`### Book title` and one `[chapter:passage] Text` per line, numbered from 1.
-Passages longer than 767 UTF-8 bytes become consecutive passages on the radio.
-JSON is better for custom titles and boundaries:
+sections. In Markdown, use `# Book title`, `## Chapter title`, and optional
+`### Section title` headings. Untitled sections appear as `Section 1`,
+`Section 2`, and so on. The numbered text format uses `### Book title` and
+one `[chapter:section] Text` per line, numbered from 1. Sections longer than
+767 UTF-8 bytes are split on the radio, with the heading on the first part.
+JSON sections accept plain text or a title and text.
 
 ```json
-{"books":[{"title":"Field notes","chapters":[{"title":"Navigation","passages":["First note.","Second note."]}]}]}
+{"books":[{"title":"Field notes","chapters":[{"title":"Navigation","sections":[{"title":"Trail markers","text":"First note."},"Second note."]}]}]}
 ```
 
 Guide JSON with `title`, `category`, `steps` and `doNotDo` is also accepted.

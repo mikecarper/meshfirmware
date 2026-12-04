@@ -5,6 +5,7 @@ import { crc32 } from './firmware.js';
 
 export const READER_MAX_SOURCE = 16 * 1024 * 1024;
 const maxPack = 8 * 1024 * 1024, maxBlock = 768, slots = 32;
+const sectionTitleSize = 32;
 const encoder = new TextEncoder();
 const clean = text => text.replace(/\s+/gu, ' ').trim();
 const fail = message => { throw new Error(message); };
@@ -57,21 +58,33 @@ function guideBook(articles, title) {
 function plainBook(source, title) {
   const chapters = [];
   let chapter = { title: 'Chapter 1', passages: [] }, paragraph = [];
-  const flush = () => { if (paragraph.length) chapter.passages.push(paragraph.join(' ')); paragraph = []; };
+  let chapterLevel, sectionTitle, section = [];
+  const flushParagraph = () => {
+    if (paragraph.length) (sectionTitle ? section : chapter.passages).push(paragraph.join(' '));
+    paragraph = [];
+  };
+  const flushSection = () => {
+    flushParagraph();
+    if (section.length) chapter.passages.push({ title: sectionTitle, text: section.join(' ') });
+    sectionTitle = undefined;
+    section = [];
+  };
   for (const original of source.split('\n')) {
     const line = original.trim();
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     if (heading) {
-      flush();
+      flushSection();
       if (heading[1] === '#' && !chapters.length && !chapter.passages.length && chapter.title === 'Chapter 1') title = heading[2];
+      else if (chapterLevel && heading[1].length > chapterLevel) sectionTitle = heading[2];
       else {
         if (chapter.passages.length) chapters.push(chapter);
         chapter = { title: heading[2], passages: [] };
+        chapterLevel = heading[1].length;
       }
     } else if (line) paragraph.push(line);
-    else flush();
+    else flushParagraph();
   }
-  flush();
+  flushSection();
   if (chapter.passages.length) chapters.push(chapter);
   return [{ title, chapters }];
 }
@@ -91,10 +104,14 @@ export function parseBooks(source, filename = 'Untitled book') {
   return books.map(book => {
     if (typeof book?.title !== 'string' || !clean(book.title) || !Array.isArray(book.chapters) || !book.chapters.length) fail('Each book needs a title and at least one chapter.');
     return { title: clean(book.title), chapters: book.chapters.map((chapter, i) => {
-      if (!Array.isArray(chapter?.passages) || !chapter.passages.length) fail('Every chapter needs passages.');
-      return { title: typeof chapter.title === 'string' && clean(chapter.title) || `Chapter ${i + 1}`, passages: chapter.passages.map(passage => {
-        if (typeof passage !== 'string' || !clean(passage) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(passage)) fail('Every passage must be nonempty text without control characters.');
-        return clean(passage);
+      const sections = chapter?.sections ?? chapter?.passages;
+      if (!Array.isArray(sections) || !sections.length) fail('Every chapter needs sections.');
+      return { title: typeof chapter.title === 'string' && clean(chapter.title) || `Chapter ${i + 1}`, passages: sections.map(section => {
+        const text = typeof section === 'string' ? section : section?.text;
+        const title = section?.title;
+        if (typeof text !== 'string' || !clean(text) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) fail('Every section must be nonempty text without control characters.');
+        if (title != null && typeof title !== 'string') fail('Section titles must be text.');
+        return title && clean(title) ? { title: clean(title), text: clean(text) } : clean(text);
       }) };
     }) };
   });
@@ -108,7 +125,7 @@ function convert(text, ascii) {
 }
 
 function truncateLabel(text, size) {
-  if (/[\x00-\x1f\x7f]/.test(text)) fail('Book and chapter titles cannot contain control characters.');
+  if (/[\x00-\x1f\x7f]/.test(text)) fail('Titles cannot contain control characters.');
   const bytes = encoder.encode(text);
   let end = Math.min(size - 1, bytes.length);
   while ((bytes[end] & 0xc0) === 0x80) --end;
@@ -136,6 +153,7 @@ function* splitPassage(text) {
 export function packBook(book, { ascii = false } = {}) {
   const title = truncateLabel(convert(book.title, ascii), 48);
   const chapters = [], passages = [], blocks = [];
+  let hasSectionTitles = false;
   let block = new Uint8Array(maxBlock), used = 0, payloadBytes = 0, plainBytes = 0;
   function flush() {
     if (!used) return;
@@ -150,10 +168,14 @@ export function packBook(book, { ascii = false } = {}) {
   for (const chapter of book.chapters) {
     const first = passages.length;
     for (const passage of chapter.passages) {
-      for (const bytes of splitPassage(convert(passage, ascii))) {
+      const text = typeof passage === 'string' ? passage : passage.text;
+      let heading = passage.title ? truncateLabel(convert(passage.title, ascii), sectionTitleSize) : null;
+      if (heading) hasSectionTitles = true;
+      for (const bytes of splitPassage(convert(text, ascii))) {
         if (used + bytes.length + 1 > maxBlock) flush();
-        passages.push({ block: blocks.length, start: used });
-        if (passages.length > 65535) fail('Book has more than 65,535 passages. Split it into smaller books.');
+        passages.push({ block: blocks.length, start: used, heading });
+        heading = null;
+        if (passages.length > 65535) fail('Book has more than 65,535 sections. Split it into smaller books.');
         block.set(bytes, used);
         used += bytes.length + 1;
       }
@@ -161,13 +183,17 @@ export function packBook(book, { ascii = false } = {}) {
     chapters.push({ title: truncateLabel(convert(chapter.title, ascii), 32), first, count: passages.length - first });
   }
   flush();
-  const table = 64 + 36 * chapters.length, body = table + 10 * passages.length;
+  const table = 64 + 36 * chapters.length, directoryEnd = table + 10 * passages.length;
+  // MRB1 readers already follow the stored offsets and skip this optional table.
+  const titleTable = hasSectionTitles ? directoryEnd + 4 : 0;
+  const body = hasSectionTitles ? titleTable + sectionTitleSize * passages.length : directoryEnd;
   if (body + payloadBytes > maxPack) fail('Book exceeds the 8 MiB pack limit. Split it into smaller books.');
   const bytes = new Uint8Array(body + payloadBytes), view = new DataView(bytes.buffer);
   const u16 = (at, n) => view.setUint16(at, n, true), u32 = (at, n) => view.setUint32(at, n, true);
   bytes.set(encoder.encode('MRB1'));
   u32(4, bytes.length); u16(8, chapters.length); u16(10, passages.length);
   bytes.set(title, 12);
+  if (hasSectionTitles) bytes.set(encoder.encode('RDBT'), directoryEnd);
   chapters.forEach((chapter, i) => {
     const at = 64 + i * 36;
     u16(at, chapter.first); u16(at + 2, chapter.count); bytes.set(chapter.title, at + 4);
@@ -176,6 +202,7 @@ export function packBook(book, { ascii = false } = {}) {
     const at = table + 10 * i, block = blocks[passage.block];
     u32(at, body + block.payloadBytes); u16(at + 4, block.compressed.length);
     u16(at + 6, block.plain); u16(at + 8, passage.start);
+    if (passage.heading) bytes.set(passage.heading, titleTable + sectionTitleSize * i);
   });
   for (const block of blocks) bytes.set(block.compressed, body + block.payloadBytes);
   return { bytes, plainBytes, title: new TextDecoder().decode(title) };

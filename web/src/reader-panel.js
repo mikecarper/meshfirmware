@@ -7,7 +7,10 @@ function bookText(book) {
     const number = index + 1;
     const label = `Chapter ${number}`;
     const heading = chapter.title === label ? label : `${label}: ${chapter.title}`;
-    const passages = chapter.passages.map((passage, i) => `[${number}:${i + 1}] ${passage}`);
+    const passages = chapter.passages.map((passage, i) => {
+      const label = `[${number}:${i + 1}]`;
+      return typeof passage === 'string' ? `${label} ${passage}` : `${label} ${passage.title}\n${passage.text}`;
+    });
     return [heading, ...passages].join('\n\n');
   });
   return [book.title, ...chapters].join('\n\n');
