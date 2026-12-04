@@ -11,6 +11,18 @@ test('shared T-LoRa Pager model lists both radio variants without choosing one',
   }
 });
 
+test('reported Pager radio chip selects only its variant and never substitutes the other catalog build',()=>{
+  const sx='LilyGo T-Lora Pager (SX1262)',lr='LilyGo T-Lora Pager (LR1121)',deviceModel='LilyGo T-LoRa Pager';
+  for(const [radioChip,hardware,other] of [['SX1262',sx,lr],['LR1121',lr,sx]]){
+    const result=detectBoard({items:[item(sx),item(lr)],deviceModel,radioChip});
+    assert.equal(result.hardware,hardware);assert.equal(result.source,'application-radio');assert.deepEqual(result.candidates,[hardware]);
+    const missing=detectBoard({items:[item(other)],deviceModel,radioChip});
+    assert.equal(missing.hardware,null);assert.deepEqual(missing.candidates,[hardware]);
+  }
+  const ambiguous=detectBoard({items:[item(sx),item(lr)],deviceModel,radioChip:'SX1262/LR1121'});
+  assert.equal(ambiguous.hardware,null);assert.deepEqual(ambiguous.candidates,[lr,sx].sort());
+});
+
 test('exact complete application model selects hardware despite duplicate provider releases',()=>{
   const result=detectBoard({items:[item('Heltec v4'),item('Heltec v4'),item('Heltec v4 R8')],deviceModel:' HELTEC_V4 '});
   assert.equal(result.hardware,'Heltec v4');assert.equal(result.source,'application-model');assert.deepEqual(result.candidates,['Heltec v4']);

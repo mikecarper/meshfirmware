@@ -1,6 +1,7 @@
 import { validateRipplePayload, rippleCoverage } from './ripple-backup.js';
 import { validateWadameshFiles } from './wadamesh-backup.js';
 import { companionContactCapacity, isLargeWadameshLayout, isWadameshProtocolProfile, matchesWadameshTakVersion } from './wadamesh-profile.js';
+import { isSharedPagerModel, pagerHardwareForChip } from './board-detection.js';
 // MeshCore USB companion protocol. No message-queue consumption or host helper.
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
@@ -610,7 +611,8 @@ export async function detectMeshCoreCompanion(link,{timeoutMs=1500,publicKey=nul
       if((terminalVersion||companionIdentified)&&error&&typeof error==='object'){error.meshcoreApplicationIdentified=true;error.code??='MESHCORE_COMPANION_MODE';}
       throw error;
     }
-    const shortVersion=text(info.subarray(60,80)).split('\0')[0];let version=terminalVersion||shortVersion;
+    const model=text(info.subarray(20,60)).split('\0')[0],shortVersion=text(info.subarray(60,80)).split('\0')[0];
+    let version=terminalVersion||shortVersion,radioChip;
     // Older companions must not receive unsupported optional CLI commands.
     if(info[1]>=14&&!terminalVersion){
       try{
@@ -620,7 +622,14 @@ export async function detectMeshCoreCompanion(link,{timeoutMs=1500,publicKey=nul
         if(wadamesh?matchesWadameshTakVersion(shortVersion,reply):companionVersionPattern.test(reply))version=reply;
       }catch{/* Core identity remains usable without the optional full version. */}
     }
-    return {role:'companion',publicKey:bytesToHex(self.subarray(4,36)),name:text(self.subarray(58)).split('\0')[0],model:text(info.subarray(20,60)).split('\0')[0],version,shortVersion,protocol:info[1],...(terminalVersion?{catalogRole:'companionFull'}:{})};
+    if(info[1]>=14&&isSharedPagerModel(model)){
+      try{
+        const command='get radio.chip',optional=new MeshCore(link,{timeoutMs:Math.min(timeoutMs,700)});
+        const reply=cleanCliReply(await optional.cli(command),command);
+        if(pagerHardwareForChip(model,reply))radioChip=reply;
+      }catch{/* Older Pager firmware can omit the chip getter. */}
+    }
+    return {role:'companion',publicKey:bytesToHex(self.subarray(4,36)),name:text(self.subarray(58)).split('\0')[0],model,version,shortVersion,protocol:info[1],...(radioChip?{radioChip}:{}),...(terminalVersion?{catalogRole:'companionFull'}:{})};
 }
 
 export async function detectMeshCore(link,{timeoutMs=1500,expectedCompanionKey=null,assertCurrent=()=>{}}={}) {

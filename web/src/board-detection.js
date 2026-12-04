@@ -4,6 +4,13 @@
 import {canonicalHardware} from './hardware-aliases.js';
 const normalize=value=>typeof value==='string'&&value.length<=256?value.trim().toLowerCase().replace(/[\s_-]+/g,' '):'';
 const unique=values=>[...new Set(values)].sort();
+const pagerModel='LilyGo T-LoRa Pager';
+const pagerTargets=new Map([
+  ['SX1262','LilyGo T-Lora Pager (SX1262)'],
+  ['LR1121','LilyGo T-Lora Pager (LR1121)'],
+]);
+export function isSharedPagerModel(model){return normalize(model)===normalize(pagerModel);}
+export function pagerHardwareForChip(model,chip){return isSharedPagerModel(model)?pagerTargets.get(chip)||null:null;}
 
 // Exact getManufacturerName() strings reviewed in MeshCore variants. Values
 // are catalog hardware display names, NOT a fuzzy name-search vocabulary.
@@ -62,8 +69,7 @@ const modelAliases=[
   ['LILYGO T-LoRa V2.1-1.6',['LilyGo LoRa32 V2.1_1.6']],
   ['LilyGo T-Impulse-Plus',['LilyGo T-Impulse Plus nRF52840']],
   ['LilyGO T-ETH Elite',['LilyGo T-ETH Elite (SX1262)']],
-  // Both TAK pager builds report this same name; it does not identify the radio.
-  ['LilyGo T-LoRa Pager',['LilyGo T-Lora Pager (SX1262)','LilyGo T-Lora Pager (LR1121)']],
+  [pagerModel,[...pagerTargets.values()]],
   ['Unit C6L',['M5Stack Unit C6L']],
   ['Ikoka Handheld E22 30dBm (Xiao_nrf52)',['Ikoka Handheld nRF E22 30 dBm']],
   ['Waveshare RP2040-LoRa',['Waveshare RP2040-LoRa-HF/LF']],
@@ -71,7 +77,7 @@ const modelAliases=[
 const aliases=new Map(modelAliases.map(([model,hardware])=>[normalize(model),hardware.map(name=>normalize(canonicalHardware(name)))]));
 // Older firmware used these same names for genuinely different targets.
 // A provider/catalog filter cannot turn missing runtime evidence into proof.
-const sharedModels=new Set(['Seeed Wio Tracker L1','Seeed SenseCAP Indicator','LilyGo T-LoRa Pager'].map(normalize));
+const sharedModels=new Set(['Seeed Wio Tracker L1','Seeed SenseCAP Indicator',pagerModel].map(normalize));
 
 // These exact PIDs are useful hints only. Firmware/bootloaders can have been
 // installed on the wrong board and several boards deliberately share IDs.
@@ -83,8 +89,13 @@ function usbIdentity(info){
   return [info?.usbVendorId,info?.usbProductId].every(n=>Number.isInteger(n)&&n>=0&&n<=65535)?[info.usbVendorId,info.usbProductId].map(n=>n.toString(16).padStart(4,'0')).join(':'):'';
 }
 
-export function detectBoard({items=[],deviceModel='',usbInfo={}}={}) {
+export function detectBoard({items=[],deviceModel='',radioChip='',usbInfo={}}={}) {
   const available=items.filter(item=>item?.project==='MeshCore'&&typeof item.hardware==='string'),model=normalize(canonicalHardware(deviceModel));
+  const pagerHardware=pagerHardwareForChip(deviceModel,radioChip);
+  if(pagerHardware){
+    const listed=available.some(item=>canonicalHardware(item.hardware)===pagerHardware);
+    return {hardware:listed?pagerHardware:null,candidates:[pagerHardware],source:'application-radio',reason:listed?`The running firmware reports ${radioChip}.`:`The running firmware reports ${radioChip}. Its variant has no catalog build.`};
+  }
   if(model){
     const names=new Set([model,...(aliases.get(model)||[])]);
     // An exact running model/explicit manufacturer alias outranks a catalog

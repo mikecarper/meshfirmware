@@ -3,7 +3,7 @@
 import {hash,partitionTable} from './firmware.js';
 import {endfIdentity,isKnownDfu,payloadBoardIdentity} from './board-safety.js';
 import {canonicalHardware} from './hardware-aliases.js';
-import {detectBoard} from './board-detection.js';
+import {detectBoard,pagerHardwareForChip} from './board-detection.js';
 import {detectMeshtasticBoard} from './meshtastic-boards.js';
 import {genericNrfEraseIntent} from './generic-nrf-erase.js';
 
@@ -121,6 +121,8 @@ function connectedIdentity(device,items){
   }
   const model=typeof device.model==='string'?device.model:'';
   if(!model)return {candidates:[],certain:false};
+  const pagerHardware=pagerHardwareForChip(model,device.radioChip);
+  if(pagerHardware)return {candidates:[pagerHardware],certain:true};
   const known=embeddedModels.get(model);if(known)return {candidates:known,certain:known.length===1};
   const result=detectBoard({items,deviceModel:model});
   if(result.hardware)return {candidates:[result.hardware],certain:true};

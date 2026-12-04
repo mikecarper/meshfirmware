@@ -32,7 +32,7 @@ import { assessFirmwareBoard } from './firmware-board.js';
 import { BrowserPlanner } from './planner.js';
 import { waitForMigration } from './migration.js';
 import { recoveryPackage } from './bootloader-recovery.js';
-import { detectBoard, detectRecoveryProfile } from './board-detection.js';
+import { detectBoard, detectRecoveryProfile, isSharedPagerModel } from './board-detection.js';
 import { chooseFirmware, defaultFirmwareProvider, firmwareVersionWarning, matchesCatalogInstallMode, isRunningWadameshTak } from './automatic.js';
 import { rememberPagerVariant, recallPagerVariant, forgetPagerVariant } from './remembered-pager.js';
 import { chooseConnection, parseUsbMode, captureNrfDfuEvidence, nrfDfuEvidenceCurrent } from './connection-choice.js';
@@ -838,12 +838,13 @@ function controls() {
   const scope=catalogScopeKey();
   if(state.catalogScope!==scope){state.catalogScope=scope;filterCatalog('project',{preserveArtifact:true});return;}
   const candidates=catalogCandidates(),architecture=catalogArchitecture(),nrf=architecture==='nrf52',esp=architecture==='esp32',chip=currentEspChipInfo();
-  const needsPagerVariant=esp&&candidates.source==='pager-model'&&!$('show-all-esp').checked;
+  const narrowedPager=esp&&candidates.source.startsWith('pager-')&&!$('show-all-esp').checked;
+  const needsPagerVariant=narrowedPager&&candidates.source==='pager-model';
   $('show-all-nrf-option').hidden=!nrf||!candidates.candidates.length;
-  $('show-all-esp-option').hidden=!esp||(!candidates.excluded?.length&&candidates.source!=='pager-model');
-  $('inspect-esp-chip').hidden=!canInspectEspChip()||!!chip||needsPagerVariant;
+  $('show-all-esp-option').hidden=!esp||(!candidates.excluded?.length&&!candidates.source.startsWith('pager-'));
+  $('inspect-esp-chip').hidden=!canInspectEspChip()||!!chip||narrowedPager;
   $('hardware-filter-status').hidden=!nrf&&!esp;
-  $('hardware-filter-status').textContent=needsPagerVariant?(isRunningWadameshTak(state.device)?'Check Settings → Device on the pager for its radio chip, then select SX1262 or LR1121.':'Confirm the pager’s radio chip before choosing SX1262 or LR1121.'):nrf?$('show-all-nrf').checked?'Showing all nRF52 boards. Confirm the physical hardware before flashing.':candidates.candidates.length?candidates.source==='identified-hardware'?'Showing the previously identified nRF52 hardware.':`Showing ${candidates.candidates.length} matching nRF52 board candidates. The USB bootloader identity may be shared; choose the physical board.`:'Showing nRF52 boards only. The exact hardware has not been identified.':esp?($('show-all-esp').checked?'Showing all ESP32 boards; chip compatibility checks still apply. ':candidates.source==='rom-chip'?`Showing ${candidates.candidates.length} possible ${candidates.chipFamily} boards. `:'Showing ESP32-family boards from the USB/application hint. Exact chip and board are not identified. ')+(chip?.flashBytes?`${size(chip.flashBytes)} physical flash. `:'')+(candidates.source==='rom-chip'?'Boards with unknown chip metadata remain available. Flash size, PSRAM and screen resolution are not used to guess the model.':'Read the ESP32 chip to narrow further; this briefly restarts the radio.') :'';
+  $('hardware-filter-status').textContent=needsPagerVariant?(isRunningWadameshTak(state.device)?'Check Settings → Device on the pager for its radio chip, then select SX1262 or LR1121.':'Confirm the pager’s radio chip before choosing SX1262 or LR1121.'):narrowedPager?(candidates.candidates.length?'Showing builds for the reported radio chip.':'No catalog build matches the reported radio chip.'):nrf?$('show-all-nrf').checked?'Showing all nRF52 boards. Confirm the physical hardware before flashing.':candidates.candidates.length?candidates.source==='identified-hardware'?'Showing the previously identified nRF52 hardware.':`Showing ${candidates.candidates.length} matching nRF52 board candidates. The USB bootloader identity may be shared; choose the physical board.`:'Showing nRF52 boards only. The exact hardware has not been identified.':esp?($('show-all-esp').checked?'Showing all ESP32 boards; chip compatibility checks still apply. ':candidates.source==='rom-chip'?`Showing ${candidates.candidates.length} possible ${candidates.chipFamily} boards. `:'Showing ESP32-family boards from the USB/application hint. Exact chip and board are not identified. ')+(chip?.flashBytes?`${size(chip.flashBytes)} physical flash. `:'')+(candidates.source==='rom-chip'?'Boards with unknown chip metadata remain available. Flash size, PSRAM and screen resolution are not used to guess the model.':'Read the ESP32 chip to narrow further; this briefly restarts the radio.') :'';
   document.querySelectorAll('[data-lock]').forEach(el => { el.disabled = state.busy; });
   syncRadioCheck();
   readerBooks?.controls();
@@ -1191,20 +1192,20 @@ function updateBootloaderInfoPanel(){
   const result=isBootloaderInfo()?applicationBoard():null;
   status.textContent=result?[result.hardware?`Read INFO_UF2.TXT; selected ${result.hardware}.`:result.reason,result.candidates.length>1?'Candidates: '+result.candidates.join(', ')+'.':'',bootloaderInfoWarning].filter(Boolean).join(' '):'Optional: only use this if the radio exposes a bootloader drive with INFO_UF2.TXT. No drive mounted? Choose Hardware instead. Serial DFU flashing needs no drive.';
 }
-function applicationBoard(device=state.device){return isBootloaderInfo(device)?detectBootloaderBoard({items:state.items,info:state.bootloaderInfo?.info,usbInfo:state.port?.getInfo()||{}}):isMeshtastic(device)?detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv}):detectBoard({items:state.items,deviceModel:device?.model||'',usbInfo:state.port?.getInfo()||{}});}
+function applicationBoard(device=state.device){return isBootloaderInfo(device)?detectBootloaderBoard({items:state.items,info:state.bootloaderInfo?.info,usbInfo:state.port?.getInfo()||{}}):isMeshtastic(device)?detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv}):detectBoard({items:state.items,deviceModel:device?.model||'',radioChip:device?.radioChip,usbInfo:state.port?.getInfo()||{}});}
 function currentApplicationEvidence(){return !!state.port&&state.portLabelEvidence?.port===state.port&&state.portLabelEvidence?.device===state.device&&!continuingDeviceFlow();}
-function sharedPagerModel(device){return /^lilygo t-lora pager$/i.test((device?.model||'').trim());}
 function meshCoreDeviceSummary(device){
   const truncated=isRunningWadameshTak(device)&&device.version===device.shortVersion;
   const firmware=device.version?`Installed ${device.version}${truncated?'… (short USB version)':''}`:'Installed version unavailable';
-  return [device.model||device.role,firmware,sharedPagerModel(device)?'Radio chip not reported over USB':'',device.publicKey?'identity '+device.publicKey.slice(0,12):''].filter(Boolean).join(' · ');
+  const radio=isSharedPagerModel(device.model)?(device.radioChip?`Radio chip ${device.radioChip} (reported over USB)`:'Radio chip not reported over USB'):'';
+  return [device.model||device.role,firmware,radio,device.publicKey?'identity '+device.publicKey.slice(0,12):''].filter(Boolean).join(' · ');
 }
 function requireMeshCoreApplication(){if(isBootloaderInfo())fail('Only bootloader information has been read. Select the running MeshCore application before backup, restore or serial-console commands.');if(isMeshtastic())fail('Meshtastic is running. MeshCore backup, restore and serial commands are available after MeshCore is installed. Export Meshtastic settings separately with a Meshtastic client.');}
 function bluetoothBoard(device=state.bluetooth?.device){
   if(!device)return null;
   return isMeshtastic(device)
     ? detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv})
-    : detectBoard({items:state.items,deviceModel:device.model});
+    : detectBoard({items:state.items,deviceModel:device.model,radioChip:device.radioChip});
 }
 function bluetoothNrfCompanion(device=state.bluetooth?.device){
   const board=device?.role==='companion'?bluetoothBoard(device):null;
@@ -1499,6 +1500,9 @@ function selectDetectedBoard() {
   }
   if(result.hardware){
     state.detectedHardware=result.hardware;
+    if(result.source==='application-radio'&&state.manualSelections.hardware&&state.manualSelections.hardware!==result.hardware){
+      for(const key of ['hardware','role','version'])delete state.manualSelections[key];
+    }
     const architectures=new Set(state.items.filter(i=>i.hardware===result.hardware).map(i=>i.architecture));
     if(architectures.size===1&&state.device)state.device.architecture=[...architectures][0];
     applyDefaultProvider(result.hardware);
@@ -1515,14 +1519,14 @@ function selectDetectedBoard() {
     }
     if(isRunningWadameshTak(state.device))applyDefaultProvider();
     filterCatalog('provider');
-    const saved=!state.manualSelections.hardware&&currentApplicationEvidence()&&isWadamesh($('provider').value)?recallPagerVariant({storage:localStorage,device:state.device,items:state.items}):null;
+    const saved=result.source!=='application-radio'&&!state.manualSelections.hardware&&currentApplicationEvidence()&&isWadamesh($('provider').value)?recallPagerVariant({storage:localStorage,device:state.device,items:state.items}):null;
     if(saved&&[...$('hardware').options].some(option=>option.value===saved)){
       rememberedHardware=saved;state.manualSelections.hardware=saved;$('hardware').value=saved;filterCatalog('hardware');
     }
     updateFirmwareSelectionSummary({reason:result.reason+(state.pkg?` Manual file ${state.pkg.name} remains loaded; review it explicitly.`:' Choose the exact hardware manually.')});
     $('firmware-choices').open=true;
   }
-  $('board-detection').textContent=rememberedHardware?`Selected ${rememberedHardware} from your earlier choice for this public identity. Confirm the physical radio variant before writing; an identity can be moved to another board. No image was loaded.`:result.hardware?`Selected ${result.hardware} from ${isBootloaderInfo()?'the selected INFO_UF2.TXT file':isMeshtastic()?'the connected Meshtastic node’s hardware report':"the running firmware's model"}. Check the physical board before writing; an incorrectly installed firmware or file from another device can report the wrong model. No image was loaded.`:`${result.reason}${result.candidates.length?' Candidates: '+result.candidates.join(', ')+'.':''}`;
+  $('board-detection').textContent=rememberedHardware?`Selected ${rememberedHardware} from your earlier choice for this public identity. Confirm the physical radio variant before writing; an identity can be moved to another board. No image was loaded.`:result.hardware?`Selected ${result.hardware} from ${result.source==='application-radio'?"the running firmware's radio chip report":isBootloaderInfo()?'the selected INFO_UF2.TXT file':isMeshtastic()?'the connected Meshtastic node’s hardware report':"the running firmware's model"}. Check the physical board before writing; an incorrectly installed firmware or file from another device can report the wrong model. No image was loaded.`:`${result.reason}${result.candidates.length?' Candidates: '+result.candidates.join(', ')+'.':''}`;
   if($('auto-detect-board').checked&&(result.hardware||rememberedHardware))applyAutomaticSelections();
   else if(!$('auto-detect-board').checked)updateFirmwareSelectionSummary();
   updateConnectionChoice();
@@ -2927,24 +2931,19 @@ function catalogCandidates(){
   const architecture=catalogArchitecture();
   if(architecture==='nrf52')return nrfBoardCandidates({items:state.items,usbInfo:state.port?.getInfo()||{},hardware:state.detectedHardware||''});
   if(architecture!=='esp32')return {candidates:[],source:'unknown'};
-  const result=espBoardCandidates({items:state.items,chipInfo:currentEspChipInfo(),usbInfo:state.port?.getInfo()||{}}),pager=pagerModelCandidates();
-  if(!pager.length)return result;
+  const result=espBoardCandidates({items:state.items,chipInfo:currentEspChipInfo(),usbInfo:state.port?.getInfo()||{}});
+  if(!currentApplicationEvidence()||!isSharedPagerModel(state.device?.model))return result;
+  const pager=applicationBoard(),reported=pager.source==='application-radio';
+  if(!pager.candidates.length)return result;
   const base=result.architecture?result.candidates:[...new Set(state.items.filter(item=>item.project==='MeshCore'&&item.architecture==='esp32').map(item=>item.hardware))];
-  const allowed=base.filter(name=>pager.includes(name)||name===state.manualSelections.hardware);
-  return {...result,candidates:allowed,excluded:[...new Set([...result.excluded,...base.filter(name=>!allowed.includes(name))])],source:'pager-model'};
-}
-// The shared Pager model identifies a board family, never its radio variant.
-// Bind this hint to the freshly selected port and running application.
-function pagerModelCandidates(){
-  if(!currentApplicationEvidence()||!sharedPagerModel(state.device))return [];
-  const result=applicationBoard(),allowed=new Set(['LilyGo T-Lora Pager (SX1262)','LilyGo T-Lora Pager (LR1121)']);
-  return result.source==='application-model'&&!result.hardware?result.candidates.filter(name=>allowed.has(name)):[];
+  const allowed=base.filter(name=>pager.candidates.includes(name)||(!reported&&name===state.manualSelections.hardware));
+  return {...result,candidates:allowed,excluded:[...new Set([...result.excluded,...base.filter(name=>!allowed.includes(name))])],source:reported?'pager-radio':'pager-model'};
 }
 function showAllChipBoards(){return catalogArchitecture()==='nrf52'?$('show-all-nrf').checked:$('show-all-esp').checked;}
 function catalogScopeKey(){const scope=catalogCandidates();return catalogArchitecture()?JSON.stringify([catalogArchitecture(),showAllChipBoards()?'all':scope.source,showAllChipBoards()?[]:scope.candidates]):'';}
-function catalogHardwareAllowed(hardware){const candidates=catalogCandidates().candidates;return state.items.some(item=>item.hardware===hardware&&item.architecture===catalogArchitecture())&&(showAllChipBoards()||(!candidates.length&&catalogCandidates().source!=='pager-model')||candidates.includes(hardware));}
+function catalogHardwareAllowed(hardware){const {candidates,source}=catalogCandidates();return state.items.some(item=>item.hardware===hardware&&item.architecture===catalogArchitecture())&&(showAllChipBoards()||(!candidates.length&&!source.startsWith('pager-'))||candidates.includes(hardware));}
 function filterCatalog(changed = 'project',{preserveArtifact=false,suggestedBuild}={}) {
-  const architecture=catalogArchitecture(),priorArtifact=$('artifact').value,candidateScope=catalogCandidates(),candidates=candidateScope.candidates,narrow=architecture&&!showAllChipBoards()&&(candidates.length>0||candidateScope.source==='pager-model');
+  const architecture=catalogArchitecture(),priorArtifact=$('artifact').value,candidateScope=catalogCandidates(),candidates=candidateScope.candidates,narrow=architecture&&!showAllChipBoards()&&(candidates.length>0||candidateScope.source.startsWith('pager-'));
   let items = state.items.filter(i => i.project === $('project').value&&(!architecture||i.architecture===architecture)&&(!narrow||candidates.includes(i.hardware)));
   const compatibleHardware=new Set(items.map(item=>item.hardware));
   if(architecture&&state.manualSelections.hardware&&!compatibleHardware.has(state.manualSelections.hardware))for(const key of ['hardware','role','version'])delete state.manualSelections[key];

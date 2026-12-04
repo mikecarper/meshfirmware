@@ -65,6 +65,16 @@ test('V4 and V4 R8 remain different physical targets',()=>{
   const result=assessFirmwareBoard({pkg,hardware:v4,device:device('Heltec V4.2 none detected','esp32'),items});
   assert.equal(result.status,'mismatch');assert.equal(result.requiresOverride,true);
 });
+test('a connected Pager chip report warns before reviewing the other radio variant',()=>{
+  const sx='LilyGo T-Lora Pager (SX1262)',lr='LilyGo T-Lora Pager (LR1121)';
+  const pkg=inspectFirmware('wadamesh-tlora-pager-sx1262.bin',body());
+  const inventory=[catalog(sx,'esp32',{sha256:pkg.payloadHash}),catalog(lr,'esp32')];
+  const inspect=radioChip=>assessFirmwareBoard({pkg,hardware:sx,device:device('LilyGo T-LoRa Pager','esp32',{radioChip}),items:inventory});
+  const mismatch=inspect('LR1121');
+  assert.equal(mismatch.status,'mismatch');assert.equal(mismatch.requiresOverride,true);assert.equal(mismatch.deviceHardware,lr);
+  assert.equal(inspect('SX1262').status,'match');
+  assert.equal(inspect(undefined).status,'unknown');
+});
 test('shared hardware tags stay ambiguous even when catalog filtering leaves one board',()=>{
   const pkg=inspectFirmware('custom.bin',endf('Heltec_v3'));
   const result=assessFirmwareBoard({pkg,hardware:v3,device:device('Heltec v3','esp32'),items:[catalog(v3,'esp32')]});

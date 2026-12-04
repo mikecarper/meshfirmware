@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {xiaoBootloaderSnapshot} from './fixtures/xiao-bootloader.js';
 import vm from 'node:vm';
-import {detectBoard,detectRecoveryProfile} from '../src/board-detection.js';
+import {detectBoard,detectRecoveryProfile,isSharedPagerModel} from '../src/board-detection.js';
 import {detectMeshtasticBoard} from '../src/meshtastic-boards.js';
 import {detectMeshtastic} from '../src/meshtastic.js';
 import {SerialLink} from '../src/serial.js';
@@ -97,6 +97,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.nrfSoftDeviceWarning=nrfSoftDeviceWarning;
   context.selectionLink=selectionLink;context.nrfBoardCandidates=nrfBoardCandidates;context.espBoardCandidates=espBoardCandidates;context.isWadamesh=isWadamesh;context.wadameshDisplayAssessment=wadameshDisplayAssessment;context.isWadameshProtocolProfile=isWadameshProtocolProfile;context.isWadameshTakTouchProfile=isWadameshTakTouchProfile;context.WADAMESH_STARTUP_NOTICE=WADAMESH_STARTUP_NOTICE;context.defaultFirmwareProvider=defaultFirmwareProvider;
   context.nrfApplicationUsbIds=nrfApplicationUsbIds;
+  context.isSharedPagerModel=isSharedPagerModel;
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
@@ -6255,6 +6256,25 @@ test('running TAK selects provider and remembers a user-confirmed pager variant 
   const different=await create(saved,'cd'.repeat(32));assert.equal(different.elements.get('provider').value,'Wadamesh TAK');assert.equal(different.elements.get('hardware').value,'');assert.equal(different.evaluate('state.installMode'),'update');
   const stale=await create(saved,device.publicKey,false);assert.equal(stale.elements.get('hardware').value,'');stale.elements.get('hardware').value=lr;await stale.elements.get('hardware').onchange();assert.equal(JSON.parse(stale.context.localStorage.getItem(PAGER_VARIANTS_KEY)).entries[0].hardware,sx,'stale device evidence must not overwrite the remembered variant');
   again.elements.get('hardware').value='';await again.elements.get('hardware').onchange();assert.deepEqual(JSON.parse(again.context.localStorage.getItem(PAGER_VARIANTS_KEY)).entries,[]);
+});
+test('a Pager radio chip report selects the matching firmware ahead of a remembered other variant',async()=>{
+  const sx='LilyGo T-Lora Pager (SX1262)',lr='LilyGo T-Lora Pager (LR1121)';
+  const publicKey='ab'.repeat(32),device={firmwareFamily:'meshcore',role:'companion',version:'wadamesh-tak beta_109.5',model:'LilyGo T-LoRa Pager',architecture:'esp32',publicKey};
+  const items=[[sx,'sx1262'],[lr,'lr1121']].map(([hardware,chip])=>({...wadaItem(),hardware,wadameshBuild:`tlora-pager-${chip}`,requiredDisplay:undefined,name:`wadamesh-tlora-pager-${chip}.bin`}));
+  for(const [chip,expected,saved] of [['SX1262',sx,lr],['LR1121',lr,sx]]){
+    const ui=workbench({productionDefaults:true,catalogPromise:Promise.resolve(linkedCatalog(items))});
+    await new Promise(resolve=>setImmediate(resolve));serialMock(ui);
+    assert.ok(rememberPagerVariant({storage:ui.context.localStorage,device,hardware:saved,items}));
+    ui.context.detectApplication=async()=>({...device,radioChip:chip});
+    await ui.elements.get('select-port').onclick();
+    assert.equal(ui.elements.get('hardware').value,expected);
+    assert.deepEqual(hardwareChoices(ui),[expected]);
+    assert.equal(ui.evaluate('state.items[Number($("artifact").value)].hardware'),expected);
+    assert.match(ui.elements.get('device-meta').textContent,new RegExp(`Radio chip ${chip} \\(reported over USB\\)`));
+    assert.match(ui.elements.get('board-detection').textContent,/radio chip report/);
+    ui.elements.get('show-all-esp').checked=true;await ui.elements.get('show-all-esp').onchange();
+    assert.deepEqual(hardwareChoices(ui),[lr,sx].sort());
+  }
 });
 test('a reported Pager family narrows hardware to its available radio variants until Show all is chosen',async()=>{
   const sx='LilyGo T-Lora Pager (SX1262)',lr='LilyGo T-Lora Pager (LR1121)',other='LilyGo T-Deck';
