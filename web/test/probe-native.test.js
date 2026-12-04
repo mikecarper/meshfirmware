@@ -11,13 +11,13 @@ function serialPort(usbVendorId,usbProductId){
 }
 
 test('reviewed native application opens assert DTR at 115200 without toggling RTS or baud',async()=>{
-  for(const [vid,pid] of [[0x303a,0x0002],[0x303a,0x1001],[0x2886,0x0059],[0x2886,0x8044],[0x2886,0x8045],[0x239a,0x4405],[0x239a,0x8029],[0x239a,0x802a]]){
+  for(const [vid,pid] of [[0x303a,0x0002],[0x303a,0x1001],[0x2886,0x0059],[0x2886,0x8044],[0x2886,0x8045],[0x239a,0x4405],[0x239a,0x8029],[0x239a,0x802a],[0x239a,0xcafe]]){
     const port=serialPort(vid,pid),link=new SerialLink(port);await link.open(115200,{application:true});
     assert.deepEqual(port.calls,[['open',{baudRate:115200,flowControl:'none',bufferSize:65536}],['signals',{dataTerminalReady:true,requestToSend:false}]]);await link.close();
   }
 });
 test('default and DFU opens retain deasserted DTR, including native interfaces',async()=>{
-  for(const [vid,pid] of [[0x303a,0x0002],[0x2886,0x0057],[0x239a,0x0029],[0x239a,0x0071],[0x239a,0x4405],[0x239a,0x8029],[0x239a,0x802a]]){
+  for(const [vid,pid] of [[0x303a,0x0002],[0x2886,0x0057],[0x239a,0x0029],[0x239a,0x0071],[0x239a,0x4405],[0x239a,0x8029],[0x239a,0x802a],[0x239a,0xcafe]]){
     const port=serialPort(vid,pid),link=new SerialLink(port);await link.open();assert.equal(port.calls[1][1].dataTerminalReady,false);await link.close();
   }
 });

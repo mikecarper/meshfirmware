@@ -11,4 +11,5 @@ export const nrfDfuUsbIds=Object.freeze([
 
 // Native Arduino app CDC descriptors, including the T-Echo's NRF52 DK port.
 // These are mode hints only. The matching DFU descriptors are listed above.
-export const nrfApplicationUsbIds=Object.freeze(['239a:8029','239a:802a','2886:8044','2886:8045']);
+// Meshtastic Muzi Base declares 239a:cafe in boards/muzi-base.json.
+export const nrfApplicationUsbIds=Object.freeze(['239a:8029','239a:802a','239a:cafe','2886:8044','2886:8045']);
