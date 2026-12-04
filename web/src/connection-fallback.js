@@ -2,6 +2,25 @@
 // on a qualified native ESP32 interface. Eligibility and the selected-device
 // snapshot belong to the caller; this helper never chooses another USB port.
 const fatalNames=new Set(['NotAllowedError','SecurityError','NotFoundError','NetworkError','InvalidStateError','AbortError']);
+export function serialControlSignalError(error){
+  return !['NotAllowedError','SecurityError'].includes(error?.name)
+    && /\bFailed to set control signals\b/i.test(error?.message||'');
+}
+
+// A reset may already have taken effect even when its USB request fails.
+// Only probe the still-selected port, without sending another reset.
+export async function recoverEspRomAfterSignalError({error,close,portAvailable,connect}){
+  if(!serialControlSignalError(error))throw error;
+  await close();
+  if(!portAvailable())return null;
+  try{return await connect('no_reset',{singleReset:true});}
+  catch(retryError){
+    if(!serialControlSignalError(retryError)&&retryError?.romHandshakeFailed!==true)throw retryError;
+    await close();
+    return null;
+  }
+}
+
 function mayTryAnotherMethod(error){
   return error?.romHandshakeFailed===true&&!fatalNames.has(error.name)&&!/permission|access.?denied|not.?allowed|security|secure boot|encrypt|disconnect|device (?:lost|removed)|mac.*(?:changed|mismatch)|unsupported.*chip|stub|flash/i.test(error.message||'');
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
+import {recoverEspRomAfterSignalError,tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
 
 const noSync=()=>Object.assign(new Error('Failed to connect with the device'),{romHandshakeFailed:true});
 
@@ -29,6 +29,22 @@ function fixture({results=[],onConnect,onClose,onTouch}={}){
   return {options,calls,sessions,info,setCurrent:value=>{current=value;},setAvailable:value=>{available=value;}};
 }
 const steps=fixture=>fixture.calls.filter(call=>call[0]!=='log').map(([name,mode])=>mode?name+':'+mode:name);
+
+test('USB control failure only probes the still-selected port without another reset',async()=>{
+  const error=new DOMException("Failed to execute 'setSignals' on 'SerialPort': Failed to set control signals.",'NetworkError');
+  const connected=fixture();
+  const result=await recoverEspRomAfterSignalError({error,...connected.options});
+  assert.equal(result.session,connected.sessions[0]);
+  assert.deepEqual(connected.calls,[['close'],['connect','no_reset',{singleReset:true}]]);
+  const disconnected=fixture();disconnected.setAvailable(false);
+  assert.equal(await recoverEspRomAfterSignalError({error,...disconnected.options}),null);
+  assert.deepEqual(steps(disconnected),['close']);
+  const waiting=fixture({results:[noSync()]});
+  assert.equal(await recoverEspRomAfterSignalError({error,...waiting.options}),null);
+  assert.deepEqual(steps(waiting),['close','connect:no_reset','close']);
+  const blocked=fixture({results:[new Error('Secure download mode')]});
+  await assert.rejects(recoverEspRomAfterSignalError({error,...blocked.options}),/Secure download/);
+});
 
 test('native fallback tries no-reset first and retains its successful verified session without a reset or close',async()=>{
   const f=fixture(),result=await tryNativeUsbFallback(f.options);

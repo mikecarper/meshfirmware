@@ -39,7 +39,7 @@ import { chooseConnection, parseUsbMode, captureNrfDfuEvidence, nrfDfuEvidenceCu
 import { lookupUsbConnectionMap } from './usb-connection-map.js';
 import usbConnectionMap from './data/usb-connection-map.json';
 import { createNextStepScroller } from './next-step-scroll.js';
-import { tryNativeUsbFallback, xiaoS3ManualBootAdvice } from './connection-fallback.js';
+import { recoverEspRomAfterSignalError, serialControlSignalError, tryNativeUsbFallback, xiaoS3ManualBootAdvice } from './connection-fallback.js';
 import { MigrationApproval } from './migration-approval.js';
 import { assessBootloaderVersion } from './bootloader-version.js';
 import { fetchFirmwareBytes } from './downloads.js';
@@ -997,7 +997,8 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
     }else if(!state.verification&&error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true&&nrfApplicationUsbIds.includes(portId(state.port))){
       const bluetooth=navigator.bluetooth?.requestDevice?' Use Connect via Bluetooth to identify or back up a Bluetooth Companion.':'';
       notice((tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance())+bluetooth);
-    }else notice(error.message || String(error),!error.backupApplicationRequired&&!(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true));
+    }else if(serialControlSignalError(error))notice(state.migration?'USB control failed during partition expansion. Keep power connected and use the migration recovery controls.':'USB control failed. Reconnect the cable and select the same radio again.',true);
+    else notice(error.message || String(error),!error.backupApplicationRequired&&!(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true));
     if(nrfDfuDetail)$('nrf-dfu-help').scrollIntoView?.({behavior:'smooth',block:'start'});
     log(`${error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true?'USB open; application unidentified':error.backupApplicationRequired?'Backup waiting':'Stopped'}: ${error.message || error}`);
     if(error.rippleRestartDetail)log('Ripple USB restart: '+error.rippleRestartDetail);
@@ -2200,8 +2201,8 @@ async function acknowledgeFirmwareBoard(pkg,assertCurrent){
   if(!check.requiresOverride&&!protectedCheck?.requiresOverride)return check;
   const protectedMismatch=protectedCheck?.requiresOverride&&['rak3401','rak4631'].includes(protectedCheck.payloadFamily)&&['rak3401','rak4631'].includes(protectedCheck.deviceFamily)&&protectedCheck.payloadFamily!==protectedCheck.deviceFamily;
   const mismatch=check.status==='mismatch'||protectedMismatch,title=mismatch?'Firmware board mismatch':'Board compatibility is unverified';
-  const detail=[check.reason,protectedCheck?.requiresOverride?protectedCheck.reason:'',`Selected hardware: ${selectedHardware()||'not selected'}`,`File: ${pkg.name}`,`SHA-256: ${pkg.sha256}`].filter(Boolean).join('\n');
-  const accepted=await confirm(title,detail,'You may continue anyway. A wrong board image can fail to boot, use incorrect radio pins or require physical/SWD recovery. This approval applies only to this image and this selected device; chip-family, integrity and flash-bounds checks are not waived.',protectedCheck?.token||(mismatch?'FLASH MISMATCHED BOARD':'FLASH UNVERIFIED BOARD'));
+  const detail=[check.reason,protectedCheck?.requiresOverride?protectedCheck.reason:'',selectedHardware()||'No hardware selected',pkg.name].filter(Boolean).join('\n');
+  const accepted=await confirm(title,detail,mismatch?'A mismatched build may need SWD recovery. Chip-family checks still apply.':'Continue only if this build matches your physical radio.',protectedCheck?.token||(mismatch?'FLASH MISMATCHED BOARD':'FLASH UNVERIFIED BOARD'));
   assertCurrent();if(!accepted)fail('Board override cancelled before writing.');return check;
 }
 async function erasePackage() {
@@ -3289,7 +3290,15 @@ if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery
   }
   if(state.handoff&&previousApproval)state.backupApproved={...previousApproval,port};
   if(state.verification){await verifySelectedUsbPort(port);return;}
+  const espRomResume=state.espRomResume;
+  state.espRomResume=null;
+  if(state.handoff&&state.pkg?.architecture==='esp32'&&$('transport-mode').value==='no_reset')$('already-bootloader').checked=true;
   updateConnectionChoice();
+  if(espRomResume&&state.handoff&&state.pkg===espRomResume.pkg&&state.installMode===espRomResume.installMode&&$('already-bootloader').checked){
+    await prepareSelectedFirmware();
+    if(espRomResume.reviewAfterReconnect&&state.plan)await flashPreparedFirmware();
+    return;
+  }
   if(queuedPreparation){
     // Consume once. Reopening the review never approves a write.
     state.nrfPrepareResume=null;
@@ -3707,29 +3716,49 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
   state.handoff=true;
   let esp;
   try {
-    let info;
-    if(mode==='auto_probe'){
-      state.connectionTrial={port:trialPort,generation:trialGeneration};
-      const result=await tryNativeUsbFallback({
-        preferredMode,
-        connect:async(strategy,options)=>{esp=new EspSession(trialPort,log);state.esp=esp;return {session:esp,info:await esp.connect(strategy,options)};},
-        close:async()=>{const active=state.esp;if(active)await active.close({strict:true});if(state.esp===active){state.esp=null;state.plan=null;}},touch:()=>touch1200(trialPort,'tinyusb'),log:message=>{log(message);progress(0,message);notice(message);},
-        isCurrent:()=>state.pkg===pkg&&state.installMode===trialInstallMode&&$('transport-mode').value==='auto'&&!state.migration&&!state.migrationApproval&&!state.recovery&&!state.espRecovery&&!state.verification&&(state.generation===trialGeneration||state.port===null&&state.generation===trialGeneration+1),
-        portAvailable:()=>state.port===trialPort&&state.generation===trialGeneration,
-      });
-      if(result.handoff){
-        await closeEsp();state.handoff=true;state.port=null;state.generation++;$('transport-mode').value='no_reset';$('already-bootloader').checked=true;$('port-status').textContent='Choose same ROM radio';
-        progress(0,'Bootloader handoff requested, not yet verified. Select the same radio’s ROM USB port; preparation will not reset it again.');
-        notice('USB connection testing is waiting for the radio. Select the same radio’s ROM port; preparation will connect without another reset. Nothing has been erased or written. If a VM captured USB, pause its USB auto-capture before retrying.'+(manualBootAdvice?' '+manualBootAdvice:''));return;
-      }
-      esp=result.session;info=result.info;mode=result.mode;
-      if(state.port!==trialPort||state.generation!==trialGeneration||state.pkg!==pkg)fail('The radio or image changed during USB connection testing. No write was performed.');
-      state.esp=esp;$('connection-summary').textContent=`Automatic connection verified by ROM response (${mode}). Chip, security and partition checks still apply.`;
-    }else{
-      esp=new EspSession(state.port,log);state.esp=esp;
-      try{info=await esp.connect(mode,{singleReset:!!state.migrationApproval&&mode!=='no_reset'});}
-      catch(error){if(waitForRom&&mode==='no_reset'&&readinessError(error))error.romNotReady=true;throw error;}
+    const portAvailable=()=>state.port===trialPort&&state.generation===trialGeneration;
+    const sameSelection=()=>state.pkg===pkg&&state.installMode===trialInstallMode;
+    const connect=async(strategy,options)=>{
+      esp=new EspSession(trialPort,log);state.esp=esp;
+      return {info:await esp.connect(strategy,options),session:esp,mode:strategy};
+    };
+    const close=async()=>{
+      const active=state.esp;
+      if(active)await active.close({strict:true});
+      if(state.esp===active){state.esp=null;state.plan=null;}
+    };
+    let result,signalError=false;
+    try{
+      if(testingConnection){
+        state.connectionTrial={port:trialPort,generation:trialGeneration};
+        result=await tryNativeUsbFallback({preferredMode,connect,close,portAvailable,
+          touch:()=>touch1200(trialPort,'tinyusb'),log,
+          isCurrent:()=>sameSelection()&&$('transport-mode').value==='auto'&&!state.migration&&!state.migrationApproval&&!state.recovery&&!state.espRecovery&&!state.verification&&(portAvailable()||state.port===null&&state.generation===trialGeneration+1),
+        });
+      }else result=await connect(mode,{singleReset:!!state.migrationApproval&&mode!=='no_reset'});
+    }catch(error){
+      if(waitForRom&&mode==='no_reset'&&readinessError(error))error.romNotReady=true;
+      if(mode==='no_reset'||state.migration||state.migrationApproval||!serialControlSignalError(error))throw error;
+      signalError=true;log(`${error.message} Checking for the bootloader without another reset.`);
+      result=await recoverEspRomAfterSignalError({error,close,connect,portAvailable:()=>sameSelection()&&portAvailable()});
     }
+    if(!sameSelection()||(!portAvailable()&&!(state.port===null&&state.generation===trialGeneration+1)))fail('The radio or image changed during USB connection testing. No write was performed.');
+    if(!result||result.handoff){
+      const connected=portAvailable();
+      await closeEsp();state.port=null;state.generation++;$('transport-mode').value='no_reset';$('already-bootloader').checked=true;$('port-status').textContent='Choose same ROM radio';
+      const kit=/^Heltec v4 R8$/i.test(selectedHardware());
+      if(signalError){
+        state.device=null;state.boardDetected=false;
+        state.espRomResume={pkg,installMode:trialInstallMode,reviewAfterReconnect};
+      }
+      progress(0,'Bootloader handoff requested, not yet verified.');
+      const buttons=kit?'USER, tap RST, then release USER':'BOOT, tap RESET, then release BOOT';
+      notice(signalError?`${connected?'Hold':'If no bootloader port appears, hold'} ${buttons}. Select the same radio’s USB port.`:'Select the same radio’s bootloader USB port. Nothing has been erased or written.'+(manualBootAdvice?' '+manualBootAdvice:''));
+      return;
+    }
+    if(!portAvailable())fail('The radio disconnected during USB inspection. Select the same radio again.');
+    const {info}=result;esp=result.session;mode=result.mode;
+    if(testingConnection||signalError)$('connection-summary').textContent=`USB verified by ROM response (${mode}).`;
     if(state.migration && (state.migration.sha256!==pkg.sha256 || state.migration.mac!==info.mac)) fail('A migration is pending. Select its original firmware and the same physical chip.');
     if(state.espRecovery&&info.mac!==state.espRecovery.mac)fail('Different physical ESP32 chip: the interrupted write belongs to another MAC.');
     if(state.backupApproved?.sourceMac&&info.mac!==state.backupApproved.sourceMac)fail('Different physical chip: the Ripple backup belongs to '+state.backupApproved.sourceMac+'. No firmware write was performed.');
@@ -4020,7 +4049,17 @@ async function finishVerifiedEsp(){
   if(bridge) {state.migration.phase='running';localStorage.setItem('meshfirmware.pendingMigration',JSON.stringify(state.migration));}
   const approval=state.migrationApproval,session=state.esp,previousPort=session.port||state.port,transport=state.plan.transportMode||session.connectMode||$('transport-mode').value;
   const physical=chooseConnection({usbInfo:session.port?.getInfo?.()||{}});
-  await session.finish(transport!=='default_reset'&&physical.mode!=='default_reset'); await closeEsp();
+  let manualReset=false;
+  try{await session.finish(transport!=='default_reset'&&physical.mode!=='default_reset');}
+  catch(error){
+    if(bridge||approval||!serialControlSignalError(error))throw error;
+    manualReset=true;log(error.message);
+  }
+  await closeEsp();
+  const resetAdvice='Flash verified. If the radio has not restarted, press Reset once.';
+  if(manualReset&&state.flashResult&&$('flash-progress-dialog').open){
+    $('flash-progress-stage').textContent=resetAdvice;
+  }
   if(bridge && state.migration?.uart) {
     // External UART bridges remain selected while the ESP32 reboots. Waiting
     // only reads the MAC-bound settled message; it never resets the bridge.
@@ -4039,8 +4078,10 @@ async function finishVerifiedEsp(){
     if(standalone||slotAdvice){
       if(standalone)state.handoff=false;
       clearVerification();state.finishedFirmware={sha256:pkg.sha256,name:pkg.name,...(standalone?{provider:'Wadamesh TAK'}:{}),verified:false,...(slotAdvice?{startupAdvice:slotAdvice}:{})};
-      progress(1,slotAdvice?'Selected slot transfer verified; boot selection is unchanged.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');notice((slotAdvice||WADAMESH_STARTUP_NOTICE)+' No MeshCore startup check or settings commands were sent.');return;
+      progress(1,manualReset?resetAdvice:slotAdvice?'Selected slot transfer verified; boot selection is unchanged.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');
+      notice(manualReset?resetAdvice:(slotAdvice||WADAMESH_STARTUP_NOTICE)+' No MeshCore startup check or settings commands were sent.');return;
     }
+    if(manualReset){progress(1,resetAdvice);notice(resetAdvice+' Then reconnect to verify startup.');return;}
     progress(1,'Firmware transfer verified. Reset requested; application startup has not been checked.');
     notice(approval?'Reset requested after verified writes. Choose the application port; startup and storage layout will be verified automatically.':'Reset requested after verified writes. Flash a new device, or optionally reconnect this radio’s application port to verify startup.');
     if(approval&&state.migrationApproval===approval&&(transport==='default_reset'||physical.mode==='default_reset')){state.port=previousPort;await continueApprovedMigration();}

@@ -19,7 +19,7 @@ import {rememberPagerVariant,recallPagerVariant,forgetPagerVariant,PAGER_VARIANT
 import {chooseConnection,parseUsbMode,captureNrfDfuEvidence,nrfDfuEvidenceCurrent} from '../src/connection-choice.js';
 import {lookupUsbConnectionMap} from '../src/usb-connection-map.js';
 import {createNextStepScroller} from '../src/next-step-scroll.js';
-import {tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
+import {recoverEspRomAfterSignalError,serialControlSignalError,tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
 import {catalogProvider,catalogItemKey} from '../src/catalog.js';
 import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from '../src/catalog-choices.js';
 import {rakCatalogItems,rakHardware,rakVersion,rakLegacy} from './fixtures/rak-catalog.js';
@@ -79,7 +79,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   if(verification)storage.set('meshfirmware.verifyApplication',JSON.stringify(verification));
   const context=vm.createContext({quickSettingPlan,commonCliReplyState,canonicalHardware,nrfDfuUsbIds,lookupUsbConnectionMap,usbConnectionMap:{schemaVersion:1,builds:[]},document:{getElementById:id=>{assert.ok(elements.has(id),`Missing HTML id ${id}`);return elements.get(id);},querySelectorAll:selector=>selector==='[data-lock]'?[...elements.values()]:[]},navigator:{serial:{requestPort:async()=>{calls.push('chooser');return port;},getPorts(){throw new Error('must not enumerate automatically');},addEventListener(type,handler){serialEvents[type]=handler;}}},window:{performance:performanceApi,location:{search},addEventListener(type,handler){windowEvents[type]=handler;}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},Option,URL,URLSearchParams,Blob,Uint8Array,TextEncoder,TextDecoder,console,setTimeout,clearTimeout,AbortSignal,Date,
     fail(message){throw new Error(message);},text:b=>new TextDecoder().decode(b),hash:()=>'',getCatalog:async()=>catalogPromise||({items:[],warnings:[],generatedAt:new Date().toISOString()}),catalogProvider,catalogItemKey,firmwareChoices,firmwareChoiceLabel,httpsUrl:value=>value,compareVersions:(a,b)=>b.localeCompare(a),detectBoard,detectRecoveryProfile,chooseFirmware,firmwareVersionWarning,matchesInstallMode,matchesCatalogInstallMode,chooseConnection,parseUsbMode,MigrationApproval,cleanCliReply,assessBootloaderVersion,firmwareFilesLinks,fetch:async()=>{throw Error('Unexpected network request');},fetchFirmwareBytes:(url,options)=>verifiedDownload(url,{...options,mirrorBase:'https://mirror.example.test/firmware/',pageOrigin:'https://mirror.example.test',fetchImpl:(target,init)=>target==='https://mirror.example.test/firmware/index.json'?Promise.resolve({ok:false,status:404}):options.fetchImpl(target,init)}),assessBoard:()=>({requiresOverride:false,payloadFamily:'unknown'}),endfIdentity:()=>null,rakFamily:value=>/rak4631/i.test(value)?'rak4631':'unknown',detectMeshCore(){},exportNativeBackup(){},backupSummary:()=>({complete:true,privateIdentity:true,reasons:[]}),commonCliRestorePreview:()=>({operations:[],skipped:[],warnings:[]}),restoreCommonCli:async()=>{throw Error('Unexpected CommonCLI restore');},
-    backupCoverage,createNextStepScroller,tryNativeUsbFallback,xiaoS3ManualBootAdvice,SerialLink:class{constructor(){calls.push('serial');throw new Error('Unexpected serial open');}},EspSession:class{constructor(){calls.push('rom');throw new Error('Unexpected ROM session');}},validateEspWriteRecovery:value=>value,MeshCore:class{},BrowserPlanner:class{},inspectFirmware(){throw new Error('Bad image');},checkedZip(){return [];},recoveryPackage(){throw new Error('No verified recovery package');},verifyBackup(){},parseBackup(){},enterCompanionBinary(){},backupCommonCli(){},touch1200(){},flashNrf(){},waitForMigration(){}
+    backupCoverage,createNextStepScroller,recoverEspRomAfterSignalError,serialControlSignalError,tryNativeUsbFallback,xiaoS3ManualBootAdvice,SerialLink:class{constructor(){calls.push('serial');throw new Error('Unexpected serial open');}},EspSession:class{constructor(){calls.push('rom');throw new Error('Unexpected ROM session');}},validateEspWriteRecovery:value=>value,MeshCore:class{},BrowserPlanner:class{},inspectFirmware(){throw new Error('Bad image');},checkedZip(){return [];},recoveryPackage(){throw new Error('No verified recovery package');},verifyBackup(){},parseBackup(){},enterCompanionBinary(){},backupCommonCli(){},touch1200(){},flashNrf(){},waitForMigration(){}
   });
   context.assessFirmwareBoard=()=>({status:'match',requiresOverride:false,reason:'Test board identity.'});context.espSlotChoices=espSlotChoices;context.isRunningWadameshTak=isRunningWadameshTak;context.rememberPagerVariant=rememberPagerVariant;context.recallPagerVariant=recallPagerVariant;context.forgetPagerVariant=forgetPagerVariant;
   context.quickHotspotUrl=quickHotspotUrl;context.postFlashBleAdvice=postFlashBleAdvice;context.createNrfActivationCheck=()=>null;context.captureNrfDfuEvidence=captureNrfDfuEvidence;context.nrfDfuEvidenceCurrent=nrfDfuEvidenceCurrent;
@@ -363,6 +363,16 @@ test('finishing an inactive-only ESP32 write does not verify or configure the ol
   const ui=await espSlotWorkbench({selection:'a'});ui.evaluate('state.plan.written=true;state.verification={name:"old"};state.esp={port:state.port,finish:async()=>{},close:async()=>{}}');
   ui.context.detectMeshCore=()=>{throw Error('Must not query old application')};ui.context.applyPostFlashSettings=()=>{throw Error('Must not configure old application')};
   await ui.evaluate('finishVerifiedEsp()');assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),false);assert.match(ui.evaluate('state.finishedFirmware.startupAdvice'),/Only slot A.*not verified/);assert.match(ui.elements.get('notice').textContent,/No MeshCore startup check or settings commands/);assert.deepEqual(ui.calls,[]);
+});
+
+test('a USB control error after ESP32 readback requests a manual restart without re-flashing',async()=>{
+  const ui=await espSlotWorkbench();
+  ui.context.session={port:ui.port,finish:async()=>{ui.calls.push('finish');throw new Error('Failed to set control signals.');},close:async()=>ui.calls.push('close')};
+  ui.evaluate('state.plan.written=true;state.verification={name:"radio"};state.esp=session;');
+  await ui.evaluate('finishVerifiedEsp()');
+  assert.deepEqual(ui.calls,['finish','close']);
+  assert.equal(ui.evaluate('state.verification.name'),'radio');
+  assert.match(ui.elements.get('notice').textContent,/Flash verified.*press Reset once/);
 });
 
 const t114MeshtasticItem=(more={})=>({project:'MeshCore',provider:'Keymind Cascade',hardware:'Heltec T114',architecture:'nrf52',role:'companionFull',version:'v1.18.0.1',name:'Heltec_t114_companion_radio_full-v1.18.0.1.zip',action:'flash',url:'https://example.test/t114.zip',...more});
@@ -5273,6 +5283,20 @@ async function connectionTrialWorkbench({failures=0,disconnect=false,fail=null,m
   return ui;
 }
 
+test('an ESP32 USB reset signal error checks the same port in ROM and prepares without a second reset',async()=>{
+  const ui=await connectionTrialWorkbench({failures:1});
+  const Session=ui.context.EspSession;
+  ui.context.EspSession=class extends Session{
+    async connect(mode,options){
+      if(mode==='usb_reset'){ui.calls.push('signal-error');throw new Error('Failed to set control signals.');}
+      return super.connect(mode,options);
+    }
+  };
+  await ui.elements.get('prepare').onclick();
+  assert.deepEqual(ui.calls,['backup-considered','connect:no_reset','close','signal-error','close','connect:no_reset','prepare']);
+  assert.equal(ui.evaluate('state.plan.transportMode'),'no_reset');
+});
+
 test('unknown native ESP connection prepares with bounded actual tests after backup, retaining the first working method',async()=>{
   for(const [failures,mode,expected] of [[0,'no_reset',['backup-considered','connect:no_reset','prepare']],[1,'usb_reset',['backup-considered','connect:no_reset','close','connect:usb_reset','prepare']],[2,'no_reset',['backup-considered','connect:no_reset','close','connect:usb_reset','close','tinyusb-handoff','connect:no_reset','prepare']]]){
     const ui=await connectionTrialWorkbench({failures});assert.deepEqual(nextHighlight(ui),['flash']);assert.equal(ui.elements.get('connection-options').open,undefined);
@@ -6146,7 +6170,7 @@ test('main firmware inspection shows exactly one highlight for each board check 
 test('board mismatches can be overridden on nRF52, ESP32 and UF2 but still need final write confirmation',async()=>{
   for(const architecture of ['nrf52','esp32','uf2']){
     const ui=await boardWarningWorkbench(architecture);
-    ui.context.confirm=async(title,detail,warning,token)=>{ui.calls.push(token);if(token==='FLASH MISMATCHED BOARD'){assert.match(title,/mismatch/);assert.match(detail,/T1000-E.*T114/);assert.match(warning,/continue anyway.*SWD.*chip-family/s);return true;}assert.match(detail,/Board check:.*T1000-E/);return false;};
+    ui.context.confirm=async(title,detail,warning,token)=>{ui.calls.push(token);if(token==='FLASH MISMATCHED BOARD'){assert.match(title,/mismatch/);assert.match(detail,/T1000-E.*T114/);assert.match(warning,/SWD.*chip-family/is);return true;}assert.match(detail,/Board check:.*T1000-E/);return false;};
     await ui.evaluate('flashPreparedFirmware();');assert.deepEqual(ui.calls,['FLASH MISMATCHED BOARD','FLASH'],architecture);
   }
 });
