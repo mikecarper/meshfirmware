@@ -6223,6 +6223,27 @@ const takDefaultItems=(hardware='LilyGo T-Deck')=>[
   {...v4Item,provider:'Keymind Cascade',hardware,role:'companionFull',action:'flash-wipe',name:'keymind-board-merged.bin'},
   ...[false,true].map(merged=>({...wadaItem(merged),hardware,requiredDisplay:hardware.startsWith('Heltec v4')?'tft':undefined}))
 ];
+test('Pager detection shows the installed version and keeps the selected release and radio variant separate',async()=>{
+  const sx='LilyGo T-Lora Pager (SX1262)',lr='LilyGo T-Lora Pager (LR1121)',installed='wadamesh-tak beta_105.8 (Build: 17 Nov 2026)';
+  const pagerItems=[[sx,'sx1262'],[lr,'lr1121']].map(([hardware,chip])=>({...wadaItem(),hardware,wadameshBuild:`tlora-pager-${chip}`,requiredDisplay:undefined,version:'tak-beta_109.5',name:`wadamesh-tlora-pager-${chip}.bin`}));
+  const ui=workbench({productionDefaults:true,catalogPromise:Promise.resolve(linkedCatalog(pagerItems))});
+  await new Promise(resolve=>setImmediate(resolve));serialMock(ui);
+  ui.context.detectApplication=async()=>({firmwareFamily:'meshcore',role:'companion',version:installed,shortVersion:'wadamesh-tak beta_1',model:'LilyGo T-LoRa Pager',architecture:'esp32',publicKey:'ab'.repeat(32)});
+  await ui.elements.get('select-port').onclick();
+  const metadata=ui.elements.get('device-meta');
+  assert.ok(metadata.textContent.includes(`Installed ${installed}`));
+  assert.match(metadata.textContent,/Radio chip not reported over USB/);
+  assert.equal(ui.elements.get('hardware').value,'');
+  assert.equal(ui.elements.get('artifact-release').hidden,true);
+  assert.equal(ui.elements.get('inspect-esp-chip').hidden,true);
+  assert.match(ui.elements.get('hardware-filter-status').textContent,/Settings → Device/);
+  ui.elements.get('hardware').value=sx;await ui.elements.get('hardware').onchange();
+  assert.equal(ui.elements.get('artifact-release').hidden,false);
+  assert.equal(ui.elements.get('artifact-release-version').textContent,'tak-beta_109.5');
+  assert.doesNotMatch(metadata.textContent,/SX1262|tak-beta_109\.5/);
+  ui.elements.get('hardware').value='';await ui.elements.get('hardware').onchange();
+  assert.equal(ui.elements.get('artifact-release').hidden,true);
+});
 test('running TAK selects provider and remembers a user-confirmed pager variant for that identity',async()=>{
   const sx='LilyGo T-Lora Pager (SX1262)',lr='LilyGo T-Lora Pager (LR1121)';
   const pagerItems=[...takDefaultItems(sx).slice(2).map(item=>({...item,wadameshBuild:'tlora-pager-sx1262',requiredDisplay:undefined})),...takDefaultItems(lr).slice(2).map(item=>({...item,wadameshBuild:'tlora-pager-lr1121',requiredDisplay:undefined}))];

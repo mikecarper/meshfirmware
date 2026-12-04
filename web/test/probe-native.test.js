@@ -48,10 +48,10 @@ test('unknown, compound and unsupported role replies never choose repeater impli
   assert.equal((await detectMeshCore(commonPort('repeater','unrelated log\nHeltec V4 OLED'))).model,null);
 });
 
-function binaryPort(protocol,versionReply){
+function binaryPort(protocol,versionReply,{model='Heltec V4',shortVersion='v1.18.0.1-halo-keymi'}={}){
   const commands=[],queue=[],self=new Uint8Array(62),info=new Uint8Array(80);
   self.set([5,1]);self.set(new Uint8Array(32).fill(0x11),4);self.set(encode('test'),58);
-  info.set([13,protocol]);info.set(encode('Heltec V4'),20);info.set(encode('v1.18.0.1-halo-keymi'),60);
+  info.set([13,protocol]);info.set(encode(model),20);info.set(encode(shortVersion),60);
   return {commands,buffer:[],command:async()=>'',write:async bytes=>{
     const command=Array.from(bytes.subarray(3));commands.push(command);
     const reply=command[0]===1?self:command[0]===22?info:versionReply instanceof Uint8Array?versionReply:Uint8Array.from([29,...encode(versionReply)]);
@@ -63,6 +63,15 @@ test('protocol 13 companions use DEVICE_INFO without sending unsupported optiona
 });
 test('protocol 14 companion detection retains full version rather than its 20-byte diagnostic field',async()=>{
   const full='Companion v1.18.0.1-halo-keymind-cascade-dev-03214a16 (protocol 14, build 27-Oct-2026)',port=binaryPort(14,full),device=await detectMeshCore(port);assert.equal(device.version,full);assert.equal(device.shortVersion,'v1.18.0.1-halo-keymi');assert.deepEqual(port.commands.map(c=>c[0]),[1,22,66]);assert.equal(new TextDecoder().decode(Uint8Array.from(port.commands[2].slice(1))),'version');
+});
+test('Wadamesh TAK reads its full version with ver and retains its shared Pager model',async()=>{
+  const fields={model:'LilyGo T-LoRa Pager',shortVersion:'wadamesh-tak beta_1'};
+  const full='wadamesh-tak beta_105.8 (Build: 17 Nov 2026)';
+  for(const [reply,expected] of [[full,full],['Unknown command',fields.shortVersion],['wadamesh-tak beta_205.8 (Build: 17 Nov 2026)',fields.shortVersion], [Uint8Array.of(1,1),fields.shortVersion]]){
+    const port=binaryPort(27,reply,fields),device=await detectMeshCore(port);
+    assert.equal(device.version,expected);assert.equal(device.shortVersion,fields.shortVersion);assert.equal(device.model,fields.model);
+    assert.deepEqual(port.commands.map(c=>c[0]),[1,22,66]);assert.equal(new TextDecoder().decode(Uint8Array.from(port.commands[2].slice(1))),'ver');
+  }
 });
 test('unsupported or malformed optional companion version does not replace core identity or short version',async()=>{
   for(const reply of [Uint8Array.of(1,1),'Unknown command','repeater v1.18.0','Companion v1.18.0\nother']){

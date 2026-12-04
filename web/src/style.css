@@ -137,6 +137,7 @@ input[type=checkbox] { accent-color: var(--teal); vertical-align: middle; }
 .firmware-fields > *, .artifact-field { min-width: 0; }
 .firmware-fields label { margin-top: 6px; }
 .artifact-field label { margin-top: 8px; }
+#artifact-release { margin-top: 6px; }
 .artifact-field.choice-required { margin-top: 10px; padding: 10px 12px 12px; border: 2px solid #a96908; border-radius: 8px; background: #fff7e8; }
 .artifact-field.choice-required label { margin-top: 0; color: #784908; }
 .artifact-field.choice-required select { border: 2px solid #a96908; }

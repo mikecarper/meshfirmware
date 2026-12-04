@@ -71,5 +71,6 @@ export function firmwareChoiceLabel(item,{showHardware=false,showVersion=false}=
     const sensors=profile.sensors==='full'?'Full sensors':'Reduced optional sensors';
     return `${recommendation}${showHardware?item.hardware+' / ':''}Repeater / ${kind} - ${sensors} + LoRa OTA${showVersion?' - '+item.version:''}`;
   }
-  return `${recommendation}${[item.title,item.subtitle].filter(Boolean).join(' / ')} - ${item.name} - ${item.action}`;
+  const release=showVersion&&item.version&&!item.name.includes(item.version)?item.version:'';
+  return `${recommendation}${[item.title,item.subtitle,release].filter(Boolean).join(' / ')} - ${item.name} - ${item.action}`;
 }

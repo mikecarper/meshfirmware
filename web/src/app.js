@@ -838,11 +838,12 @@ function controls() {
   const scope=catalogScopeKey();
   if(state.catalogScope!==scope){state.catalogScope=scope;filterCatalog('project',{preserveArtifact:true});return;}
   const candidates=catalogCandidates(),architecture=catalogArchitecture(),nrf=architecture==='nrf52',esp=architecture==='esp32',chip=currentEspChipInfo();
+  const needsPagerVariant=esp&&candidates.source==='pager-model'&&!$('show-all-esp').checked;
   $('show-all-nrf-option').hidden=!nrf||!candidates.candidates.length;
-  $('show-all-esp-option').hidden=!esp||(!candidates.excluded?.length&&!pagerModelCandidates().length);
-  $('inspect-esp-chip').hidden=!canInspectEspChip()||!!chip;
+  $('show-all-esp-option').hidden=!esp||(!candidates.excluded?.length&&candidates.source!=='pager-model');
+  $('inspect-esp-chip').hidden=!canInspectEspChip()||!!chip||needsPagerVariant;
   $('hardware-filter-status').hidden=!nrf&&!esp;
-  $('hardware-filter-status').textContent=esp&&!$('show-all-esp').checked&&pagerModelCandidates().length?'The running firmware reports a T-LoRa Pager. Choose its SX1262 or LR1121 radio variant; the model name does not identify the radio.':nrf?$('show-all-nrf').checked?'Showing all nRF52 boards. Confirm the physical hardware before flashing.':candidates.candidates.length?candidates.source==='identified-hardware'?'Showing the previously identified nRF52 hardware.':`Showing ${candidates.candidates.length} matching nRF52 board candidates. The USB bootloader identity may be shared; choose the physical board.`:'Showing nRF52 boards only. The exact hardware has not been identified.':esp?($('show-all-esp').checked?'Showing all ESP32 boards; chip compatibility checks still apply. ':candidates.source==='rom-chip'?`Showing ${candidates.candidates.length} possible ${candidates.chipFamily} boards. `:'Showing ESP32-family boards from the USB/application hint. Exact chip and board are not identified. ')+(chip?.flashBytes?`${size(chip.flashBytes)} physical flash. `:'')+(candidates.source==='rom-chip'?'Boards with unknown chip metadata remain available. Flash size, PSRAM and screen resolution are not used to guess the model.':'Read the ESP32 chip to narrow further; this briefly restarts the radio.') :'';
+  $('hardware-filter-status').textContent=needsPagerVariant?(isRunningWadameshTak(state.device)?'Check Settings → Device on the pager for its radio chip, then select SX1262 or LR1121.':'Confirm the pager’s radio chip before choosing SX1262 or LR1121.'):nrf?$('show-all-nrf').checked?'Showing all nRF52 boards. Confirm the physical hardware before flashing.':candidates.candidates.length?candidates.source==='identified-hardware'?'Showing the previously identified nRF52 hardware.':`Showing ${candidates.candidates.length} matching nRF52 board candidates. The USB bootloader identity may be shared; choose the physical board.`:'Showing nRF52 boards only. The exact hardware has not been identified.':esp?($('show-all-esp').checked?'Showing all ESP32 boards; chip compatibility checks still apply. ':candidates.source==='rom-chip'?`Showing ${candidates.candidates.length} possible ${candidates.chipFamily} boards. `:'Showing ESP32-family boards from the USB/application hint. Exact chip and board are not identified. ')+(chip?.flashBytes?`${size(chip.flashBytes)} physical flash. `:'')+(candidates.source==='rom-chip'?'Boards with unknown chip metadata remain available. Flash size, PSRAM and screen resolution are not used to guess the model.':'Read the ESP32 chip to narrow further; this briefly restarts the radio.') :'';
   document.querySelectorAll('[data-lock]').forEach(el => { el.disabled = state.busy; });
   syncRadioCheck();
   readerBooks?.controls();
@@ -1192,6 +1193,12 @@ function updateBootloaderInfoPanel(){
 }
 function applicationBoard(device=state.device){return isBootloaderInfo(device)?detectBootloaderBoard({items:state.items,info:state.bootloaderInfo?.info,usbInfo:state.port?.getInfo()||{}}):isMeshtastic(device)?detectMeshtasticBoard({items:state.items,hwModel:device.meshtasticHardware,pioEnv:device.meshtasticPioEnv}):detectBoard({items:state.items,deviceModel:device?.model||'',usbInfo:state.port?.getInfo()||{}});}
 function currentApplicationEvidence(){return !!state.port&&state.portLabelEvidence?.port===state.port&&state.portLabelEvidence?.device===state.device&&!continuingDeviceFlow();}
+function sharedPagerModel(device){return /^lilygo t-lora pager$/i.test((device?.model||'').trim());}
+function meshCoreDeviceSummary(device){
+  const truncated=isRunningWadameshTak(device)&&device.version===device.shortVersion;
+  const firmware=device.version?`Installed ${device.version}${truncated?'… (short USB version)':''}`:'Installed version unavailable';
+  return [device.model||device.role,firmware,sharedPagerModel(device)?'Radio chip not reported over USB':'',device.publicKey?'identity '+device.publicKey.slice(0,12):''].filter(Boolean).join(' · ');
+}
 function requireMeshCoreApplication(){if(isBootloaderInfo())fail('Only bootloader information has been read. Select the running MeshCore application before backup, restore or serial-console commands.');if(isMeshtastic())fail('Meshtastic is running. MeshCore backup, restore and serial commands are available after MeshCore is installed. Export Meshtastic settings separately with a Meshtastic client.');}
 function bluetoothBoard(device=state.bluetooth?.device){
   if(!device)return null;
@@ -1482,7 +1489,7 @@ async function readApplication(link,{verification=null,reportOnly=false,expected
   updateConnectionChoice();
   if(!state.verification&&!dfuIds.has(portId(port))&&!$('already-bootloader').checked&&/^[a-f0-9]{64}$/i.test(device.publicKey||''))state.knownApplicationPort={port,publicKey:device.publicKey,available:true};
   refreshFirmwareWarnings();
-  $('device-name').textContent=device.name||device.model||(isMeshtastic(device)?'Meshtastic':'MeshCore');$('device-meta').textContent=isMeshtastic(device)?`Meshtastic · ${device.model} · ${device.version||'version not reported'}${device.meshtasticRoleName?' · '+device.meshtasticRoleName.replaceAll('_',' '):''} · settings do not transfer to MeshCore`:`${device.model||device.role} · ${device.version||'version not reported'} · identity ${(device.publicKey||'').slice(0,12)}`;
+  $('device-name').textContent=device.name||device.model||(isMeshtastic(device)?'Meshtastic':'MeshCore');$('device-meta').textContent=isMeshtastic(device)?`Meshtastic · ${device.model} · ${device.version||'version not reported'}${device.meshtasticRoleName?' · '+device.meshtasticRoleName.replaceAll('_',' '):''} · settings do not transfer to MeshCore`:meshCoreDeviceSummary(device);
   return device;
 }
 function selectDetectedBoard() {
@@ -1809,7 +1816,7 @@ async function readBackupApplicationPort(port,{expectedPublicKey=null}={}){
     resetAutomaticBoardSelection('Application selected for backup. Previous firmware choices were cleared because the DFU radio’s identity could not be compared. Choose firmware again before flashing.');
   }
   $('already-bootloader').checked=false;$('transport-mode').value='auto';state.transportModePort=port;
-  $('port-status').textContent='Application port';$('device-name').textContent=device.name||device.model||'MeshCore';$('device-meta').textContent=`${device.model||device.role} · ${device.version||'version not reported'} · identity ${device.publicKey.slice(0,12)}`;
+  $('port-status').textContent='Application port';$('device-name').textContent=device.name||device.model||'MeshCore';$('device-meta').textContent=meshCoreDeviceSummary(device);
   $('backup-application-help').hidden=true;updateConnectionChoice();
   notice('MeshCore application connected. Settings can now be backed up without a reset or firmware write.');
   return true;
@@ -2929,7 +2936,7 @@ function catalogCandidates(){
 // The shared Pager model identifies a board family, never its radio variant.
 // Bind this hint to the freshly selected port and running application.
 function pagerModelCandidates(){
-  if(!currentApplicationEvidence()||!/^lilygo t-lora pager$/i.test((state.device?.model||'').trim()))return [];
+  if(!currentApplicationEvidence()||!sharedPagerModel(state.device))return [];
   const result=applicationBoard(),allowed=new Set(['LilyGo T-Lora Pager (SX1262)','LilyGo T-Lora Pager (LR1121)']);
   return result.source==='application-model'&&!result.hardware?result.candidates.filter(name=>allowed.has(name)):[];
 }
@@ -3136,6 +3143,8 @@ function updateBootloaderOffer(){
 }
 function updateDownload() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=bootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
+  $('artifact-release').hidden=!item?.version;
+  $('artifact-release-version').textContent=item?.version||'';
   $('bootloader-source').replaceChildren(...urls.map(url=>new Option(`${info?(info.cached?'Last verified ':'')+'OTAFIX '+info.version+' · ':''}${new URL(url).pathname.split('/').pop()}`,url)));
   $('bootloader-detail').textContent=info?`${info.cached?'Latest release could not be checked; using our last verified stable':'Our stable'} OTAFIX ${info.version} · ${info.profile}. SHA-256 is checked before loading. ${info.profile.startsWith('xiao_nrf52840_ble')?'This matches the installed bootloader, not proof of the physical module. Confirm the board and same device. ':''}${bootloaderReinstallWarning}`:item?.hardware==='Seeed Studio Xiao nRF52 WIO'?'XIAO and Sense share an application; read the running repeater or matching DFU INFO_UF2.TXT to identify the installed loader. Confirm the physical board. Application updates remain available.':item?.bootloaderUnavailable||'Select exact hardware or a firmware artifact for its board-specific bootloader recommendation; conflicting profiles require an explicit artifact.';
   if(item){

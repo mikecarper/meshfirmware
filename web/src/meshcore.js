@@ -1,6 +1,6 @@
 import { validateRipplePayload, rippleCoverage } from './ripple-backup.js';
 import { validateWadameshFiles } from './wadamesh-backup.js';
-import { companionContactCapacity, isLargeWadameshLayout, isWadameshProtocolProfile } from './wadamesh-profile.js';
+import { companionContactCapacity, isLargeWadameshLayout, isWadameshProtocolProfile, matchesWadameshTakVersion } from './wadamesh-profile.js';
 // MeshCore USB companion protocol. No message-queue consumption or host helper.
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
@@ -614,8 +614,10 @@ export async function detectMeshCoreCompanion(link,{timeoutMs=1500,publicKey=nul
     // Older companions must not receive unsupported optional CLI commands.
     if(info[1]>=14&&!terminalVersion){
       try{
-        const optional=new MeshCore(link,{timeoutMs:Math.min(timeoutMs,700)}),reply=cleanCliReply(await optional.cli('version'),'version');
-        if(companionVersionPattern.test(reply))version=reply;
+        const wadamesh=/^wadamesh-tak beta_\d+(?:\.\d+){0,3}$/i.test(shortVersion);
+        const command=wadamesh?'ver':'version';
+        const optional=new MeshCore(link,{timeoutMs:Math.min(timeoutMs,700)}),reply=cleanCliReply(await optional.cli(command),command);
+        if(wadamesh?matchesWadameshTakVersion(shortVersion,reply):companionVersionPattern.test(reply))version=reply;
       }catch{/* Core identity remains usable without the optional full version. */}
     }
     return {role:'companion',publicKey:bytesToHex(self.subarray(4,36)),name:text(self.subarray(58)).split('\0')[0],model:text(info.subarray(20,60)).split('\0')[0],version,shortVersion,protocol:info[1],...(terminalVersion?{catalogRole:'companionFull'}:{})};

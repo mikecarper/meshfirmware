@@ -152,7 +152,11 @@
             <li><a href="https://github.com/mikecarper/MeshCore/releases/download/muzi-base-v1.18.0.3-preview1/muzi_base_duo_superIO_companion_radio_full-1.18.0.3-4ed0c2f6.uf2">SuperBase Duo preview UF2</a></li>
           </ul>
         </details>
-        <div id="artifact-field" class="artifact-field"><label for="artifact">Firmware build</label><select id="artifact" aria-describedby="artifact-choice-hint" data-lock><option value="">Loading public catalog…</option></select><p id="artifact-choice-hint" class="hint" role="status" aria-live="polite" hidden>Choose a firmware build to continue.</p></div>
+        <div id="artifact-field" class="artifact-field">
+          <label for="artifact">Firmware build</label><select id="artifact" aria-describedby="artifact-release artifact-choice-hint" data-lock><option value="">Loading public catalog…</option></select>
+          <p id="artifact-release" class="hint" hidden>Version to install · <strong id="artifact-release-version"></strong></p>
+          <p id="artifact-choice-hint" class="hint" role="status" aria-live="polite" hidden>Choose a firmware build to continue.</p>
+        </div>
       </details>
       <section id="secure-bluetooth-update" hidden>
         <button id="flash-secure-bluetooth" class="secondary" type="button" aria-describedby="secure-bluetooth-hint" data-lock>Update over Bluetooth</button>
