@@ -183,6 +183,11 @@ details.manual-downloads[open] { flex-basis: 100%; }
 .review-actions { display: flex; align-items: center; gap: 10px; justify-content: flex-start; flex-wrap: wrap; margin-top: 12px; }
 .review-actions button { min-width: 160px; }
 .review-actions .step-button { min-width: 205px; }
+.wifi-companion-update { margin-top: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; }
+.wifi-companion-update h2 { margin-top: 0; }
+.wifi-companion-update ol { padding-inline-start: 24px; }
+.wifi-companion-update li + li { margin-top: 8px; }
+.wifi-companion-help { margin-top: 8px; }
 progress { width: 100%; height: 5px; accent-color: var(--teal); margin-top: 14px; }
 #progress-label { margin-top: 6px; }
 .restore-report { max-width: 100%; max-height: 280px; padding: 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; background: #f5f8fa; color: #2d4256; border: 1px solid var(--line); border-radius: 7px; }

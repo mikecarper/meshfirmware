@@ -364,6 +364,29 @@ export class EspSession {
     this.#written=true; // Readback proved the bridge write; allow exactly one start.
     return plan;
   }
+  async backupMergedInstallFlash(onProgress){
+    const plan=this.plan,loader=this.loader,flashBytes=this.flashBytes;
+    const assertPlan=()=>{
+      if(!plan?.merged||this.plan!==plan||this.loader!==loader||this.flashBytes!==flashBytes||
+         this.#written||this.#writeRecovery||this.mac!==plan.mac||this.#planProof!==this.planProof(plan)){
+        fail('A full flash backup requires the unchanged merged install plan before erase.');
+      }
+    };
+    assertPlan();
+    await this.assertMac();
+    let shown=-1;
+    const bytes=await loader.readFlash(0,flashBytes,(_block,received,total)=>{
+      const percent=Math.floor(100*received/total);
+      if(percent===shown)return;
+      shown=percent;
+      assertPlan();
+      onProgress(received/total);
+    });
+    assertPlan();
+    await this.assertMac();
+    assertPlan();
+    return bytes;
+  }
   async flash(pkg, progress, {allowRevisionMismatch=false,chunkedRecovery=false} = {}) {
     this.#invalidateInspection();
     this.#written=false;

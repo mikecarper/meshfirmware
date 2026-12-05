@@ -71,6 +71,23 @@ test('the owned flash-read wrapper consumes and verifies the complete stub diges
   assert.deepEqual(f.signals,[]);
 });
 
+test('a merged install snapshots the whole verified chip and treats a bad digest as a failed backup',async()=>{
+  const first=block(4096),second=block(4096,2),all=Uint8Array.from([...first,...second]);
+  for(const corrupt of [false,true]){
+    const f=fixture([{address:0,size:all.length,frames:[first,second],...(corrupt?{digest:new Uint8Array(16)}:{})}]);
+    const mac='aa:bb:cc:dd:ee:ff',fraction=[];
+    f.session.mac=mac;f.session.flashBytes=all.length;
+    f.loader.chip={readMac:async()=>mac};
+    f.session.recordPlan({addresses:[0],mac,merged:true});
+    const read=f.session.backupMergedInstallFlash(value=>fraction.push(value));
+    if(corrupt)await assert.rejects(read,/MD5 digest differs/);
+    else assert.deepEqual(await read,all);
+    assert.deepEqual(fraction,[0.5,1]);
+    assert.deepEqual(f.commands.map(command=>command.op),[f.loader.ESP_READ_FLASH]);
+    assert.deepEqual(f.signals,[]);
+  }
+});
+
 test('corrupt MD5 and truncated digest frames reject rather than returning unverified flash bytes',async()=>{
   for(const digest of [new Uint8Array(16),new Uint8Array(15),new Uint8Array(17)]){
     const f=fixture([{address:0x8000,size:4,frames:[block(4)],digest}]);

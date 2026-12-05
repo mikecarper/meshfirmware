@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {quickSettingPlan,quickHotspotUrl} from '../src/quick-settings.js';
+import {quickSettingPlan,quickHotspotUrl,companionHotspotUrl} from '../src/quick-settings.js';
 
 test('hotspot endpoint preserves the reported Companion port and excludes surrounding login text',()=>{
   for(const port of ['',':80',':8080'])assert.equal(quickHotspotUrl(`Started: http://192.168.4.1${port}/update; Login: admin / node admin password`),`http://192.168.4.1${port===':80'?'':port}/update`);
@@ -9,6 +9,16 @@ test('hotspot endpoint preserves the reported Companion port and excludes surrou
 
 test('hotspot endpoints cannot contain credentials, arbitrary hosts, queries, hashes or unreviewed ports',()=>{
   for(const url of ['https://192.168.4.1/update','http://example.test/update','http://admin:secret@192.168.4.1/update','http://192.168.4.1:1234/update','http://192.168.4.1/update?password=secret','http://192.168.4.1/update#secret','http://192.168.4.999/update','http://0192.168.4.1/update','http://0.0.0.0/update','javascript:alert(1)'])assert.throws(()=>quickHotspotUrl('Started: '+url),error=>!error.message.includes('secret')&&/recognized update address/.test(error.message));
+});
+
+test('Companion Wi-Fi handoff requires the forced hotspot and explains firmware errors',()=>{
+  const reply='Started: http://192.168.4.1:8080/update; Join WiFi MeshCore-OTA (admin password); Login: admin / node admin password';
+  assert.equal(companionHotspotUrl(reply),'http://192.168.4.1:8080/update');
+  assert.throws(()=>companionHotspotUrl(reply.replace('192.168.4.1','192.168.1.25')),/did not confirm/);
+  assert.throws(()=>companionHotspotUrl(reply.replace('Join WiFi MeshCore-OTA (admin password)','Use same WiFi/LAN')),/did not confirm/);
+  assert.throws(()=>companionHotspotUrl('ERR: this partition layout requires a USB firmware update'),/second application slot/);
+  assert.throws(()=>companionHotspotUrl('ERR: saved admin password required for WiFi OTA'),/Set the node admin password/);
+  assert.throws(()=>companionHotspotUrl('Unknown command'),/Use USB/);
 });
 
 test('logging shortcuts use explicit saved master commands, not reboot or continuous-log overrides',()=>{

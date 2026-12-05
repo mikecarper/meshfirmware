@@ -23,7 +23,9 @@ import { chooseBootloaderInfoFile } from './bootloader-info-file.js';
 import { exportNativeBackup } from './backup-native.js';
 import { backupCoverage } from './backup-coverage.js';
 import { commonCliRestorePreview, restoreCommonCli, commonCliReplyState } from './common-cli.js';
-import { quickSettingPlan, quickHotspotUrl } from './quick-settings.js';
+import { quickSettingPlan, quickHotspotUrl, companionHotspotUrl } from './quick-settings.js';
+import { WIFI_OTA_FLASHER_ORIGIN, WIFI_OTA_RADIO_ORIGIN, WIFI_OTA_PREPARE, wifiOtaIdentity, checkWifiOtaImage, sameWifiOtaIdentity, sendWifiOta } from './wifi-ota.js';
+import { MERGED_COMPANION_MAC_COMMAND, mergedCompanionBackup, mergedCompanionMac, requireExpandedCompanionSlots, mergedCompanionBackupZip } from './merged-companion.js';
 import { advertisedPoint, nodeSetupSteps, nodeSetupReadback, nodeSetupMatches, nodeSetupValue, saveCompanionLocation } from './node-setup.js';
 import { getNetworkClock, checkRadioClock, syncRadioClock } from './radio-clock.js';
 import { mountMeshCoreKeygen } from './meshcore-keygen-ui.js';
@@ -85,6 +87,10 @@ const state = { installMode:'update', port: null, pkg: null, esp: null, plan: nu
 state.migrationApproval=null;state.approvalPort=null;state.approvalResetPort=null;state.approvalResumeRequested=null;
 state.backupTextGeneration=0;
 state.bluetooth=null;
+state.wifiCompanionUpdate=null;
+state.wifiCompanionExpansion=null;
+state.mergedPreserve=null;
+state.mergedCompanionRestore=null;
 state.skipBackupForOperation=false;
 state.nextActionElement=null;state.nextDialogAction=null;state.finishedFirmware=null;
 state.flashProgress=null;
@@ -363,7 +369,7 @@ function clearApplicationDetection(detection=state.applicationDetection){
   if(state.applicationDetection!==detection)return;
   state.applicationDetection=null;$('detection-status').hidden=true;$('detection-stage').textContent='';$('detection-timer').hidden=true;$('detection-timer').textContent='';$('detection-timer').removeAttribute('aria-label');
 }
-function applicationDetectionProgress(assertCurrent,{afterNrfTransfer=false}={}){
+function applicationDetectionProgress(assertCurrent,{afterTransfer=false}={}){
   const detection={port:state.port,generation:state.generation};state.applicationDetection=detection;let observedStartup=false;
   const showMessage=message=>{notice(message);$('progress-label').textContent=message;if($('flash-progress-dialog').open)$('flash-progress-stage').textContent=message;};
   const onProgress=({stage,elapsedSeconds=0,timeoutSeconds=25})=>{
@@ -375,7 +381,7 @@ function applicationDetectionProgress(assertCurrent,{afterNrfTransfer=false}={})
     else $('detection-timer').removeAttribute('aria-label');
     if(startup){
       observedStartup=true;
-      showMessage(afterNrfTransfer
+      showMessage(afterTransfer
         ?`Waiting for the flashed radio to answer over USB (${elapsedSeconds}s / ${timeoutSeconds}s). First startup can take a moment.`
         :`Opening USB restarted the radio. Waiting for its USB API: ${elapsedSeconds}s / ${timeoutSeconds}s. Read-only checks stop as soon as it answers; no additional reset or firmware write is sent.`);
     }
@@ -405,6 +411,7 @@ function syncFlashReconnect(){
   const button=$('flash-progress-reconnect');
   button.hidden=!reconnect&&!complete;
   button.disabled=button.hidden||!!(reconnect?.request||reconnect?.applicationPort);
+  button.textContent=pendingMergedCompanionRestore()?'Reconnect to restore settings':'Reconnect to verify';
 }
 function syncDfuActivationNotice(transfer){
   if(!transfer?.transferAcknowledged)return;
@@ -633,10 +640,13 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(state.earlyUsbBackup?.reading)message='Reading the radio’s settings over USB.';
   else if(state.busy)message=state.port?'Keep USB connected. Follow the current prompt.':'Operation in progress. Follow the prompt and keep the radio powered.';
   else if(state.nrfDfuHelpVisible&&!$('nrf-dfu-help').hidden)message='DFU stopped. Review the recovery guidance before continuing.';
+  else if(pendingMergedCompanionRestore())message='Reconnect the same Companion to verify startup and restore the saved settings.';
   else if(canStartNewRadio())message='Next: Flash a new device, or optionally verify the previous radio’s startup.';
   else if(state.verification)message=state.port?'Verify startup on the same radio.':'To verify startup, choose the same radio\'s application USB port.';
   else if(state.plan?.written)message='Transfer finished. Reset the radio to start the new firmware.';
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message='Keep USB connected and choose the same radio\'s new USB port.';
+  else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
+  else if(selectedWifiCompanionItem()&&wifiCompanionReady())message='Use Update over Wi-Fi to prepare this Companion.';
   else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Choose Update over Bluetooth to select the radio in DFU mode.';
   else if(!state.port && !navigator.serial && navigator.bluetooth?.requestDevice) message='For Bluetooth, choose the exact hardware and an application build under Update.';
   else if(!navigator.serial && appleMobile)message='Open this flasher in Bluefy to update over Bluetooth.';
@@ -661,7 +671,8 @@ function updateArtifactChoiceHighlight(){
 function updateReconnectCallout(){
   const waitingApproval=state.migrationApproval&&['waiting-rom','waiting-application'].includes(state.migrationApproval.phase);
   const application=!!state.verification||state.migrationApproval?.phase==='waiting-application';
-  const nextDevice=canStartNewRadio(),ready=nextDevice&&!state.busy;
+  const mergedRestore=pendingMergedCompanionRestore();
+  const nextDevice=canStartNewRadio()&&!mergedRestore,ready=nextDevice&&!state.busy;
   const verificationNeedsPort=application&&(!state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked)&&!state.esp&&!state.plan?.written;
   const nrfPrepareNeedsPort=!!state.nrfPrepareResume&&(!state.port||!dfuIds.has(portId(state.port)));
   const needed=!state.busy&&!nextDevice&&((!state.port&&!!(state.handoff||state.recovery||state.espRecovery||state.verification||state.migration||waitingApproval))||verificationNeedsPort||nrfPrepareNeedsPort);
@@ -695,6 +706,12 @@ function updateReconnectCallout(){
   if(state.verification?.startupAdvice&&(ready||needed&&application||checking))$('reconnect-detail').textContent+=' '+state.verification.startupAdvice;
   if(verificationNeedsPort&&state.bootloaderBackup?.phase==='verify'){
     $('reconnect-detail').textContent='Choose the same radio’s application USB port. Verify startup to make its saved settings available for restore.';
+  }
+  if(mergedRestore&&(needed||checking)){
+    $('reconnect-title').textContent=checking?'Checking firmware and restoring backup':'Reconnect to restore settings';
+    $('reconnect-detail').textContent=checking?'Checking startup and the chip identity before restoring the saved settings.':'Choose the same radio\'s running application USB port. The flasher checks its chip identity before restoring the saved settings.';
+    if(!checking){$('select-port-label').textContent='Reconnect to restore settings';$('select-port').setAttribute('aria-label','Reconnect the application USB port to restore settings');}
+    $('new-radio-hint').textContent='You can restore later from the downloaded backup if you start another radio.';
   }
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted&&!state.busy){
     $('reconnect-callout').hidden=false;$('reconnect-title').textContent='Reconnect to finish radio settings';$('reconnect-detail').textContent='Choose this same radio’s application USB port. The page checks startup, applies your selected radio/MediaMesh settings, and reads them back. No further flashing is needed.';
@@ -734,7 +751,8 @@ async function startNewRadio(){
   const expected=state.verification,expectedJson=JSON.stringify(expected),port=state.port,generation=state.generation,pkg=state.pkg,plan=state.plan,installMode=state.installMode;
   const recoveryKeys=['meshfirmware.pendingMigration','meshfirmware.nrfRecovery','meshfirmware.espRecovery'],savedRecovery=recoveryKeys.map(key=>localStorage.getItem(key));
   if(savedRecovery.some(Boolean))fail('A saved write recovery or migration is pending. Reload and review it before starting a new radio.');
-  if(!await confirm('Flash a new device?',expected.name||expected.model||'Previous radio','The previous firmware transfer remains startup-unverified. Only its browser verification reminder and current selections are cleared. No radio is reset, erased or written; downloaded backups and recovery records are kept.','START NEW RADIO'))return;
+  const reminder=pendingMergedCompanionRestore(expected)?'This ends automatic verification and restore. Keep the downloaded backup to restore settings on the previous radio later.':'The previous firmware transfer remains startup-unverified. Only its browser verification reminder and current selections are cleared. No radio is reset, erased or written; downloaded backups and recovery records are kept.';
+  if(!await confirm('Flash a new device?',expected.name||expected.model||'Previous radio',reminder,'START NEW RADIO'))return;
   if(state.verification!==expected||JSON.stringify(state.verification)!==expectedJson||state.port!==port||state.generation!==generation||state.pkg!==pkg||state.plan!==plan||state.installMode!==installMode||!canStartNewRadio()||recoveryKeys.some((key,index)=>localStorage.getItem(key)!==savedRecovery[index]))fail('The previous radio’s verification or recovery state changed. No reminder was cleared.');
   const key='meshfirmware.verifyApplication',saved=localStorage.getItem(key);
   if(saved){let record;try{record=JSON.parse(saved);}catch{fail('The saved verification reminder changed. Reload and review it before starting a new radio.');}if(JSON.stringify(record)!==JSON.stringify(expected))fail('Another page changed the saved verification reminder. Reload and review it before starting a new radio.');}
@@ -742,6 +760,7 @@ async function startNewRadio(){
   // leave the current workflow intact, and must never clear recovery records.
   localStorage.removeItem(key);if(localStorage.getItem(key))fail('The previous verification reminder could not be cleared. The current workflow was retained.');
   const provider=state.manualSelections.provider;
+  state.mergedPreserve=null;state.mergedCompanionRestore=null;
   state.bluetooth?.link.close();state.bluetooth=null;$('bluetooth-status').textContent='';
   state.radioFailure=null;
   clearBootloaderInfoEvidence();state.applicationProbeFailed=false;
@@ -777,6 +796,7 @@ function nextFlasherControl(){
   if(state.plan?.written)return state.esp?'finish':null;
   if(state.radioDefaults?.dirty)return 'radio-defaults-apply';
   if(canRestoreBootloaderBackup())return 'restore-bootloader-backup';
+  if(pendingMergedCompanionRestore())return state.port?'verify-app':'select-port';
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
@@ -869,7 +889,7 @@ function controls() {
     }
   }
   updateBluetoothControls();
-  $('prepare').hidden=isMeshtasticMigration();$('skip-backup-option').hidden=isMeshtasticMigration()||backupBeforeBootloaderWrite();
+  $('prepare').hidden=isMeshtasticMigration();$('skip-backup-option').hidden=isMeshtasticMigration()||backupBeforeBootloaderWrite()||wantsMergedCompanionBackup();
   $('prepare').disabled ||= !!completedFirmwareSelection() || !!state.plan?.written || directFlashSelected() || (!state.pkg&&!$('artifact').value) || (!state.port && state.pkg?.architecture !== 'uf2');
   $('prepare').disabled ||= state.pkg?.architecture==='nrf52'&&state.plan?.sha256===state.pkg.sha256&&state.plan.port===state.port&&state.plan.generation===state.generation;
   if(canQueueUsbBackupReview())$('flash').disabled=false;
@@ -1078,6 +1098,8 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
     'FORCE CHIP REVISION':'Flash despite revision mismatch',
     'RETRY IN CHUNKS':'Retry write in chunks',
     'EXPAND AND FLASH':'Expand & flash firmware',
+    'MERGED COMPANION BACKUP':'Erase, flash & restore',
+    'MERGED COMPANION BACKUP':'Erase, install & restore settings',
     'EXPAND PARTITIONS':'Expand partitions',
     'DISCARD RETRY STATE':'Discard retry record',
     'READ ESP32 CHIP':'Restart & read chip',
@@ -1235,6 +1257,7 @@ function updateBluetoothControls(){
     $('flash-secure-bluetooth').textContent=needsBackup?'Prepare Bluetooth update':'Update over Bluetooth';
     $('secure-bluetooth-hint').textContent=needsBackup?'Back up the connected Companion before switching to Bluetooth DFU.':`Put the radio in Bluetooth DFU mode, then choose ${wireless.bootloaderInfo.deviceName}.`;
   }
+  updateWifiCompanionControls();
 }
 
 function selectedSecureBleItem() {
@@ -1341,6 +1364,8 @@ async function connectBluetoothRadio(){
     if(!link.connected||!device||(!isMeshtastic(device)&&!(/^[a-f0-9]{64}$/.test(device.publicKey)&&/[1-9a-f]/.test(device.publicKey))))fail('The selected radio did not report a supported application identity over Bluetooth.');
     const backup=previous&&device.publicKey&&previous.link.device.id===selected.id&&previous.device.publicKey===device.publicKey?previous.backup:null;
     state.bluetooth={link,device,backup};
+    state.wifiCompanionUpdate=null;
+    state.wifiCompanionExpansion=null;
     const hardware=bluetoothBoard(device)?.hardware;
     if($('auto-detect-board').checked&&!state.pkg&&!$('artifact').value&&!$('hardware').value&&(!state.port||state.applicationProbeFailed)&&hardware&&Array.from($('hardware').options).some(option=>option.value===hardware)){
       $('hardware').value=hardware;
@@ -1348,7 +1373,9 @@ async function connectBluetoothRadio(){
       applyAutomaticSelections(device);
     }
     bluetoothStatus(state.bluetooth);
-    notice(bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.':'Bluetooth radio identified. Firmware installation uses the USB bootloader.');
+    notice(bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.'
+      :wifiCompanionHardware(hardware)&&device.role==='companion'?'Bluetooth Companion identified. Select its Keymind Full Companion build to prepare a Wi-Fi update.'
+      :'Bluetooth radio identified. Firmware installation uses the USB bootloader.');
   }catch(error){
     link.close();
     if(state.bluetooth?.link===link)state.bluetooth=previous;
@@ -1398,6 +1425,270 @@ async function downloadBluetoothUpdate(){
   notice('Verified Bluetooth update ZIP downloaded. Disconnect here, then open the ZIP in the Nordic DFU app and choose the same Companion.');
 }
 $('download-bluetooth-update').onclick=()=>operation(downloadBluetoothUpdate,{scrollNextStep:false});
+
+function wifiCompanionFirmware(item){
+  return item?.project==='MeshCore'&&item.provider==='Keymind Cascade'&&item.role==='companionFull'&&
+    item.architecture==='esp32'&&/\.bin$/i.test(item.name)&&matchesCatalogInstallMode(item,'update');
+}
+function wifiCompanionHardware(hardware){
+  return !!hardware&&state.items.some(item=>item.hardware===hardware&&wifiCompanionFirmware(item));
+}
+function selectedWifiCompanionItem(){
+  if(state.installMode!=='update'||state.plan||continuingDeviceFlow()||restoreWorkflowBlocked()||
+      state.backupApplicationRequest||state.flashProgress||state.radioDefaults?.dirty||state.radioDefaults?.customizedBytes)return null;
+  const index=$('artifact').value;
+  if(!/^(0|[1-9]\d*)$/.test(index))return null;
+  const item=state.items[Number(index)];
+  return wifiCompanionFirmware(item)&&item.hardware===$('hardware').value?item:null;
+}
+function mergedCompanionItem(item){
+  return item?.provider==='Keymind Cascade'&&item.role==='companionFull'&&item.architecture==='esp32'&&matchesCatalogInstallMode(item,'install')?item:null;
+}
+function selectedMergedCompanionItem(){
+  return state.installMode==='install'&&$('artifact').value!==''?mergedCompanionItem(state.items[Number($('artifact').value)]):null;
+}
+function matchingMergedCompanionItem(application){
+  const matches=state.items.filter(item=>mergedCompanionItem(item)&&modePairKey(item)===modePairKey(application));
+  return matches.length===1?matches[0]:null;
+}
+function wantsMergedCompanionBackup(){
+  return !!state.mergedPreserve&&selectedMergedCompanionItem()===state.mergedPreserve.item;
+}
+function pendingMergedCompanionRestore(expected=state.verification){
+  const pending=state.mergedCompanionRestore;
+  return pending&&pending.sha256===expected?.sha256?pending:null;
+}
+function wifiCompanionConnection(){
+  if(state.port){
+    const device=state.device;
+    return {port:state.port,generation:state.generation,device,board:applicationBoard(device),
+      connected:currentApplicationEvidence()&&!$('already-bootloader').checked};
+  }
+  const session=state.bluetooth;
+  return {session,device:session?.device,board:bluetoothBoard(),connected:session?.link.connected===true};
+}
+function sameWifiCompanionConnection(target){
+  return target.port?state.port===target.port&&state.generation===target.generation&&state.device===target.device
+    :!state.port&&state.bluetooth===target.session;
+}
+function wifiCompanionReady(item=selectedWifiCompanionItem(),target=wifiCompanionConnection()){
+  return !!item&&target.connected&&target.device?.role==='companion'&&target.device.protocol>=14&&target.board?.hardware===item.hardware;
+}
+function currentWifiCompanionUpdate(item=selectedWifiCompanionItem()){
+  const update=state.wifiCompanionUpdate;
+  return update&&sameWifiCompanionConnection(update.target)&&update.item===item?update:null;
+}
+function wifiCompanionCommand(target,command){
+  const request=async link=>{
+    if(target.port){
+      const device=await detectMeshCoreCompanion(link);
+      if(device.publicKey!==target.device.publicKey||device.model!==target.device.model||device.protocol<14)fail('Reconnect the intended Companion before continuing.');
+    }
+    if(!sameWifiCompanionConnection(target))fail('The connected Companion changed. Prepare the update again.');
+    return new MeshCore(link,{timeoutMs:15000}).cli(command);
+  };
+  return target.port?linkOperation(request):request(target.session.link);
+}
+function hasDirectWifiUpload(update){
+  return !!update?.identity&&!appleMobile&&'targetAddressSpace' in Request.prototype;
+}
+function updateWifiCompanionControls(){
+  const target=wifiCompanionConnection(),{board,device}=target,item=selectedWifiCompanionItem(),update=currentWifiCompanionUpdate(item);
+  const ready=wifiCompanionReady(item,target);
+  const merged=selectedMergedCompanionItem();
+  $('merged-companion-backup-option').hidden=!merged||!target.port||!target.connected||device?.role!=='companion'||board?.hardware!==merged.hardware;
+  $('merged-companion-backup').checked=wantsMergedCompanionBackup();
+  $('merged-companion-backup').disabled=state.busy||!!state.plan||continuingDeviceFlow();
+  const section=$('wifi-companion-update'),status=$('wifi-companion-status');
+  const relevant=wifiCompanionHardware($('hardware').value)||wifiCompanionHardware(board?.hardware);
+  section.hidden=!relevant||state.installMode!=='update'||continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest;
+  if(section.hidden)return;
+  const prepare=$('prepare-wifi-companion'),start=$('start-wifi-companion'),save=$('save-wifi-companion');
+  const expansion=item&&state.wifiCompanionExpansion?.item===item?state.wifiCompanionExpansion:null;
+  $('wifi-companion-expansion').hidden=!expansion;
+  $('wifi-companion-expansion-usb').hidden=!navigator.serial||!!state.port;
+  $('wifi-companion-merged-usb').hidden=!expansion||!target.port||!target.connected||!matchingMergedCompanionItem(item);
+  prepare.hidden=!ready||!!update||!!expansion;
+  start.hidden=!ready||!update||!!update.url||!!expansion;
+  start.textContent=update?.started?'Retry hotspot':update?.identity?'Start update hotspot':'Save firmware & start hotspot';
+  const finished=!!update?.finished,bridge=!!update?.identity,manual=!!update?.downloadRequested;
+  save.hidden=finished||(!manual&&!update?.url);
+  save.textContent=manual?'Download firmware again':'Download BIN for manual upload';
+  $('wifi-companion-help').hidden=save.hidden;
+  $('wifi-companion-handoff').hidden=!update?.url;
+  const open=$('open-wifi-companion');
+  const direct=hasDirectWifiUpload(update);
+  $('wifi-companion-upload').hidden=!update?.url||!direct||finished||!!update?.relayed;
+  $('relay-wifi-companion').hidden=!update?.url||!bridge||finished;
+  $('relay-wifi-companion').className=direct?'secondary':'primary';
+  $('wifi-companion-manual-step').hidden=finished||(bridge&&!manual);
+  open.hidden=finished||(bridge&&!manual);
+  $('wifi-companion-address').hidden=open.hidden;
+  $('wifi-companion-next').textContent=finished?`Reconnect over ${update.target.port?'USB':'Bluetooth'} to check the installed version.`
+    :bridge?(direct?'Return here and use Send firmware. Allow local network access if asked.':'Return here and open the radio updater. Sign in as admin, then tap Upload and reboot.')
+    :"Return here and open the radio's update page. Sign in as admin with the node's admin password.";
+  if(update?.url){
+    open.href=update.url;
+    $('wifi-companion-file').textContent=update.item.name;
+    $('wifi-companion-address').textContent=update.url;
+  }else open.removeAttribute('href');
+  status.textContent=expansion?.detail||update?.status||update?.error||(update?.url?'Hotspot started.'
+    :update&&ready?`Firmware ${item.version} checked. ${bridge?'Start the hotspot to send it from this browser.':appleMobile?'Save the BIN to Files if your browser asks.':'Save the BIN to Downloads.'}`
+      :!target.connected&&target.port?'Choose the running Companion application USB port to prepare Wi-Fi.'
+      :!target.connected&&!navigator.bluetooth?.requestDevice?(appleMobile?'Open this flasher in Bluefy to connect and start the Wi-Fi update.':'Connect the Companion USB port or use a browser with Web Bluetooth.')
+      :!target.connected?'Disconnect the radio in the MeshCore app, then connect here via Bluetooth or USB.'
+      :device?.role!=='companion'||device.protocol<14?'This workflow needs a running MeshCore Companion with protocol 14 or later.'
+      :board?.hardware!==$('hardware').value?'Select the detected hardware before choosing its update.'
+      :!item?"Choose the connected board's Keymind Full Companion application build."
+      :'The flasher will check the firmware and prepare a settings backup before starting Wi-Fi.');
+}
+async function prepareWifiCompanionUpdate(){
+  const item=selectedWifiCompanionItem(),target=wifiCompanionConnection();
+  if(!wifiCompanionReady(item,target))fail('Connect the matching ESP32 Companion and select its Keymind application update.');
+  const assertCurrent=()=>{
+    if(!sameWifiCompanionConnection(target)||selectedWifiCompanionItem()!==item||!wifiCompanionReady(item))fail('The radio or firmware selection changed. Prepare the update again.');
+  };
+  let proof;
+  notice('Checking the selected Wi-Fi update file...');
+  const bytes=await boundedFetch(item.url,{expectedSha256:item.sha256||'',onVerified:result=>{proof=result.sha256;}});
+  assertCurrent();
+  const pkg=inspectFirmware(item.name,bytes);
+  if(!proof||pkg.sha256!==proof||pkg.architecture!=='esp32'||pkg.merged||pkg.expert||pkg.destructive)fail('A verified ESP32 application-only BIN is required for this Wi-Fi update.');
+  const check=assessFirmwareBoard({pkg,hardware:item.hardware,device:target.device,items:state.items});
+  if(check.status==='mismatch')fail(check.reason);
+  let identity=null;
+  if(location.origin===WIFI_OTA_FLASHER_ORIGIN){
+    const reply=await wifiCompanionCommand(target,WIFI_OTA_PREPARE);
+    assertCurrent();
+    const result=commonCliReplyState(reply,WIFI_OTA_PREPARE);
+    if(result.state!=='unsupported'){
+      try{
+        if(result.state==='error')companionHotspotUrl(result.text);
+        identity=wifiOtaIdentity(result.text);
+        if(!identity)fail('The radio did not confirm its browser OTA identity. Update over USB.');
+        checkWifiOtaImage(identity,pkg);
+      }catch(error){
+        if(error.wifiOtaExpansionRequired)state.wifiCompanionExpansion={item,detail:error.message,applicationBytes:pkg.payload.length};
+        throw error;
+      }
+    }
+  }
+  const {port,device,session}=target;
+  if(port||bluetoothUpdateNeedsBackup(item)){
+    notice('Reading Companion settings...');
+    const result=port?await captureBackup({downloadFile:false,detectedDevice:device}):await captureBluetoothBackup({downloadFile:false});
+    const {saved,cancelled}=await askToSaveBackup(result,assertCurrent,{label:port?'USB backup':'Bluetooth backup',detail:firmwareVersionWarning(device.version,item.version)});
+    if(port){
+      if(cancelled)stopUpdateWithBackup(saved);
+    }else{
+      if(cancelled)keepBluetoothBackupAndCancel(session,result,saved);
+      session.pendingBackup=null;
+      if(saved)session.backup=result;
+      session.reviewedUpdate=item;
+      bluetoothStatus(session);
+    }
+  }
+  assertCurrent();
+  state.wifiCompanionUpdate={target,item,bytes,identity,downloadRequested:false,url:null,error:''};
+  notice(identity?'Wi-Fi update is ready. Start the radio hotspot.':'Wi-Fi update is ready. Save the verified firmware and start the radio hotspot.');
+}
+async function startWifiCompanionHotspot(){
+  const update=currentWifiCompanionUpdate();
+  if(!update||update.url||!wifiCompanionReady(update.item))fail('Prepare the Wi-Fi update for the connected Companion first.');
+  if(!update.identity&&!update.downloadRequested){
+    download(update.item.name,update.bytes);
+    update.downloadRequested=true;
+  }
+  update.error='';
+  update.started=true;
+  notice('Starting MeshCore-OTA on the Companion...');
+  const command=quickSettingPlan('wifi-ota-ap').commands[0];
+  try{
+    const reply=await wifiCompanionCommand(update.target,command);
+    if(currentWifiCompanionUpdate()!==update)fail('The radio or firmware selection changed. Prepare the update again.');
+    const url=companionHotspotUrl(commonCliReplyState(reply,command).text);
+    if(update.identity&&new URL(url).origin!==WIFI_OTA_RADIO_ORIGIN)fail('The updater returned a different hotspot address. Review the radio before uploading.');
+    update.url=url;
+  }catch(error){
+    if(error.wifiOtaExpansionRequired)state.wifiCompanionExpansion={item:update.item,detail:error.message,applicationBytes:update.bytes.length};
+    update.error=error.message;
+    throw error;
+  }
+  notice('Hotspot started. Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.');
+}
+$('prepare-wifi-companion').onclick=()=>operation(prepareWifiCompanionUpdate,{scrollNextStep:false,resumeWorkflow:false});
+$('start-wifi-companion').onclick=()=>operation(startWifiCompanionHotspot,{scrollNextStep:false,resumeWorkflow:false});
+$('wifi-companion-expansion-usb').onclick=()=>$('select-port').click();
+$('wifi-companion-expansion-copy').onclick=()=>{
+  revealPanel('advanced-options');
+  $('copy-selection-link').scrollIntoView({block:'nearest'});
+  void copySelectionLink();
+};
+$('save-wifi-companion').onclick=()=>{
+  const update=currentWifiCompanionUpdate();
+  if(state.busy||!update||update.finished||(!update.url&&!update.downloadRequested))return;
+  download(update.item.name,update.bytes);
+  update.downloadRequested=true;
+  updateWifiCompanionControls();
+};
+$('wifi-companion-upload').onsubmit=event=>{
+  event.preventDefault();
+  if(state.busy)return;
+  const field=$('wifi-companion-password'),password=field.value;
+  field.value='';
+  return operation(async()=>{
+    const update=currentWifiCompanionUpdate();
+    if(!update?.url||!hasDirectWifiUpload(update)||update.finished||update.relayed)return;
+    update.popup=null;
+    update.status='Checking the paired radio and sending firmware...';
+    updateWifiCompanionControls();
+    try{
+      await sendWifiOta({identity:update.identity,bytes:update.bytes,password});
+      update.finished=true;
+      update.status='The radio accepted the firmware and is restarting.';
+    }catch(error){
+      update.finished=!!error.wifiOtaUnconfirmed;
+      update.status=error.message;
+      throw error;
+    }
+  },{scrollNextStep:false,resumeWorkflow:false});
+};
+$('relay-wifi-companion').onclick=()=>{
+  const update=currentWifiCompanionUpdate();
+  if(state.busy||!update?.url||!update.identity||update.finished)return;
+  update.popup=window.open(update.url+'#meshfirmware','_blank');
+  update.status=update.popup?'Sign in on the radio page to receive the verified firmware.':'Allow the browser to open the radio updater, then try again.';
+  updateWifiCompanionControls();
+};
+window.addEventListener('message',event=>{
+  const update=currentWifiCompanionUpdate(),data=event.data;
+  if(state.busy||!update?.popup||update.finished||event.source!==update.popup||event.origin!==WIFI_OTA_RADIO_ORIGIN||
+      data?.type!=='meshfw.ota.ready'||!sameWifiOtaIdentity(update.identity,data.identity))return;
+  const bytes=update.bytes.slice().buffer;
+  update.popup.postMessage({type:'meshfw.ota.image',identity:update.identity,name:update.item.name,bytes},WIFI_OTA_RADIO_ORIGIN,[bytes]);
+  update.popup=null;
+  update.relayed=true;
+  update.status='Firmware sent to the radio page. Confirm the upload there.';
+  updateWifiCompanionControls();
+});
+$('merged-companion-backup').onchange=()=>{
+  if(state.busy||state.plan||continuingDeviceFlow())return;
+  state.mergedPreserve=$('merged-companion-backup').checked?{item:selectedMergedCompanionItem()}:null;
+  state.backupApproved=null;
+  controls();
+};
+$('wifi-companion-merged-usb').onclick=()=>operation(async()=>{
+  const item=selectedWifiCompanionItem(),target=wifiCompanionConnection();
+  if(!item||!target.port||!wifiCompanionReady(item,target))fail('Connect the intended running Companion over USB first.');
+  const expansion=state.wifiCompanionExpansion;
+  if(expansion?.item!==item)fail('Check this Companion\'s Wi-Fi update slot before changing its partition layout.');
+  const merged=matchingMergedCompanionItem(item);
+  if(!merged)fail('The exact release does not have a matched merged USB image.');
+  await setInstallMode('install');
+  if(selectedMergedCompanionItem()!==merged||!sameWifiCompanionConnection(target))fail('The selected Companion or paired merged build changed. Review the selection again.');
+  state.mergedPreserve={item:merged,applicationBytes:expansion.applicationBytes};
+  await reviewAndFlashSelectedFirmware();
+},{reportStage:'Merged USB update'});
 $('bluetooth-hardware').onclick=()=>{
   if(state.busy||continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)return;
   const hardware=bluetoothBoard()?.hardware;
@@ -1433,13 +1724,15 @@ async function readApplication(link,{verification=null,reportOnly=false,expected
     if(verification&&state.verification!==verification)fail('The firmware awaiting startup verification changed.');
   };
   const afterNrfTransfer=verification?.architecture==='nrf52';
+  const afterEspMergedTransfer=!!pendingMergedCompanionRestore(verification);
   const observedRomBoot=link.startupEvidence?.observedRomBoot===true;
-  const detection=reportOnly?null:applicationDetectionProgress(assertCurrent,{afterNrfTransfer:afterNrfTransfer&&!observedRomBoot});
+  const verificationStartup=afterNrfTransfer||afterEspMergedTransfer;
+  const detection=reportOnly?null:applicationDetectionProgress(assertCurrent,{afterTransfer:verificationStartup&&!observedRomBoot});
   let device;
   try{
-    detection?.onProgress({stage:afterNrfTransfer||observedRomBoot?'startup':'meshcore'});
+    detection?.onProgress({stage:verificationStartup||observedRomBoot?'startup':'meshcore'});
     device=expectedCompanionKey===null
-      ?await detectApplication(link,{assertCurrent,onProgress:detection?.onProgress,afterNrfTransfer})
+      ?await detectApplication(link,{assertCurrent,onProgress:detection?.onProgress,afterNrfTransfer,afterEspMergedTransfer,meshCoreOnly:afterEspMergedTransfer})
       :{...await detectMeshCore(link,{expectedCompanionKey,assertCurrent}),firmwareFamily:'meshcore'};
   }
   finally{detection?.finish(!!device);}
@@ -1996,8 +2289,24 @@ function backupBeforeBootloaderWrite(pkg=state.pkg){
   return pkg?.architecture==='nrf52'&&['bootloader','softdevice','softdevice_bootloader'].includes(pkg.kind)
     || pkg?.architecture==='esp32'&&pkg.expert===true;
 }
+async function ensureMergedCompanionBackup(){
+  const {port,generation,device,pkg}=state;
+  const item=selectedMergedCompanionItem();
+  if(!port||!pkg?.merged||!item||state.item!==item||device?.role!=='companion'||
+     applicationBoard(device).hardware!==item.hardware||!currentApplicationEvidence()||$('already-bootloader').checked){
+    fail('Connect the exact running Companion over USB before preparing the merged install with restore.');
+  }
+  if(state.automaticSha!==pkg.sha256&&item.sha256!==pkg.sha256)fail('The merged release image needs a verified SHA-256 before erasing the Companion.');
+  const sourceMac=await linkOperation(link=>new MeshCore(link).cli(MERGED_COMPANION_MAC_COMMAND)).then(mergedCompanionMac,()=>null);
+  if(state.port!==port||state.generation!==generation)fail('USB port changed while checking the Companion chip identity.');
+  const result=await captureBackup({downloadFile:false,detectedDevice:device});
+  mergedCompanionBackup(result.archive,device.publicKey);
+  if(state.port!==port||state.generation!==generation||state.pkg!==pkg||state.device!==device||!wantsMergedCompanionBackup())fail('The Companion or merged firmware changed during backup.');
+  state.backupApproved={sha256:pkg.sha256,port,publicKey:device.publicKey,mergedSourceMac:sourceMac,sourceFirmware:'esp32-merged-restore',archive:result.archive,settingsJson:result.json};
+}
 async function ensureBackup() {
   if(state.migration||state.recovery||state.espRecovery||(state.backupApproved?.sha256===state.pkg?.sha256&&state.backupApproved?.port===state.port))return;
+  if(wantsMergedCompanionBackup())return ensureMergedCompanionBackup();
   const reinstall=bootloaderApplicationToReinstall(state.pkg);
   if(reinstall&&state.port&&(dfuIds.has(portId(state.port))||$('already-bootloader').checked||currentManualNrfDfu()||currentAcknowledgedNrfDfu())){
     state.backupApproved={sha256:state.pkg.sha256,port:state.port,sourceFirmware:'bootloader-reinstall'};
@@ -2353,13 +2662,14 @@ function completeNrfTransfer(pkg){
 function requestAutomaticVerification(){
   const expected=state.verification,known=state.knownApplicationPort;
   if(state.busy||state.flashProgress||state.backupApplicationRequest||state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.esp||state.plan||!expected||!known?.available)return;
-  if(!/^[a-f0-9]{64}$/i.test(expected.publicKey||'')||expected.publicKey!==known.publicKey||state.pkg?.sha256!==expected.sha256||dfuIds.has(portId(known.port)))return;
+  const merged=pendingMergedCompanionRestore(expected),key=merged?.publicKey||expected.publicKey;
+  if(!/^[a-f0-9]{64}$/i.test(key||'')||key!==known.publicKey||state.pkg?.sha256!==expected.sha256||dfuIds.has(portId(known.port)))return;
   if(state.port&&state.port!==known.port&&!dfuIds.has(portId(state.port)))return;
   if(state.autoVerifyAttempt?.expected===expected)return;
   state.autoVerifyAttempt={expected,port:known.port};
   void operation(async()=>{
-    // No chooser, port enumeration, reset, write or port-ID matching. Only
-    // this page's exact previously read application object may be reused.
+    // Reuse this page's exact previously read application object. For a
+    // merged install the chip MAC must match before any backup data is sent.
     if(state.verification!==expected||state.knownApplicationPort!==known||!known.available||state.pkg?.sha256!==expected.sha256)return;
     state.autoVerificationRunning=true;state.port=known.port;state.generation++;state.backupApproved=null;$('already-bootloader').checked=false;controls();
     notice('Firmware transferred. Automatically checking startup on the previously authorized application port…');
@@ -2368,7 +2678,8 @@ function requestAutomaticVerification(){
       if(state.verification!==expected)return;
       state.knownApplicationPort=null;state.port=null;state.generation++;state.device=null;state.boardDetected=false;
       state.radioFailure={port:known.port,stage:'Startup verification'};
-      notice(`Automatic startup verification did not complete: ${error.message} Flash a new device, or use Verify previous device (optional) to choose the same radio’s application port and retry. No flash or reset was sent.`,true);log(`Automatic verification stopped: ${error.message}`);
+      const next=pendingMergedCompanionRestore()?' Use Reconnect to restore settings and choose the same radio\'s application port.':' Flash a new device, or use Verify previous device (optional) to choose the same radio\'s application port and retry.';
+      notice(`Automatic startup verification did not complete: ${error.message}${next} No flash or reset was sent.`,true);log(`Automatic verification stopped: ${error.message}`);
     }finally{state.autoVerificationRunning=false;}
   });
 }
@@ -2667,18 +2978,18 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   state.autoVerifyAttempt={expected,port:state.knownApplicationPort?.port||null};
   if(state.migration||state.recovery||state.espRecovery||dfuIds.has(portId(state.port)))fail('Finish any pending write recovery and choose the running application interface, not ROM/DFU.');
   if(expected.startupAdvice)notice('Checking the new application. '+expected.startupAdvice);
-  await closeEsp();const port=state.port,generation=state.generation,link=new SerialLink(port),slotBinding=JSON.stringify(expected.espSlot??null);let device,version,layout,legacyLayout=false;
+  await closeEsp();const port=state.port,generation=state.generation,link=new SerialLink(port),slotBinding=JSON.stringify(expected.espSlot??null);let device,version,layout,legacyLayout=false,mergedRestoreNote='';
   const assertCurrent=()=>{if(state.port!==port||state.generation!==generation||state.verification!==expected)fail('Application port changed during verification.');if(JSON.stringify(expected.espSlot??null)!==slotBinding)fail('Single-slot verification target changed during verification.');};
   const openingProgress=!port||automaticApproval||automaticReconnect?null:applicationDetectionProgress(assertCurrent);
   const openTimeoutMs=30000;
   let lastRetrySecond=-1;
-  const retryOpen=openingProgress&&{
+  const retryOpen=(openingProgress||automaticReconnect&&pendingMergedCompanionRestore(expected))&&{
     assertCurrent,timeoutMs:openTimeoutMs,
     onRetry:(_attempt,_total,elapsedMs)=>{
       const elapsedSeconds=Math.floor(elapsedMs/1000);
       if(elapsedSeconds===lastRetrySecond)return;
       lastRetrySecond=elapsedSeconds;
-      openingProgress.onProgress({stage:'opening',elapsedSeconds,timeoutSeconds:openTimeoutMs/1000});
+      openingProgress?.onProgress({stage:'opening',elapsedSeconds,timeoutSeconds:openTimeoutMs/1000});
     }
   };
   try {
@@ -2731,9 +3042,36 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
       }
     }
     assertCurrent();
-    await applyQueuedRadioSettings(link,device,expected,port,generation,mc,automaticApproval);
-    assertCurrent();
-    if(port&&!automaticApproval)await checkConnectedRadioClock(link,device,{synchronize:true,assertCurrent});
+    const merged=pendingMergedCompanionRestore(expected);
+    let mergedChipVerified=false;
+    if(merged){
+      const mac=mc&&await mc.cli(MERGED_COMPANION_MAC_COMMAND).then(mergedCompanionMac,()=>null);
+      assertCurrent();
+      if((mac&&mac!==merged.mac)||applicationBoard(device).hardware!==merged.hardware)fail('The connected application is on a different chip or board. Choose the flashed Companion before restoring its settings.');
+      state.mergedCompanionRestore=null;
+      if(!mac){
+        mergedRestoreNote='The chip identity for automatic restore could not be confirmed. Extract meshcore-settings.json from the downloaded backup and use it in Backup & restore on the intended radio.';
+      }else{
+        mergedChipVerified=true;
+        const payload=mergedCompanionBackup(merged.archive,merged.publicKey);
+        const guarded={};
+        for(const method of ['command','read','write'])guarded[method]=async(...args)=>{assertCurrent();const value=await link[method](...args);assertCurrent();return value;};
+        try{
+          const restored=await new MeshCore(guarded).restore(merged.archive,{replaceIdentity:payload.publicKey!==device.publicKey,expectedTargetPublicKey:device.publicKey},progress);
+          device.publicKey=payload.publicKey;
+          mergedRestoreNote='The saved identity and supported settings were restored. '+(restored.warnings||[]).join(' ');
+        }catch(error){
+          assertCurrent();
+          log(`Merged install settings restore stopped: ${error.message}`);
+          mergedRestoreNote='Some settings may have been restored. Check the operation log and keep the downloaded backup to finish manually.';
+        }
+      }
+    }
+    if(!merged||mergedChipVerified){
+      await applyQueuedRadioSettings(link,device,expected,port,generation,mc,automaticApproval);
+      assertCurrent();
+      if(port&&!automaticApproval)await checkConnectedRadioClock(link,device,{synchronize:true,assertCurrent});
+    }
     assertCurrent();
   }finally{await link.close();}
   assertCurrent();
@@ -2747,11 +3085,16 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   }
   state.finishedFirmware={sha256:expected.sha256,name:expected.name||state.pkg?.name,verified:true,...(legacyLayout?{layoutVerified:false}:{}),...(expected.completionAdvice?{completionAdvice:expected.completionAdvice}:{})};
   markFlashResultStartupVerified(expected);
+  if(mergedRestoreNote){
+    $('backup-summary').textContent=mergedRestoreNote;
+    log(mergedRestoreNote);
+    if($('flash-progress-dialog').open){$('flash-progress-advice').textContent=mergedRestoreNote;$('flash-progress-advice').hidden=false;}
+  }
   if(state.postFlashSettingsResult?.sha256===expected.sha256&&$('flash-progress-dialog').open){$('flash-progress-advice').textContent=[postFlashSettingsStatus(),expected.completionAdvice].filter(Boolean).join(' ');$('flash-progress-advice').hidden=false;}
   if(state.postFlashSettingsResult?.sha256===expected.sha256&&!state.postFlashSettingsResult.complete&&$('flash-progress-dialog').open){$('flash-progress-title').textContent='DONE — settings need attention';$('flash-progress-stage').textContent='Firmware startup verified. Some selected settings were not applied or verified.';}
   progress(1,`Application startup verified.${layout?' Storage layout confirmed.':legacyLayout?' Legacy firmware does not expose storage-layout verification.':''} No further flashing is required.`);
   refreshFirmwareWarnings();updateFirmwareSelectionSummary();
-  notice(`Application startup verified: ${device.name||device.model||device.role}. ${layout?'Storage layout answered. ':legacyLayout?'Storage layout is not supported by this firmware and was not verified. ':''}${postFlashSettingsStatus()} ${expected.postFlashSettingsSummary&&!state.postFlashSettingsResult&&!state.postFlashSettingsApproval?'The page was reloaded; no post-flash settings were authorized or applied. Choose settings again for a new operation. ':''}${automaticApproval?(expected.publicKey?'Pre-flash public identity matches.':'No pre-flash public identity was available; physical device identity could not be independently verified.'):automaticReconnect?'Previously authorized application port reused; the expected public identity matches.':'Physical USB serial is not exposed by Web Serial; the port was explicitly reselected.'}`);log(version);
+  notice(`Application startup verified: ${device.name||device.model||device.role}. ${layout?'Storage layout answered. ':legacyLayout?'Storage layout is not supported by this firmware and was not verified. ':''}${postFlashSettingsStatus()} ${expected.postFlashSettingsSummary&&!state.postFlashSettingsResult&&!state.postFlashSettingsApproval?'The page was reloaded; no post-flash settings were authorized or applied. Choose settings again for a new operation. ':''}${mergedRestoreNote||(automaticApproval?(expected.publicKey?'Pre-flash public identity matches.':'No pre-flash public identity was available; physical device identity could not be independently verified.'):automaticReconnect?'Previously authorized application port reused; the expected public identity matches.':'Physical USB serial is not exposed by Web Serial; the port was explicitly reselected.')}`);log(version);
   if(!automaticApproval&&!automaticReconnect)$(canRestoreBootloaderBackup()?'bootloader-backup':'quick-settings').scrollIntoView?.({behavior:'smooth',block:'start'});
 }
 function invalidateFirmwareSelection() {
@@ -2759,6 +3102,8 @@ function invalidateFirmwareSelection() {
   // to replace an image must never leave the preceding write plan usable.
   revokeMigrationAutomation('Automatic migration approval revoked because the selected firmware changed.');
   state.finishedFirmware=null;
+  state.wifiCompanionUpdate=null;
+  state.wifiCompanionExpansion=null;
   state.radioDefaults=null;state.postFlashSettingsApproval=null;state.postFlashSettingsResult=null;fillRadioDefaults(null);
   $('radio-preset').value='custom';
   for(const [id,value]of [['preset','unchanged'],['cross','unchanged'],['frequency','911.150'],['bandwidth','250000'],['sf','7'],['cr','5'],['mode','rxtx'],['preamble','0']])$('media-mesh-'+id).value=value;
@@ -3208,13 +3553,14 @@ function chooseActivationApplicationPort(reconnect){
 async function verifySelectedUsbPort(port){
   if(!state.verification||state.port!==port)fail('The application USB port changed before verification. Choose the same radio again.');
   state.backupApproved=null;
-  if(!state.verification.publicKey&&!await confirm('Confirm application interface',state.verification.name,'The previous write may have replaced the node identity. Confirm this is the same physical device.','SAME DEVICE')){
+  if(!state.verification.publicKey&&!pendingMergedCompanionRestore()&&!await confirm('Confirm application interface',state.verification.name,'The previous write may have replaced the node identity. Confirm this is the same physical device.','SAME DEVICE')){
     state.port=null;fail('Application verification port confirmation cancelled.');
   }
   $('already-bootloader').checked=false;notice('Application port selected. Verifying running firmware…');
   await verifyApplication();
 }
 async function selectUsbPort({flashResult=null}={}){
+  const wifiExpansion=state.wifiCompanionExpansion;
   let port;
   try{port = await navigator.serial.requestPort();} // Must remain the first awaited browser operation after the click.
   catch(error){
@@ -3230,7 +3576,7 @@ async function selectUsbPort({flashResult=null}={}){
   if(flashResult){
     if(state.flashResult!==flashResult||!state.verification)return;
     if(!isReturningApplicationPort(port,flashResult.reconnect)){
-      $('flash-progress-warning').textContent='Choose the same radio’s running application USB port to verify startup.';
+      $('flash-progress-warning').textContent=pendingMergedCompanionRestore()?'Choose the same Companion\'s application USB port to restore its settings.':'Choose the same radio\'s running application USB port to verify startup.';
       return;
     }
     closeFlashResult();
@@ -3282,10 +3628,15 @@ async function selectUsbPort({flashResult=null}={}){
   if(state.migrationApproval){state.nrfPrepareResume=null;state.approvalPort=port;await continueApprovedMigration();return;}
   if(state.recovery||state.espRecovery||state.verification)state.nrfPrepareResume=null;
 if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery.name,'Confirm this selected serial DFU interface is the SAME physical radio. Every recovery port change needs a new acknowledgement.','SAME DEVICE')){state.port=null;fail('Recovery port confirmation cancelled.');}state.recovery.phase='final';persistFlow('recovery','meshfirmware.nrfRecovery');$('transport-mode').value='nrf52';notice(state.recovery.eraseComplete?'Original final firmware retained. Inspect this DFU port, then review the final write.':'Erase completion is uncertain. Inspect to retry the validated erase step before the final image; it will not be silently skipped.');return;}
-  if(state.espRecovery){if(!await confirm('Re-select the interrupted ESP32',`${state.espRecovery.mac}\nOriginal image SHA-256 ${state.espRecovery.sha256}`,'Select the SAME physical radio already waiting in ROM. No reset or write is performed by this selection; its MAC and exact plan will be checked again.','SAME DEVICE')){state.port=null;fail('ESP retry port confirmation cancelled.');}$('transport-mode').value='no_reset';$('already-bootloader').checked=true;notice('Waiting ROM port selected. Load the original exact image and inspect; any chunked retry needs a separate acknowledgement.');return;}
+  if(state.espRecovery){
+    if(!await confirm('Re-select the interrupted ESP32',`${state.espRecovery.mac}\nOriginal image SHA-256 ${state.espRecovery.sha256}`,'Select the SAME physical radio already waiting in ROM. No reset or write is performed by this selection; its MAC and exact plan will be checked again.','SAME DEVICE')){state.port=null;fail('ESP retry port confirmation cancelled.');}
+    if(previousApproval?.sourceFirmware==='esp32-merged-restore'&&previousApproval.sha256===state.espRecovery.sha256)state.backupApproved={...previousApproval,port};
+    $('transport-mode').value='no_reset';$('already-bootloader').checked=true;notice('Waiting ROM port selected. Load the original exact image and inspect; any chunked retry needs a separate acknowledgement.');return;
+  }
   const handoffGeneration=state.generation;
   // Queued reviews reject unrecognized ports below before opening any write dialog.
-  const confirmDfuPortAtWrite=queuedPreparation?.reviewAfterReconnect||(dfuIds.has(selectedUsb)&&queuedPreparation?.sourceFirmware==='meshcore-bluetooth');
+  const chipBoundMergedResume=state.espRomResume?.pkg===state.pkg&&previousApproval?.sourceFirmware==='esp32-merged-restore'&&!!previousApproval.mergedSourceMac;
+  const confirmDfuPortAtWrite=chipBoundMergedResume||queuedPreparation?.reviewAfterReconnect||(dfuIds.has(selectedUsb)&&queuedPreparation?.sourceFirmware==='meshcore-bluetooth');
   if(state.handoff&&!state.recovery&&!state.verification&&!confirmDfuPortAtWrite&&!await confirm('Confirm bootloader handoff',state.device?.model||'Previously selected application','Confirm this is the same physical radio you selected before the restart.','SAME DEVICE')){state.port=null;fail('Bootloader handoff confirmation cancelled.');}
   if(queuedPreparation){
     if(state.port!==port||state.generation!==handoffGeneration||!nrfPreparationMatches(queuedPreparation,previousApproval)){
@@ -3319,7 +3670,11 @@ if(state.recovery){if(!await confirm('Re-select the erased radio',state.recovery
     $('device-meta').textContent='Firmware selection retained. Confirm the physical radio during review.';
     notice('USB port selected. Review & flash can use Bluetooth for the settings backup.');return;
   }
-  if($('auto-detect-board').checked&&!state.handoff&&!state.migration)return detectSelectedBoard();
+  if($('auto-detect-board').checked&&!state.handoff&&!state.migration){
+    const detected=await detectSelectedBoard();
+    if(wifiExpansion&&wifiCompanionReady(wifiExpansion.item)&&selectedWifiCompanionItem()===wifiExpansion.item)state.wifiCompanionExpansion=wifiExpansion;
+    return detected;
+  }
   notice('Port selected. No reset, flash or application probe was sent.');
 }
 $('select-port').onclick = () => {
@@ -3715,9 +4070,11 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
   mode=connectionMode({allowFallback:true});assertConnectionMode();
   const manualBootAdvice=xiaoS3ManualBootAdvice({usbInfo:state.port.getInfo(),model:state.device?.model});
   const testingConnection=mode==='auto_probe',preferredMode=testingConnection&&['tinyusb','usb_reset'].includes(state.connection?.mode)?state.connection.mode:null;
+  const mergedBackup=state.backupApproved?.sourceFirmware==='esp32-merged-restore'?state.backupApproved:null;
   if(mode==='tinyusb'){
-    if(!await confirm('Enter the detected USB bootloader?',state.device?.model||'Selected TinyUSB application','Backup was considered first. This resets only the selected radio, without flashing it. Then choose that SAME radio’s ROM port to continue.','ENTER BOOTLOADER'))return;
+    if(!mergedBackup?.mergedSourceMac&&!await confirm('Enter the detected USB bootloader?',state.device?.model||'Selected TinyUSB application','Backup was considered first. This resets only the selected radio, without flashing it. Then choose the ROM port for that same radio.','ENTER BOOTLOADER'))return;
     state.handoff=true;try{await touch1200(state.port,'tinyusb');}catch(error){log(`Bootloader entry was interrupted (${error.message}); no second touch was sent.`);}
+    if(mergedBackup)state.espRomResume={pkg,installMode:state.installMode,reviewAfterReconnect};
     state.port=null;state.generation++;$('transport-mode').value='no_reset';$('already-bootloader').checked=true;$('port-status').textContent='Choose same ROM radio';notice('Bootloader entry requested, not yet verified. Choose the same radio’s ROM port; its connection strategy is already set. Then Prepare update verifies chip and partitions. If the device disappears, pause VMs with USB auto-capture before retrying; do not assume a 30-second return.'+(manualBootAdvice?' '+manualBootAdvice:''));return;
   }
   const trialPort=state.port,trialGeneration=state.generation,trialInstallMode=state.installMode;
@@ -3757,8 +4114,8 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
       const kit=/^Heltec v4 R8$/i.test(selectedHardware());
       if(signalError){
         state.device=null;state.boardDetected=false;
-        state.espRomResume={pkg,installMode:trialInstallMode,reviewAfterReconnect};
       }
+      if(signalError||mergedBackup)state.espRomResume={pkg,installMode:trialInstallMode,reviewAfterReconnect};
       progress(0,'Bootloader handoff requested, not yet verified.');
       const buttons=kit?'USER, tap RST, then release USER':'BOOT, tap RESET, then release BOOT';
       notice(signalError?`${connected?'Hold':'If no bootloader port appears, hold'} ${buttons}. Select the same radio’s USB port.`:'Select the same radio’s bootloader USB port. Nothing has been erased or written.'+(manualBootAdvice?' '+manualBootAdvice:''));
@@ -3770,6 +4127,7 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
     if(state.migration && (state.migration.sha256!==pkg.sha256 || state.migration.mac!==info.mac)) fail('A migration is pending. Select its original firmware and the same physical chip.');
     if(state.espRecovery&&info.mac!==state.espRecovery.mac)fail('Different physical ESP32 chip: the interrupted write belongs to another MAC.');
     if(state.backupApproved?.sourceMac&&info.mac!==state.backupApproved.sourceMac)fail('Different physical chip: the Ripple backup belongs to '+state.backupApproved.sourceMac+'. No firmware write was performed.');
+    if(mergedBackup?.mergedSourceMac&&info.mac!==mergedBackup.mergedSourceMac)fail('The ESP32 ROM belongs to a different chip than the saved Companion backup. Choose the intended radio. No firmware write was performed.');
     const planner = pkg.merged || pkg.expert || wadameshSelected() ? null : (state.planner ||= new BrowserPlanner());
     const packageFile=$('migration-package').files[0],setFile=$('usb-set').files[0];
     if((packageFile?.size||0)>(32<<20) || (setFile?.size||0)>(32<<20)) fail('Migration artifact exceeds 32 MiB.');
@@ -3880,6 +4238,14 @@ async function flashPreparedFirmware() {
   if(plan.installMode!==undefined&&plan.installMode!==state.installMode)fail('Installation mode changed; prepare the selected build again before writing.');
   assertInstallModePackage(pkg);
   if(pkg.architecture==='nrf52')requireNrfDfuPort();
+  const mergedBackup=wantsMergedCompanionBackup()?state.backupApproved:null;
+  const romMac=mergedBackup?mergedCompanionMac(`chip mac: ${plan.mac}`):null;
+  if(wantsMergedCompanionBackup()&&(!pkg.merged||mergedBackup?.sourceFirmware!=='esp32-merged-restore'||
+      mergedBackup.port!==state.port||mergedBackup.sha256!==pkg.sha256||!romMac||
+      (mergedBackup.mergedSourceMac&&mergedBackup.mergedSourceMac!==romMac))){
+    fail('A verified saved backup from this USB Companion is required. Prepare the merged install again.');
+  }
+  if(mergedBackup&&state.mergedPreserve.applicationBytes)requireExpandedCompanionSlots(plan.parts,state.mergedPreserve.applicationBytes);
   const slots=flashSlotControls(pkg,plan,settingsPlan);
   const assertBoardScope=firmwareWriteScope(pkg,plan);
   const installedSoftDevice=selectedNrfSoftDevice();
@@ -3889,16 +4255,37 @@ async function flashPreparedFirmware() {
   assertBoardScope();
   const boardCheck=await acknowledgeFirmwareBoard(pkg,assertBoardScope);
   if(plan.erasePkg){await acknowledgeFirmwareBoard(plan.erasePkg,assertBoardScope);assertBoardScope();}
-  const token = pkg.expert ? `WRITE 0x${plan.addresses[0].toString(16)}` : pkg.destructive||plan.erasePkg ? 'WIPE WITHOUT BACKUP' : 'FLASH';
+  if(mergedBackup&&!mergedBackup.snapshotName){
+    if(state.espRecovery||plan.chunkedRecovery)fail('Use the original backup for this interrupted erase. A new read cannot recover its original contents.');
+    const session=state.esp;
+    notice('Reading the full flash backup over USB. Keep the radio connected.');
+    let bytes;
+    try{bytes=await session.backupMergedInstallFlash(fraction=>progress(fraction,`Reading full flash backup (${Math.floor(fraction*100)}%).`));}
+    catch(error){
+      await closeEsp();
+      fail(`The full flash backup could not be verified. Nothing was erased. ${error.message||error}`);
+    }
+    assertBoardScope();
+    if(state.esp!==session||state.backupApproved!==mergedBackup||!wantsMergedCompanionBackup())fail('The selected radio or backup changed during the full flash read.');
+    const filename=`meshcore-esp32-backup-${romMac.replaceAll(':','')}-${new Date().toISOString().replace(/[:.]/g,'-')}.zip`;
+    const zip=mergedCompanionBackupZip({bytes,mac:romMac,hardware:state.item.hardware,settingsJson:mergedBackup.settingsJson});
+    download(filename,zip,'application/zip');
+    mergedBackup.snapshotName=filename;
+    mergedBackup.snapshotMac=romMac;
+    $('backup-summary').textContent=`Full flash and settings backup verified. Check Downloads for ${filename} and keep the ZIP private.`;
+    progress(1,'Full flash and settings backup ready.');
+  }
+  if(mergedBackup?.snapshotMac!==undefined&&mergedBackup.snapshotMac!==romMac)fail('The downloaded backup belongs to a different chip. Nothing was erased.');
+  const token = mergedBackup?'MERGED COMPANION BACKUP':pkg.expert ? `WRITE 0x${plan.addresses[0].toString(16)}` : pkg.destructive||plan.erasePkg ? 'WIPE WITHOUT BACKUP' : 'FLASH';
   const detail = `${pkg.name}\nSHA-256 ${pkg.sha256}\nBoard check: ${boardCheck.reason}\n${radioDefaultsSummary() ? radioDefaultsSummary()+'\nSource SHA-256 '+state.radioDefaults.sourceSha256+'\n':''}${plan.mac ? 'Verified chip MAC ' + plan.mac : plan.uf2Info || 'Physical board identity is not independently verified.'}${selectedBootloader(pkg)?'\nOur OTAFIX '+selectedBootloader(pkg).version+' · '+selectedBootloader(pkg).profile+'\n'+bootloaderReinstallWarning:''}${plan.erasePkg?'\nERASE FIRST: '+plan.erasePkg.name+'\nSHA-256 '+plan.erasePkg.sha256+'\n'+plan.erasePkg.warnings.join(' '):''}`;
   const providerWarning=wadameshSelected()?(pkg.merged?'Wadamesh TAK standalone installation: this flasher erases the whole chip, including identity, contacts, channels and settings. After startup, configure supported radio/MediaMesh settings in Step 5 or on the device. ':'Wadamesh TAK application update: continue only if this radio already has the matching Wadamesh partition layout. Fitting app slots alone do not prove filesystem compatibility. No Keymind partition expansion or automatic USB settings will run. '):'';
   const bluetoothApproval=state.backupApproved?.sourceFirmware==='meshcore-bluetooth'&&state.backupApproved.port===state.port&&state.backupApproved.sha256===pkg.sha256?state.backupApproved:null;
   const handoffWarning=bluetoothApproval?`Confirm this USB DFU port belongs to the Bluetooth radio (identity ${bluetoothApproval.publicKey.slice(0,12)}). `
     :pkg.architecture==='nrf52'&&(state.handoff||bootloaderApplicationToReinstall(pkg))?'Confirm this is the same physical radio you selected before it restarted. ':'';
-  const backupWarning=providerWarning+
+  const backupWarning=providerWarning+(mergedBackup?`Check that ${mergedBackup.snapshotName} downloaded and keep it private. This erases the chip and replaces the partition table. After startup the flasher will check the chip MAC before restoring identity and supported settings. Keep this tab and USB connected. `:
     (isMeshtasticMigration()?'Meshtastic will be replaced. Its settings are not backed up or converted to MeshCore. '
       :state.backupApproved?.skipped||(!backupBeforeBootloaderWrite(pkg)&&$('skip-backup').checked)?'No new settings backup was saved. '
-      :backupBeforeBootloaderWrite(pkg)&&state.backupApproved?'Check Downloads for the settings backup before proceeding. ':'')+
+      :backupBeforeBootloaderWrite(pkg)&&state.backupApproved?'Check Downloads for the settings backup before proceeding. ':''))+
     handoffWarning;
   if(state.migrationApproval&&(plan.requiresRevisionOverride||plan.chunkedRecovery))fail('The new plan needs an unapproved compatibility override or interrupted-write recovery. Automatic continuation stopped. Inspect and acknowledge it manually.');
   let allowRevisionMismatch=false;
@@ -3914,10 +4301,11 @@ async function flashPreparedFirmware() {
     state.migrationApproval=approval=candidate;state.approvalPort=state.port;state.approvalResetPort=state.port;controls();
   }else if(!approval){
     if(bridge&&!await confirm('Run USB partition expansion first?',`${plan.board} · ${plan.firmware_version} · ${plan.mac}`,'The verified middle firmware preserves supported identity/settings, not all logs or optional files. Power loss during partition-table replacement can require physical recovery. Keep this tab open and re-select the same chip when asked.','EXPAND PARTITIONS'))return;
-    const title=handoffWarning&&token==='FLASH'?'Confirm this radio and flash?':'Write this firmware?';
+    const title=mergedBackup?'Erase, flash and restore this Companion?':handoffWarning&&token==='FLASH'?'Confirm this radio and flash?':'Write this firmware?';
     if(!await confirm(title,detail,backupWarning+[...softDeviceWarnings,firmwareDowngradeWarning(pkg),...pkg.warnings,...(plan.compatibilityWarnings||[])].filter(Boolean).join(' ')+' Settings backups exclude firmware/bootloader images, stored messages and runtime logs. Keep power connected. Wrong bootloader firmware may require SWD recovery.',token,{espSlots:slots}))return;
   }
   if (plan.generation !== state.generation || plan.port !== state.port) fail('Device disconnected or selection changed during confirmation.');
+  if(mergedBackup&&(state.backupApproved!==mergedBackup||!wantsMergedCompanionBackup()))fail('The approved merged backup changed. Review the update again.');
   assertBoardScope();
   if(selectedNrfSoftDevice()!==installedSoftDevice)fail('SoftDevice information changed during confirmation. Review the operation again.');
   if((state.radioDefaults?.postFlashPlan||null)!==settingsPlan)fail('Post-flash settings changed during confirmation. Review the operation again.');
@@ -3954,16 +4342,26 @@ async function flashPreparedFirmware() {
   } else if (pkg.architecture === 'esp32') {
     if(plan.needed && !plan.verified) { state.migration={mac:plan.mac,sha256:pkg.sha256,uart:!!plan.uart_completion_status,settled:false,phase:'writing'}; localStorage.setItem('meshfirmware.pendingMigration',JSON.stringify(state.migration)); }
     if(state.backupApproved?.sourceMac&&plan.mac!==state.backupApproved.sourceMac)fail('The prepared chip does not match the Ripple backup. No firmware write was performed.');
-    await withFlashProgress(bridge?'USB expansion bridge for '+pkg.name:pkg.name,plan.merged?'Erasing and writing ESP32 firmware…':'Preparing ESP32 transfer and readback…',()=>state.esp.flash(pkg,progress,{allowRevisionMismatch,chunkedRecovery:!!plan.chunkedRecovery}),{keepOpen:!bridge,sha256:bridge?null:pkg.sha256,startupAdvice:bridge?'':firstStartupAdvice(pkg)}); plan.written = true;
+    const reconnect=mergedBackup?{dfuPort:null}:null;
+    await withFlashProgress(bridge?'USB expansion bridge for '+pkg.name:pkg.name,plan.merged?'Erasing and writing ESP32 firmware...':'Preparing ESP32 transfer and readback...',()=>state.esp.flash(pkg,progress,{allowRevisionMismatch,chunkedRecovery:!!plan.chunkedRecovery}),{keepOpen:!bridge,sha256:bridge?null:pkg.sha256,startupAdvice:bridge?'':firstStartupAdvice(pkg),reconnect}); plan.written = true;
     if(approval&&state.migrationApproval===approval){if(bridge)approval.bridgeVerified(pkg,plan);else approval.finalVerified(pkg,plan);}
     state.espRecovery=null;persistEspRecovery();
     if(plan.needed && !plan.verified) {state.migration.phase='written';localStorage.setItem('meshfirmware.pendingMigration',JSON.stringify(state.migration));}
     notice(plan.needed && !plan.verified?'USB bridge write verified. Reset verified ESP32 to run the migration, wait for automatic ROM return, select the same device, then inspect again before the final firmware write.':inactiveEspSlotAdvice(plan)||'Target flash MD5 verified. Use Reset verified ESP32, then check application startup.');
-    const requiresStorageLayout=!!(state.migration||approval||plan.needed||plan.verified);
+    const requiresStorageLayout=!!(state.migration||approval||plan.needed||plan.verified||mergedBackup);
     if(plan.verified) { state.migration=null; localStorage.removeItem('meshfirmware.pendingMigration'); }
-    if(!plan.needed||plan.verified){queueVerification(pkg,{requiresStorageLayout});if(approval?.identity){state.verification.publicKey=approval.identity.publicKey||null;state.verification.model=approval.identity.model||null;persistFlow('verification','meshfirmware.verifyApplication');}}
+    if(!plan.needed||plan.verified){
+      queueVerification(pkg,{requiresStorageLayout});
+      if(approval?.identity){state.verification.publicKey=approval.identity.publicKey||null;state.verification.model=approval.identity.model||null;persistFlow('verification','meshfirmware.verifyApplication');}
+      if(mergedBackup&&state.verification){
+        state.mergedCompanionRestore={sha256:pkg.sha256,mac:romMac,
+          hardware:state.item.hardware,archive:mergedBackup.archive,publicKey:mergedBackup.publicKey};
+        state.verification.version=state.item.version;
+        persistFlow('verification','meshfirmware.verifyApplication');
+      }
+    }
     if(approval&&state.migrationApproval!==approval){notice('Verified write completed. Automatic continuation was stopped; no next reset or write was sent. Use the manual verification/recovery controls to continue.');return;}
-    if((approval||$('auto-finish').checked)&&!pkg.expert)await finishVerifiedEsp();
+    if((approval||mergedBackup||$('auto-finish').checked)&&!pkg.expert)await finishVerifiedEsp();
   }
   else {
     const port=state.port,generation=state.generation,link=new SerialLink(port);let transferStarted=false;
@@ -4089,9 +4487,14 @@ async function finishVerifiedEsp(){
       progress(1,manualReset?resetAdvice:slotAdvice?'Selected slot transfer verified; boot selection is unchanged.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');
       notice(manualReset?resetAdvice:(slotAdvice||WADAMESH_STARTUP_NOTICE)+' No MeshCore startup check or settings commands were sent.');return;
     }
-    if(manualReset){progress(1,resetAdvice);notice(resetAdvice+' Then reconnect to verify startup.');return;}
+    const merged=pendingMergedCompanionRestore();
+    if(merged&&state.flashResult&&$('flash-progress-dialog').open){
+      $('flash-progress-title').textContent='Firmware written';
+      $('flash-progress-warning').textContent='Keep USB connected while the flasher checks startup and restores your backup. If the browser needs you to choose a port, use Reconnect to restore settings.';
+    }
+    if(manualReset){progress(1,resetAdvice);notice(resetAdvice+(merged?' Then reconnect to restore settings.':' Then reconnect to verify startup.'));return;}
     progress(1,'Firmware transfer verified. Reset requested; application startup has not been checked.');
-    notice(approval?'Reset requested after verified writes. Choose the application port; startup and storage layout will be verified automatically.':'Reset requested after verified writes. Flash a new device, or optionally reconnect this radio’s application port to verify startup.');
+    notice(merged?'Reset requested. The flasher will check startup and restore the backup when the running application reconnects.':approval?'Reset requested after verified writes. Choose the application port; startup and storage layout will be verified automatically.':'Reset requested after verified writes. Flash a new device, or optionally reconnect the application USB port to verify startup.');
     if(approval&&state.migrationApproval===approval&&(transport==='default_reset'||physical.mode==='default_reset')){state.port=previousPort;await continueApprovedMigration();}
   }
 }
@@ -4694,6 +5097,13 @@ if(state.migration) notice('A partition migration is pending in this browser. Ke
 if(state.recovery)notice('An nRF52 erase/recovery is pending. Select its original final ZIP and explicitly choose the same radio’s DFU port.');
 if(state.espRecovery)notice('An interrupted ESP32 write is pending. Select its original exact image and the same radio’s waiting ROM port without resetting it.');
 $('iphone-bluetooth-help').hidden=!appleMobile;
+const androidMobile=/Android/i.test(navigator.userAgent);
+if(appleMobile||androidMobile){
+  $('wifi-companion-os').textContent=appleMobile?'On iPhone or iPad, open Settings > Wi-Fi':'On Android, open Settings > Network & internet > Internet (on Samsung, Settings > Connections > Wi-Fi)';
+  const guide=$('wifi-companion-os-help');
+  guide.href=appleMobile?'https://support.apple.com/en-us/111107':'https://support.google.com/android/answer/9075847';
+  guide.hidden=false;
+}
 const usbDriverOsSelect=$('usb-driver-os');
 usbDriverOsSelect.value=usbDriverOs||'windows';
 usbDriverOsSelect.onchange=()=>{

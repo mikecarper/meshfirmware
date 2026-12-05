@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {createPrivateKey, createPublicKey, verify} from 'node:crypto';
+import {createHash, createPrivateKey, createPublicKey, verify} from 'node:crypto';
+import {join} from 'node:path';
 import {readFile, readdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {after, before, test} from 'node:test';
@@ -80,6 +81,181 @@ async function downloadFrom(page, selector) {
   const [file] = await Promise.all([page.waitForEvent('download'), page.locator(selector).click()]);
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
+
+test('phone Wi-Fi update verifies the file and hands off the intended Companion hotspot', {timeout: 60000}, async t => {
+  const image=Buffer.alloc(64);
+  image[0]=0xe9;
+  image[1]=1;
+  image[12]=9;
+  image.writeUInt32LE(16,28);
+  image.writeUInt32LE(0xabcd5432,32);
+  image[63]=image.subarray(32,48).reduce((checksum,value)=>checksum^value,0xef);
+  const hosted=new URL('https://mikecarper.github.io/meshfirmware/');
+  const radioOrigin='http://192.168.4.1:8080';
+  for(const [os,mode,expected] of [
+    ['iPhone','legacy','Settings > Wi-Fi'],['Android','legacy','Network & internet > Internet'],
+    ['iPhone','relay','Settings > Wi-Fi'],['Android','direct','Network & internet > Internet'],
+    ['Android','expansion','Network & internet > Internet'],
+  ]){
+    const modern=mode!=='legacy';
+    const binding={session:'0123456789abcdef0123456789abcdef',device:'02aabbccdd11',chip:9,
+      slot:mode==='expansion'?96:2097152,hardware:modern?'heltec_v3':'heltec_v4'};
+    const trailer=Buffer.alloc(56);
+    trailer.write('EndF');
+    trailer.writeUInt32LE(image.length,4);
+    createHash('sha256').update(image).digest().copy(trailer,8,0,8);
+    trailer.writeUInt32LE(0x01120002,16);
+    trailer.writeUInt32LE(1,20);
+    trailer.write(binding.hardware,24);
+    const bytes=modern?Buffer.concat([image,trailer]):image;
+    const stem=modern?'heltec_v3_companion_radio_full':'heltec_v4_2_v4_3_companion_radio_full_femon';
+    const name=`${stem}-v1.18.0.2.bin`,appUrl='https://example.test/'+name;
+    const item={project:'MeshCore',provider:'Keymind Cascade',hardware:modern?'Heltec v3':'Heltec v4',architecture:'esp32',role:'companionFull',action:'flash-update',version:'v1.18.0.2',name,url:appUrl,sha256:createHash('sha256').update(bytes).digest('hex'),erase:[],bootloader:[]};
+    const catalog={generatedAt:'2026-12-01T00:00:00Z',warnings:[],items:[item]};
+    const {page,context,verifyTraffic}=await openSite(t,modern?hosted:site);
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    const downloads=[];
+    page.on('download',download=>downloads.push(download.suggestedFilename()));
+    await page.setViewportSize({width:390,height:844});
+    await context.route('**/catalog.json', route=>route.fulfill({json:catalog}));
+    await context.route('**/firmware/index.json', route=>route.fulfill({status:404}));
+    await context.route(appUrl, route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
+    if(mode==='relay')await context.route(radioOrigin+'/update',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><div id="result"></div><script>
+      const identity=${JSON.stringify(binding)}, flasher=window.opener;
+      window.addEventListener('message',event=>{
+        if(event.source!==flasher||event.origin!==${JSON.stringify(hosted.origin)}||event.data?.type!=='meshfw.ota.image')return;
+        document.getElementById('result').textContent=event.data.name+' '+event.data.bytes.byteLength;
+      });
+      flasher.postMessage({type:'meshfw.ota.ready',identity},${JSON.stringify(hosted.origin)});
+    </script>`}));
+    await page.addInitScript(({os,key,mode,binding,proof,radioOrigin})=>{
+      if(location.origin===radioOrigin)return;
+      Object.defineProperties(navigator,{
+        platform:{value:os==='iPhone'?'iPhone':'Linux armv8l'},
+        userAgent:{value:os==='iPhone'?'Mozilla/5.0 (iPhone) Bluefy':'Mozilla/5.0 (Linux; Android 15) Chrome'},
+        maxTouchPoints:{value:5}
+      });
+      delete Navigator.prototype.serial;
+      const serviceId='6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+      const encoder=new TextEncoder(),decoder=new TextDecoder();
+      const notify=Object.assign(new EventTarget(),{properties:{notify:true},startNotifications:async()=>{}});
+      const send=values=>{
+        notify.value=new DataView(Uint8Array.from(values).buffer);
+        notify.dispatchEvent(new Event('characteristicvaluechanged'));
+      };
+      const self=new Uint8Array(67),deviceInfo=new Uint8Array(82);
+      self.set([5,1,10,22]);
+      self.set(key,4);
+      new DataView(self.buffer).setUint32(48,910525,true);
+      new DataView(self.buffer).setUint32(52,62500,true);
+      self.set([7,5],56);
+      self.set(encoder.encode('Heltec V4'),58);
+      deviceInfo.set([13,14,100,0]);
+      deviceInfo.set(encoder.encode(mode==='legacy'?'Heltec V4.3 OLED':'Heltec v3'),20);
+      deviceInfo.set(encoder.encode('v1.18.0.1'),60);
+      window.hotspotCommands=[];
+      const writer={properties:{write:true},writeValueWithResponse:async frame=>{
+        if(frame[0]===1)send(self);
+        else if(frame[0]===22)send(deviceInfo);
+        else if(frame[0]===4){send([2,0,0,0,0]);send([4,0,0,0,0]);}
+        else if(frame[0]===66){
+          const command=decoder.decode(frame.subarray(1));
+          let reply='Unknown command';
+          if(command==='version')reply='Companion 1.18.0.1 (protocol 14, build Nov 25 2026)';
+          if(command==='get ota.browser'&&mode!=='legacy')reply=`OTA1 s=${binding.session} d=${binding.device} c=${binding.chip} slot=${binding.slot} hw=${binding.hardware}`;
+          if(command==='start ota ap'){
+            window.hotspotCommands.push(command);
+            reply=mode==='legacy'&&os==='Android'&&window.hotspotCommands.length===1?'ERR: wireless change pending; retry start ota':
+              'Started: http://192.168.4.1:8080/update; Join WiFi MeshCore-OTA (admin password); Login: admin / node admin password';
+          }
+          send([29,...encoder.encode(reply)]);
+        }else send([1,1]);
+      }};
+      if(mode==='direct'){
+        if(!('targetAddressSpace' in Request.prototype))Object.defineProperty(Request.prototype,'targetAddressSpace',{value:'local'});
+        const realFetch=window.fetch.bind(window);
+        window.otaRequests=[];
+        window.fetch=async(url,opts)=>{
+          if(typeof url!=='string'||!url.startsWith(radioOrigin+'/ota/browser'))return realFetch(url,opts);
+          window.otaRequests.push({url,method:opts.method||'GET',targetAddressSpace:opts.targetAddressSpace,
+            length:opts.body?.byteLength||0,session:opts.headers?.['X-MeshCore-OTA-Session']||null});
+          return new Response(opts.method==='POST'?'OK - firmware installed; rebooting':proof);
+        };
+      }
+      const radio=Object.assign(new EventTarget(),{id:'fixture-radio',name:'MeshCore Heltec V4'});
+      radio.gatt={connected:false,async connect(){this.connected=true;return this;},disconnect(){this.connected=false;},async getPrimaryServices(){
+        return [{uuid:serviceId,async getCharacteristic(uuid){return uuid.startsWith('6e400002')?writer:notify;}}];
+      }};
+      Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async()=>radio}});
+    },{os,mode,binding,proof:createHash('sha256').update(binding.session).digest('hex'),radioOrigin,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex'))});
+    await visit(page,modern?hosted:site);
+    assert.ok(await page.evaluate(()=>!!navigator.bluetooth?.requestDevice),errors.join('\n'));
+    await page.locator('#connect-bluetooth').click();
+    const section=page.locator('#wifi-companion-update');
+    await page.waitForFunction(()=>document.getElementById('connect-bluetooth').textContent==='Disconnect Bluetooth',{},{timeout:5000});
+    if(!await page.locator('#artifact').inputValue())await page.locator('#artifact').selectOption('0');
+    const prepare=section.getByRole('button',{name:'Prepare Wi-Fi update'});
+    assert.ok(await prepare.isVisible(),await section.locator('#wifi-companion-status').textContent());
+    await prepare.click();
+    if(mode==='expansion'){
+      await section.getByText(/too large for the radio's update slot/).waitFor();
+      assert.equal(await section.getByRole('button',{name:'Copy update link for a computer'}).isVisible(),true);
+      assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),[]);
+      assert.deepEqual(downloads,[]);
+      verifyTraffic();
+      continue;
+    }
+    await page.waitForFunction(()=>document.getElementById('question-dialog').open||!document.getElementById('prepare-wifi-companion').disabled,{},{timeout:12000});
+    assert.ok(await page.getByRole('dialog').isVisible(),await page.locator('#notice').textContent());
+    await page.getByRole('button',{name:'Continue without saving'}).click();
+    const start=section.getByRole('button',{name:modern?'Start update hotspot':'Save firmware & start hotspot'});
+    await start.waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),[]);
+    const screenshotDirectory=process.env.MESH_WIFI_UPDATE_SCREENSHOTS;
+    if(screenshotDirectory&&!modern)await section.screenshot({path:join(screenshotDirectory,`heltec-v4-${os.toLowerCase()}-prepare.png`)});
+    if(modern){
+      await start.click();
+      await section.getByText('Hotspot started.').waitFor();
+      assert.ok((await section.locator('#wifi-companion-os').textContent()).includes(expected));
+      if(mode==='relay'){
+        const [popup]=await Promise.all([page.waitForEvent('popup'),section.getByRole('button',{name:'Open radio updater'}).click()]);
+        await popup.locator('#result').getByText(`${name} ${bytes.length}`,{exact:true}).waitFor();
+        await section.getByText(/Firmware sent to the radio page/).waitFor();
+      }else{
+        await section.getByLabel('Node admin password').fill('fixture-password');
+        await section.getByRole('button',{name:'Send firmware'}).click();
+        await section.getByText(/Reconnect over Bluetooth to check the installed version/).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.otaRequests),[
+          {url:radioOrigin+'/ota/browser',method:'GET',targetAddressSpace:'local',length:0,session:null},
+          {url:radioOrigin+'/ota/browser/update',method:'POST',targetAddressSpace:'local',length:bytes.length,session:binding.session},
+        ]);
+      }
+      assert.deepEqual(downloads,[]);
+      assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),['start ota ap']);
+      verifyTraffic(['fixture-password',binding.session]);
+      continue;
+    }
+    const downloaded=await downloadFrom(page,'#start-wifi-companion');
+    assert.equal(downloaded.name,name);
+    assert.deepEqual(downloaded.bytes,bytes);
+    const open=section.getByRole('link',{name:'Open radio update page'});
+    if(os==='Android'){
+      await section.getByText(/could not start its update hotspot/).waitFor();
+      assert.equal(await open.isVisible(),false);
+      await section.getByRole('button',{name:'Retry hotspot'}).click();
+    }
+    await open.waitFor();
+    assert.equal(await open.getAttribute('href'),'http://192.168.4.1:8080/update');
+    assert.ok((await section.locator('#wifi-companion-os').textContent()).includes(expected));
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),Array(os==='Android'?2:1).fill('start ota ap'));
+    await page.locator('#connect-bluetooth').click();
+    assert.equal(await open.isVisible(),true);
+    if(screenshotDirectory)await section.screenshot({path:join(screenshotDirectory,`heltec-v4-${os.toLowerCase()}-join.png`)});
+    verifyTraffic();
+  }
+});
 
 test('the flasher generates and exports a MeshCore identity locally', async t => {
   const {page, verifyTraffic} = await openSite(t);

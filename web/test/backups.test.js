@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sealBackup,verifyBackup,parseBackup,MeshCore,publicFromPrivate,bluetoothName,loggingState,enterCompanionBinary,backupCommonCli,backupSummary,detectMeshCore } from '../src/meshcore.js';
 import { nativePayloadFromWeb,exportNativeBackup } from '../src/backup-native.js';
-import { words } from '../src/firmware.js';
+import { hash,words } from '../src/firmware.js';
+import {unzipSync} from 'fflate';
+import {mergedCompanionBackup,mergedCompanionMac,requireExpandedCompanionSlots,mergedCompanionBackupZip} from '../src/merged-companion.js';
 const enc=s=>new TextEncoder().encode(s),hex=b=>Buffer.from(b).toString('hex');
 function payload() {
   const key=new Uint8Array(64);key[0]=1;
@@ -12,6 +14,34 @@ function payload() {
   const channel=new Uint8Array(50);channel[0]=18;
   return {role:'companion',publicKey:publicFromPrivate(key),self:hex(self),info:hex(info),privateKey:'0e'+hex(key),channels:[hex(channel)],contacts:[],options:{},cli:{},safeForWipe:false};
 }
+test('a merged Companion install needs an intact backup of the detected private identity',()=>{
+  const p=payload(),archive=sealBackup(p);
+  assert.equal(mergedCompanionBackup(archive,p.publicKey).privateKey,p.privateKey);
+  assert.throws(()=>mergedCompanionBackup(archive,'11'.repeat(32)),/private key/);
+  const {privateKey,...withoutKey}=p;
+  assert.throws(()=>mergedCompanionBackup(sealBackup(withoutKey),p.publicKey),/private key/);
+  assert.throws(()=>mergedCompanionBackup(sealBackup({...p,privateKey:'0e'+'00'.repeat(64)}),p.publicKey));
+});
+test('merged Companion expansion needs two fitting slots and an unambiguous chip reply',()=>{
+  assert.equal(mergedCompanionMac('get usb.chip.mac\r\n> chip mac: AA:12:34:56:78:90'),'aa:12:34:56:78:90');
+  for(const invalid of ['Unknown command','chip mac: 00:00:00:00:00:00','chip mac: FF:FF:FF:FF:FF:FF','chip mac: aa:12:34:56:78:90\nchip mac: aa:12:34:56:78:91']){
+    assert.equal(mergedCompanionMac(invalid),null);
+  }
+  const a={type:0,subtype:0x10,size:4096},b={type:0,subtype:0x11,size:8192};
+  assert.doesNotThrow(()=>requireExpandedCompanionSlots([a,b],4096));
+  assert.throws(()=>requireExpandedCompanionSlots([a,b],4097),/two slots/);
+  assert.throws(()=>requireExpandedCompanionSlots([b],4096),/two slots/);
+});
+test('the full Companion backup ZIP contains an unchanged flash image and separate settings JSON',()=>{
+  const bytes=Uint8Array.of(0xe9,0xff,0x21,0x9c),settingsJson=JSON.stringify(sealBackup(payload()));
+  const mac='aa:12:34:56:78:90',hardware='Heltec v4';
+  const files=unzipSync(mergedCompanionBackupZip({bytes,mac,hardware,settingsJson}));
+  assert.deepEqual(files['flash-offset-0x0.bin'],bytes);
+  assert.equal(Buffer.from(files['meshcore-settings.json']).toString(),settingsJson);
+  assert.deepEqual(JSON.parse(Buffer.from(files['manifest.json'])),{
+    format:'meshfirmware-esp32-flash-backup/v1',mac,hardware,flashOffset:0,flashBytes:bytes.length,flashSha256:hash(bytes),
+  });
+});
 test('every optional binary record is prevalidated before any device access or write',async()=>{
   for(const [name,value] of [['autoadd','19000000'],['tuning','1700'],['scope','1c00'],['custom','15'+hex(enc('same:1,same:2'))]]) {
     const p=payload();p.options[name]=value;const core=new MeshCore({});let calls=0;core.self=async()=>{calls++;};

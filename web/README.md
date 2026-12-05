@@ -99,6 +99,32 @@ Nordic's **nRF Device Firmware Update** app and select the same radio. The
 Companion must expose Legacy DFU and have a compatible bootloader. Chrome and
 Edge block websites from accessing the Legacy DFU service.
 
+For supported ESP32 radios running Keymind Full Companion, connect over USB
+or Bluetooth and select the matching build under **Update**. On iPhone and
+iPad, use Bluefy and disconnect the radio in the MeshCore app first.
+**Prepare Wi-Fi update** downloads and checks the application while your
+phone has internet access. **Start update hotspot** opens `MeshCore-OTA`.
+Join that network in Wi-Fi settings, return to the flasher, and use **Send
+firmware** or **Open radio updater**. Enter the node admin password and
+confirm the upload. The new updater uses the image already in the browser.
+Older firmware offers **Save firmware & start hotspot** for a manual BIN
+upload. Reconnect after the radio reboots to check the new version.
+
+If the update slot is missing or too small, open the same selection on a
+computer with Web Serial. **Review & flash** can run an exact published USB
+partition migration when one is available. For a release with a matching
+merged image, **Back up, erase & install over USB** can replace the partition
+table and the application in one flash. You can also select **Erase & new
+install** and **Save a full backup and restore settings after the merged
+install** under Advanced options. Before asking you to confirm the erase, the
+flasher downloads one ZIP with the verified full-flash image, its SHA-256 and
+chip MAC, and the Companion settings export with its private key. A USB-UART
+read can take several minutes. After startup, the flasher checks the chip MAC
+and restores the identity and supported settings. For manual settings restore,
+extract `meshcore-settings.json` and use **Backup & restore**. Keep the raw
+image for recovery of the original layout on that same chip. Stored messages,
+logs and unexposed files are outside the automatic settings restore.
+
 For a USB update of an nRF52 Companion that only answers over Bluetooth,
 connect the running Companion by Bluetooth, select its USB port, then choose
 **Review & flash**. The flasher can use Bluetooth to back up the settings and

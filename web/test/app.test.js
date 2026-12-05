@@ -43,6 +43,7 @@ import {fetchFirmwareBytes as verifiedDownload} from '../src/downloads.js';
 import {firmwareFilesLinks} from '../src/firmware-links.js';
 import {selectionLink} from '../src/selection-link.js';
 import {backupCoverage} from '../src/backup-coverage.js';
+import {MERGED_COMPANION_MAC_COMMAND,mergedCompanionBackup,mergedCompanionMac,requireExpandedCompanionSlots} from '../src/merged-companion.js';
 import {quickSettingPlan,quickHotspotUrl} from '../src/quick-settings.js';
 import {commonCliReplyState} from '../src/common-cli.js';
 import {postFlashBleAdvice} from '../src/post-flash-advice.js';
@@ -107,6 +108,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   Object.assign(context,{advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation});
   context.getNetworkClock=async()=>{throw Error('Network time unavailable in this fixture.');};
   Object.assign(context,{checkRadioClock,syncRadioClock});
+  Object.assign(context,{MERGED_COMPANION_MAC_COMMAND,mergedCompanionBackup,mergedCompanionMac,requireExpandedCompanionSlots});
   context.mountMeshCoreKeygen=()=>{};
   vm.runInContext(source,context);
   return {context,elements,calls,port,serialEvents,windowEvents,presetVisibility,publishIpLocation,evaluate:code=>vm.runInContext(code,context)};
@@ -1917,6 +1919,49 @@ test('startup verification accepts the real firmware equals-sign storage layout 
   // Esp32StorageLayoutWriter emits "> int:esp32=%luK ext:none; ...".
   for(const role of ['common-cli','companion'])for(const layout of ['> int:esp32=8192K ext:none; app0*@0x10000+3072K,app1@0x310000+3072K','> get storage.layout\r\n> int:esp32=16384K ext:none; nvs@0x9000+20K,app0*@0x10000+6400K,app1@0x650000+6400K,...']){
     const ui=await storageVerificationWorkbench(role,layout);await ui.evaluate('verifyApplication();');ui.evaluate('controls();');assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);assert.match(ui.elements.get('notice').textContent,/Application startup verified.*Storage layout answered/);assert.ok(ui.calls.includes('get storage.layout'));assert.equal(ui.calls.filter(call=>call==='application-open').length,1);assert.equal(ui.elements.get('verify-app').disabled,true);
+  }
+});
+
+test('a merged USB install restores identity on the remembered chip only after startup verification',async()=>{
+  const mac='aa:bb:cc:dd:ee:ff',key=Buffer.alloc(64,1),publicKey=publicFromPrivate(key),freshKey='22'.repeat(32);
+  const self=Buffer.alloc(62),info=Buffer.alloc(82),channel=Buffer.alloc(50);
+  self.set([5,1,20,22]);self.set(Buffer.from(publicKey,'hex'),4);self[56]=10;self[57]=5;
+  self.writeUInt32LE(910525,48);self.writeUInt32LE(125000,52);self.write('test',58);info.set([13,14,2,1]);channel[0]=18;
+  const archive=sealWebBackup({role:'companion',publicKey,self:self.toString('hex'),info:info.toString('hex'),
+    privateKey:'0e'+key.toString('hex'),channels:[channel.toString('hex')],contacts:[],options:{},cli:{},safeForWipe:false});
+  for(const [reportedMac,restores] of [[mac,true],['aa:bb:cc:dd:ee:11',false],[null,false]]){
+    const ui=workbench();await Promise.resolve();
+    const pkg={sha256:'a'.repeat(64),architecture:'esp32'};
+    const model='Heltec V4.3 OLED',hardware=v4Item.hardware;
+    Object.assign(ui.context,{selectedPort:ui.port,pkg,inventory:[v4Item],
+      expected:{...pkg,hardware,model,role:'companion',publicKey:null,name:'companion-merged.bin',version:'v1.18.0.1',requiresStorageLayout:true},
+      previous:{sha256:pkg.sha256,mac,hardware,publicKey,archive}});
+    ui.context.readApplication=async()=>({model,role:'companion',protocol:14,publicKey:freshKey});
+    ui.context.SerialLink=class{constructor(port){assert.equal(port,ui.port);} async open(){ui.calls.push('open');} async close(){ui.calls.push('close');}};
+    ui.context.MeshCore=class{
+      async cli(command){
+        ui.calls.push(command);
+        if(command==='version')return 'MeshCore v1.18.0.1';
+        if(command==='get storage.layout')return 'int:esp32=16384K ext:none; app0*@0x10000+6400K,app1@0x650000+6400K';
+        if(command===MERGED_COMPANION_MAC_COMMAND)return reportedMac?`chip mac: ${reportedMac}`:'Unknown command';
+        throw Error(command);
+      }
+      async restore(saved,options){
+        assert.equal(saved,archive);assert.equal(options.replaceIdentity,true);assert.equal(options.expectedTargetPublicKey,freshKey);
+        ui.calls.push('restore');return {warnings:[]};
+      }
+    };
+    ui.evaluate('state.items=inventory;state.pkg=pkg;state.verification=expected;state.mergedCompanionRestore=previous;state.knownApplicationPort={port:selectedPort,publicKey:previous.publicKey,available:false};');
+    ui.serialEvents.connect({port:ui.port});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(ui.calls,['open','version','get storage.layout',MERGED_COMPANION_MAC_COMMAND,...(restores?['restore']:[]),'close'],ui.elements.get('notice').textContent);
+    if(reportedMac&&reportedMac!==mac){
+      assert.equal(ui.evaluate('state.verification'),ui.context.expected);
+      assert.match(ui.elements.get('notice').textContent,/different chip or board/);
+    }else{
+      assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);
+      assert.match(ui.elements.get('notice').textContent,restores?/saved identity and supported settings were restored/:/Extract meshcore-settings\.json/);
+    }
   }
 });
 
@@ -4851,6 +4896,22 @@ test('a custom merged image still needs the final destructive-write confirmation
   await ui.evaluate('loadFirmware("custom.bin",image);');ui.evaluate('state.port=selectedPort;state.plan={generation:state.generation,port:state.port,sha256:state.pkg.sha256,installMode:state.installMode,addresses:[0],mac:"aa:bb:cc:dd:ee:ff"};');
   ui.context.confirm=async(_title,_detail,warning,token)=>{ui.calls.push(token);assert.match(warning,/whole-chip erase|identity|settings/i);return false;};
   await ui.evaluate('flashPreparedFirmware();');assert.deepEqual(ui.calls,['WIPE WITHOUT BACKUP']);assert.equal(ui.evaluate('state.plan.written'),undefined);assert.equal(ui.evaluate('state.pkg.payload'),ui.context.image);
+});
+
+test('a failed full Companion backup stops the merged install before erase confirmation',async()=>{
+  const ui=await customEspWorkbench('install'),mac='aa:bb:cc:dd:ee:ff';
+  const pkg=fakePackage({architecture:'esp32',merged:true,destructive:true}),item={...mergedItem(v4Item),provider:'Keymind Cascade',role:'companionFull'};
+  Object.assign(ui.context,{pkg,item,mac,selectedPort:ui.port,session:{
+    async backupMergedInstallFlash(){ui.calls.push('read-flash');throw Error('Flash digest mismatch');},
+    async close(){ui.calls.push('close');},
+    async flash(){assert.fail('Erase must never follow a failed backup');},
+  }});
+  ui.context.acknowledgeFirmwareBoard=async()=>({reason:'Detected board'});
+  ui.context.confirm=async()=>assert.fail('Erase confirmation must follow a verified backup download');
+  ui.elements.get('artifact').value='0';
+  ui.evaluate('state.items=[item];state.item=item;state.pkg=pkg;state.port=selectedPort;state.esp=session;state.mergedPreserve={item};state.backupApproved={sha256:pkg.sha256,port:selectedPort,mergedSourceMac:mac,sourceFirmware:"esp32-merged-restore"};state.plan={generation:state.generation,port:selectedPort,sha256:pkg.sha256,installMode:"install",addresses:[0],mac};');
+  await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/backup could not be verified.*Nothing was erased.*Flash digest mismatch/);
+  assert.deepEqual(ui.calls,['read-flash','close']);
 });
 
 test('custom mode inference excludes catalog selections, components, UF2, nRF52 and pending device flows',async()=>{

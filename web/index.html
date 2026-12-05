@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data: https://tile.openstreetmap.org; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://192.168.4.1:8080; img-src 'self' data: https://tile.openstreetmap.org; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="description" content="Connect a MeshCore radio, choose firmware, and flash over USB. Backups and checks stay on your computer.">
   <title>Mesh Firmware · USB flasher</title>
 </head>
@@ -162,6 +162,43 @@
         <button id="flash-secure-bluetooth" class="secondary" type="button" aria-describedby="secure-bluetooth-hint" data-lock>Update over Bluetooth</button>
         <p id="secure-bluetooth-hint" class="hint"></p>
       </section>
+      <section id="wifi-companion-update" class="wifi-companion-update" aria-labelledby="wifi-companion-title" hidden>
+        <h2 id="wifi-companion-title">Update over Wi-Fi</h2>
+        <p id="wifi-companion-status" class="hint" role="status" aria-live="polite"></p>
+        <div class="inline-actions">
+          <button id="prepare-wifi-companion" class="primary" type="button" data-lock hidden>Prepare Wi-Fi update</button>
+          <button id="start-wifi-companion" class="primary" type="button" data-lock hidden>Save firmware &amp; start hotspot</button>
+        </div>
+        <div id="wifi-companion-handoff" hidden>
+          <ol>
+            <li><span id="wifi-companion-os">Open Wi-Fi settings</span> and join <strong>MeshCore-OTA</strong>. Use the node's admin password if prompted. Stay connected if you see <strong>No internet</strong>.</li>
+            <li id="wifi-companion-next">Return here and open the radio's update page. Sign in as <strong>admin</strong> with the node's admin password.</li>
+            <li id="wifi-companion-manual-step">Upload the saved <code id="wifi-companion-file"></code>. After the radio restarts, reconnect over Bluetooth to check the version.</li>
+          </ol>
+          <form id="wifi-companion-upload" class="inline-actions" hidden>
+            <label for="wifi-companion-password">Node admin password</label>
+            <input id="wifi-companion-password" type="password" autocomplete="off" maxlength="15" required data-lock>
+            <button class="primary" type="submit" data-lock>Send firmware</button>
+          </form>
+          <div class="inline-actions">
+            <button id="relay-wifi-companion" class="primary" type="button" data-lock hidden>Open radio updater</button>
+            <a id="open-wifi-companion" class="button primary" target="_blank" rel="noopener noreferrer">Open radio update page</a>
+            <code id="wifi-companion-address"></code>
+          </div>
+        </div>
+        <div id="wifi-companion-help" class="inline-actions wifi-companion-help" hidden>
+          <button id="save-wifi-companion" class="secondary" type="button" data-lock hidden>Download firmware again</button>
+          <a id="wifi-companion-os-help" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Wi-Fi settings help</a>
+        </div>
+        <div id="wifi-companion-expansion" hidden>
+          <p class="hint">Use the same firmware selection over USB. Review &amp; flash checks the partition table and offers expansion when it finds a verified migration for this radio.</p>
+          <div class="inline-actions">
+            <button id="wifi-companion-expansion-usb" class="primary" type="button" data-lock hidden>Choose USB port</button>
+            <button id="wifi-companion-merged-usb" class="secondary" type="button" data-lock hidden>Back up, erase &amp; install over USB</button>
+            <button id="wifi-companion-expansion-copy" class="secondary" type="button" data-lock>Copy update link for a computer</button>
+          </div>
+        </div>
+      </section>
       <section id="firmware-inspection" class="firmware-inspection" aria-label="Detected firmware layout" hidden><strong id="firmware-inspection-summary"></strong><p id="firmware-inspection-layout" role="status" aria-live="polite"></p><p id="firmware-inspection-board" role="status" aria-live="polite"></p></section>
       <div id="expert-fields" hidden><label for="expert-offset">Expert component write offset · required</label><input id="expert-offset" placeholder="For example 0x1000 — use your board's documented offset" spellcheck="false" data-lock><p class="hint">Bootloader/component writes can make USB recovery unavailable. This is not an application update. No offset or compatibility is inferred from the filename; confirmation includes the exact address.</p></div>
       <div class="review-actions"><button id="flash" class="primary step-button" type="button" disabled data-lock><span id="flash-label" class="action-label">Review &amp; flash</span><span class="action-icon" aria-hidden="true">&rarr;</span></button><button id="verify-app" class="secondary step-button" type="button" hidden disabled data-lock><span class="action-label">Verify and configure</span></button></div>
@@ -210,6 +247,7 @@
       <div class="disclosure-body flash-options">
         <div><label for="version">Version</label><select id="version" data-lock><option value="">All versions</option></select></div>
         <fieldset id="install-mode-switch" class="mode-switch" aria-describedby="install-mode-hint"><legend>Installation</legend><div class="mode-step"><div class="mode-options"><label><input type="radio" id="install-mode-update" name="install-mode" value="update" checked data-lock> Update</label><label><input type="radio" id="install-mode-install" name="install-mode" value="install" data-lock> Erase &amp; new install</label></div></div></fieldset>
+        <label id="merged-companion-backup-option" class="hint" hidden><input id="merged-companion-backup" type="checkbox" data-lock> Save a full backup and restore settings after the merged install</label>
         <label id="older-builds-option" class="hint" hidden><input id="show-older-builds" type="checkbox" data-lock> Show older hardware-specific builds</label>
         <p id="older-builds-hint" class="hint" hidden>Unified firmware replaces separate storage and serial-port builds. Ethernet uses full sensors by default. Older files remain available for existing installations.</p>
         <div class="firmware-file-links"><button id="copy-selection-link" class="secondary" type="button" aria-describedby="selection-link-status" disabled>Copy selection link</button><details id="manual-downloads" class="manual-downloads"><summary>Manual downloads — optional</summary><p class="hint">Not needed to flash on this page. If you choose a ZIP on this page, keep it zipped. Do not drag folders onto the radio.</p><div class="manual-download-actions"><a id="firmware-files" class="text-link" href="https://mikecarper.github.io/MeshCore/firmware_picker/#firmware-picker-1-results" target="_blank" rel="noopener noreferrer">Firmware files ↗</a><a id="download-selected-build" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Download selected build ↗</a></div></details></div><p id="selection-link-status" class="hint" role="status" aria-live="polite"></p><div id="selection-link-fallback" class="selection-link-fallback" hidden><label for="selection-link-text">Copy this selection link</label><textarea id="selection-link-text" rows="3" readonly spellcheck="false" aria-describedby="selection-link-status"></textarea></div>

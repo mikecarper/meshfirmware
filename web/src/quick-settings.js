@@ -1,4 +1,4 @@
-// Reviewed USB CLI shortcuts, not a command template or arbitrary command batch.
+// Reviewed CLI shortcuts, not a command template or arbitrary command batch.
 // Sources: MeshCore CommonCLI.cpp, WirelessControl.h and companion MyMesh.cpp.
 // The caller owns application/role checks, consent, serialization and redaction.
 const encoder = new TextEncoder();
@@ -21,6 +21,26 @@ export function quickHotspotUrl(reply) {
   const url=new URL(match[1]);
   if(url.protocol!=='http:'||url.hostname!==match[2]||url.pathname!=='/update'||url.username||url.password||url.search||url.hash||!['','80','8080'].includes(url.port))throw new Error('The hotspot did not report a recognized update address.');
   return url.href;
+}
+
+export function companionHotspotUrl(reply) {
+  if (/partition layout requires a USB firmware update/i.test(reply)) {
+    throw Object.assign(new Error('This Companion needs a USB update because its partition layout has no second application slot.'),{wifiOtaExpansionRequired:true});
+  }
+  if (/admin password (?:unavailable|required)/i.test(reply)) {
+    throw new Error('Set the node admin password before starting its Wi-Fi update hotspot.');
+  }
+  if (/unknown command|unsupported|not supported/i.test(reply)) {
+    throw new Error('The running firmware does not support starting the Wi-Fi hotspot here. Use USB to update this Companion.');
+  }
+  if (/^err(?:or)?\b/i.test(reply)) {
+    throw new Error('The Companion could not start its update hotspot. Check its Wi-Fi settings and try again, or update over USB.');
+  }
+  const url = quickHotspotUrl(reply);
+  if (new URL(url).hostname !== '192.168.4.1' || !/\bMeshCore-OTA\b/i.test(reply)) {
+    throw new Error('The Companion did not confirm the MeshCore-OTA hotspot. Try again before opening the upload page.');
+  }
+  return url;
 }
 
 export function quickSettingPlan(action, values={}) {

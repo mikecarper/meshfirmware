@@ -20,7 +20,7 @@ export function rakFamily(value = '') {
 
 // Identical EndF length/hash/ASCII checks to the shared Python validator.
 // A filename alone is never a verified payload identity or firmware version.
-export function endfIdentity(payload) {
+export function endfIdentity(payload,{allowZeroTarget=false}={}) {
   if (!(payload instanceof Uint8Array) || payload.length < 56) return null;
   const trailer = payload.subarray(payload.length - 56), view = new DataView(trailer.buffer,trailer.byteOffset,trailer.byteLength);
   if (String.fromCharCode(...trailer.subarray(0,4)) !== 'EndF' || view.getUint32(4,true) !== payload.length - 56 || bytesToHex(trailer.subarray(8,16)) !== digest(payload.subarray(0,-56)).slice(0,16)) return null;
@@ -28,7 +28,7 @@ export function endfIdentity(payload) {
   if (firstZero >= 0 && raw.subarray(firstZero).some(b => b !== 0)) return null;
   const nameBytes = firstZero < 0 ? raw : raw.subarray(0,firstZero);
   const hardware = String.fromCharCode(...nameBytes);
-  if (!version || !target || !/^[A-Za-z0-9_-]{1,32}$/.test(hardware)) return null;
+  if (!version || (!allowZeroTarget && !target) || !/^[A-Za-z0-9_-]{1,32}$/.test(hardware)) return null;
   const versionParts = [24,16,8,0].map(shift => (version >>> shift) & 255);
   return Object.freeze({version,target,hardware,versionParts:Object.freeze(versionParts),versionText:'v'+versionParts.join('.'),proof:'endf'});
 }

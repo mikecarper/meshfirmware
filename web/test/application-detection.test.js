@@ -164,6 +164,15 @@ test('a completed nRF transfer allows a late MeshCore responder on the same appl
   assertStartupOnly(f.events);
 });
 
+test('a completed merged ESP32 write waits on the selected port for MeshCore without probing Meshtastic',async()=>{
+  const f=bootingRadio({observedRomBoot:false,meshCoreAt:15000});
+  const result=await detectApplication(f.link,{...bootOptions(f),afterEspMergedTransfer:true,meshCoreOnly:true});
+  assert.equal(result.firmwareFamily,'meshcore');
+  assert.ok(f.now()>=15000&&f.now()<=25000);
+  assert.equal(mtRequests(f).length,0);
+  assertStartupOnly(f.events);
+});
+
 test('Meshtastic still running after an nRF transfer is identified on the first Meshtastic probe',async()=>{
   const f=bootingRadio({observedRomBoot:false,meshtasticAt:0});
   const result=await detectApplication(f.link,{...bootOptions(f),afterNrfTransfer:true});
@@ -177,7 +186,7 @@ test('a silent nRF application reaches one deadline and offers verification agai
   await assert.rejects(detectApplication(f.link,{...bootOptions(f),afterNrfTransfer:true}),error=>{
     assert.equal(error.code,'APPLICATION_UNIDENTIFIED');
     assert.equal(error.usbSerialAvailable,true);
-    assert.match(error.message,/25 seconds.*same radio’s application USB port.*Verify and Configure.*without flashing again/);
+    assert.match(error.message,/25 seconds.*same radio.s application USB port.*Verify and Configure.*without flashing again/);
     assert.doesNotMatch(error.message,/ROM boot/);
     return true;
   });
