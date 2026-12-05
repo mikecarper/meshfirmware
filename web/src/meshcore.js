@@ -55,6 +55,31 @@ function contactRecord(row) {
   wireName(b.subarray(100,132),'contact advertised name');
   return b;
 }
+function inventoryProof(rows){
+  return {count:rows.length,sha256:hash(encode(JSON.stringify(rows)))};
+}
+const channelProof=rows=>inventoryProof(rows.filter(row=>row[2]!==0).map(row=>[
+  row[1],bytesToHex(nameBytes(row.subarray(2,34))),bytesToHex(row.subarray(34,50)),
+]));
+const contactProof=rows=>inventoryProof(rows.map(captureContact).map(row=>[
+  bytesToHex(row.subarray(1,35)),bytesToHex(nameBytes(row.subarray(100,132))),
+]).sort((a,b)=>a[0].localeCompare(b[0])));
+// Location and contact routes/timestamps can change while the radio operates.
+const companionSettingsProof=(self,info)=>hash(encode(JSON.stringify([
+  wireName(self.subarray(58),'node name'),self[2],bytesToHex(self.subarray(44,58)),
+  bytesToHex(info.subarray(4,8)),
+])));
+
+export function companionBackupProof(archive){
+  const p=verifyBackup(archive);
+  if(p.role!=='companion')return null;
+  return {publicKey:p.publicKey,channels:channelProof(p.channels.map(unhex)),
+    contacts:contactProof(p.contacts.map(unhex)),settings:companionSettingsProof(unhex(p.self),unhex(p.info))};
+}
+
+function compareInventory(current,expected){
+  return {matches:current.sha256===expected.sha256,expected:expected.count,found:current.count};
+}
 export const loggingState = reply => /\busb\.logging\s+(on|off)\b/i.exec(reply || '')?.[1].toLowerCase() ?? null;
 export function bluetoothName(reply) {
   if (reply && typeof reply === 'object' && typeof reply.name === 'string' && typeof reply.default === 'boolean') { fixedText(reply.name,32,'Bluetooth name'); return {name:reply.name,default:reply.default}; }
@@ -289,6 +314,30 @@ export class MeshCore {
       fail('Contact inventory timed out.');
     } finally {this.busy=false;}
   }
+  async channels(slots,onProgress=()=>{}){
+    const rows=[];
+    for(let i=0;i<slots;i++){
+      onProgress(i,slots);
+      const row=await this.request([31,i],18);
+      if(row.length!==50||row[1]!==i)fail('Channel response mismatch.');
+      rows.push(row);
+    }
+    return rows;
+  }
+  async verifySavedData(expected,{version,onProgress=()=>{}}={}){
+    const self=await this.self();
+    if(self[1]!==1||bytesToHex(self.subarray(4,36))!==expected.publicKey)fail('The radio identity differs from the backup.');
+    const info=await this.info();
+    onProgress('Checking contacts…');
+    const contacts=await this.contacts({maxContacts:companionContactCapacity(info,version),
+      onProgress:(received,total)=>onProgress(`Checking contacts ${received}/${total}…`)});
+    onProgress('Checking channels…');
+    const channels=await this.channels(info[3],(i,total)=>onProgress(`Checking channel ${i+1}/${total}…`));
+    if(bytesToHex((await this.self()).subarray(4,36))!==expected.publicKey)fail('The radio identity changed during the check.');
+    return {contacts:compareInventory(contactProof(contacts),expected.contacts),
+      channels:compareInventory(channelProof(channels),expected.channels),
+      settings:companionSettingsProof(self,info)===expected.settings};
+  }
   async backup(progress = () => {}) {
     progress(0,'Reading node name, location and radio settings…');
     const self = await this.self(); if (self[1] !== 1) fail('This framed API is not a companion. Choose CommonCLI capture.');
@@ -311,7 +360,7 @@ export class MeshCore {
       return bytesToHex(captured);
     });
     if(repaired)p.contactNamesRepaired=repaired;
-    for (let i = 0; i < info[3]; i++) { progress(.40+.20*i/info[3],`Reading channel ${i + 1}/${info[3]}…`); const row = await this.request([31,i],18); if (row.length !== 50 || row[1] !== i) fail('Channel response mismatch.'); p.channels.push(bytesToHex(row)); }
+    p.channels=(await this.channels(info[3],(i,total)=>progress(.40+.20*i/total,`Reading channel ${i+1}/${total}…`))).map(bytesToHex);
     const options=[['autoadd',59,25,'Automatic contact-add preferences'],['tuning',43,23,'Radio tuning'],['custom',40,21,'Custom preferences'],['scope',64,28,'Default flood scope']];
     for (const [i,[name,command,response,label]] of options.entries()) {
       progress(.60+.10*i/options.length,`Reading · ${label}…`);
@@ -331,34 +380,42 @@ export class MeshCore {
     if(p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])) { try { p.cli['get bluetooth.name']=bluetoothName(p.cli['get bluetooth.name']); } catch { p.cli['get bluetooth.name']=null; } }
     const archive=sealBackup(p);verifyBackup(archive);progress(1,'Settings backup verified.');return archive;
   }
-  async restore(archive, { newHardware = false, replaceIdentity = false, expectedTargetPublicKey = null, keepTargetIdentity = false } = {}, progress = () => {}) {
+  async restore(archive, { newHardware = false, replaceIdentity = false, expectedTargetPublicKey = null, keepTargetIdentity = false,
+    sections = ['channels','contacts','settings'] } = {}, progress = () => {}) {
     const p = verifyBackup(archive); if (p.role !== 'companion') fail('CommonCLI captures are partial and cannot be automatically restored.');
+    if(!Array.isArray(sections)||sections.some(value=>!['channels','contacts','settings'].includes(value))||
+      (!sections.length&&!replaceIdentity))fail('Choose backup sections to restore.');
+    const restoreChannels=sections.includes('channels'),restoreContacts=sections.includes('contacts'),restoreSettings=sections.includes('settings');
+    const viaBluetooth=typeof this.link.writeFrame==='function',manageTransport=restoreSettings&&!viaBluetooth;
     const live = await this.self(), info = await this.info(), source = unhex(p.info), saved = unhex(p.self);
     if(expectedTargetPublicKey&&bytesToHex(live.subarray(4,36))!==expectedTargetPublicKey)fail('The connected Companion identity changed before restore.');
     if (live[1] !== 1 || (!newHardware && text(info.subarray(20,60)) !== text(source.subarray(20,60)))) fail('Different hardware: explicitly enable migration to a new board.');
     let targetVersion=null;
-    if(isLargeWadameshLayout(info)){
+    if((restoreContacts||restoreSettings)&&isLargeWadameshLayout(info)){
       try{targetVersion=await this.cli('version');}
       catch(error){if(!(error.meshcoreCommand===66&&error.meshcoreResponseCode===1&&error.meshcoreErrorCode===1))throw error;}
     }
     const targetContactCapacity=companionContactCapacity(info,targetVersion);
-    if (targetContactCapacity < p.contacts.length || p.channels.slice(info[3]).some(row => unhex(row)[2] !== 0)) fail('Target cannot hold all populated contacts/channels.');
+    if ((restoreContacts&&targetContactCapacity<p.contacts.length)||(restoreChannels&&p.channels.slice(info[3]).some(row=>unhex(row)[2]!==0))) fail('Target cannot hold all populated contacts/channels.');
     // SELF_INFO exposes the raw uint8 wire representation, while the firmware
     // interprets CMD_SET_RADIO_TX_POWER as int8 (-9..MAX_LORA_TX_POWER).
     // Preserve that raw byte for the write/readback and native JSON export.
     const desiredTx=signedByte(saved[2]),maximumTx=signedByte(live[3]);
-    if(desiredTx < -9 || maximumTx < -9 || desiredTx>maximumTx) fail('Saved TX power is outside this hardware range (-9 dBm to its reported maximum).');
+    if(restoreSettings&&(desiredTx < -9 || maximumTx < -9 || desiredTx>maximumTx)) fail('Saved TX power is outside this hardware range (-9 dBm to its reported maximum).');
     // Capacity includes contacts already present: do not discover a full table
     // only after writing an identity or some channels.
-    const existing=await this.contacts({maxContacts:targetContactCapacity}), union=new Set([...existing.map(row=>bytesToHex(row.subarray(1,33))),...p.contacts.map(row=>row.slice(2,66))]);
-    if(union.size>targetContactCapacity) fail('Existing plus restored contacts exceed target capacity. Nothing was written.');
-    const vars=typeof p.options.custom==='string'?customVars(p.options.custom):new Map();
+    if(restoreContacts){
+      const existing=await this.contacts({maxContacts:targetContactCapacity});
+      const union=new Set([...existing.map(row=>bytesToHex(row.subarray(1,33))),...p.contacts.map(row=>row.slice(2,66))]);
+      if(union.size>targetContactCapacity)fail('Existing plus restored contacts exceed target capacity. Nothing was written.');
+    }
+    const vars=restoreSettings&&typeof p.options.custom==='string'?customVars(p.options.custom):new Map();
     if(vars.size) { const target=customVars(bytesToHex(await this.request([40],21)));if([...vars.keys()].some(key=>!target.has(key))) fail('This hardware does not expose all saved custom variables. Nothing was written.'); }
     const sameIdentity=bytesToHex(live.subarray(4,36))===p.publicKey;
-    const restoreSettingsOnly=!sameIdentity&&keepTargetIdentity&&expectedTargetPublicKey&&!newHardware&&!replaceIdentity&&!p.privateKey;
+    const restoreSettingsOnly=!sameIdentity&&keepTargetIdentity&&expectedTargetPublicKey&&!newHardware&&!replaceIdentity&&(viaBluetooth||!p.privateKey);
     if(!sameIdentity&&!restoreSettingsOnly&&(!replaceIdentity||!p.privateKey))fail('Identity differs. Explicit replacement and a verified private-key backup are required. Nothing was written.');
     const result={warnings:[],optional:{usbLogging:{state:'not-requested'},bluetooth:{state:'not-requested'},bluetoothName:{state:'not-in-backup'},radioCad:{state:'not-in-backup'},radioPreamble:{state:'not-in-backup'}}};
-    if(restoreSettingsOnly)result.warnings.push('The backup contains no private key. The radio kept its new identity.');
+    if(restoreSettingsOnly)result.warnings.push(p.privateKey?'The radio kept its current identity.':'The backup contains no private key. The radio kept its new identity.');
     let cliAvailable=info[1]>=14||isWadameshProtocolProfile(info,targetVersion);
     const optionalCli=async(command,label,key)=>{
       let reason;
@@ -377,9 +434,9 @@ export class MeshCore {
     };
     // New archives export this separately from SELF_INFO. Check target support
     // before any logging/settings write; never guess an absent saved preamble.
-    const desiredPreamble=p.cli['get radio.preamble']?primaryPreamble(p.cli['get radio.preamble']):null;
+    const desiredPreamble=restoreSettings&&p.cli['get radio.preamble']?primaryPreamble(p.cli['get radio.preamble']):null;
     let preambleSupported=false;
-    if(Object.hasOwn(p.cli,'get radio.preamble')&&commonCliReplyState(p.cli['get radio.preamble'],'get radio.preamble').state==='error'){
+    if(restoreSettings&&Object.hasOwn(p.cli,'get radio.preamble')&&commonCliReplyState(p.cli['get radio.preamble'],'get radio.preamble').state==='error'){
       result.optional.radioPreamble={state:'not-restored',reason:'The backup preamble query failed; no saved preamble was available.'};result.warnings.push('Primary-radio preamble was not restored because its backup query failed.');
     }
     if(desiredPreamble!==null){
@@ -394,84 +451,90 @@ export class MeshCore {
     // Default is off when an older archive has no USB-logging preference.
     // Do not enable logging merely because a Full Companion was in text mode.
     const desiredLogging=loggingState(p.cli['get usb.logging']) || 'off';
-    const loggingProbe=await optionalCli('get usb.logging','USB logging','usbLogging'),loggingSupported=loggingProbe.supported;
+    const loggingProbe=manageTransport?await optionalCli('get usb.logging','USB logging','usbLogging'):null,loggingSupported=loggingProbe?.supported;
     if(loggingSupported){
       const priorLogging=loggingState(loggingProbe.reply);
       if(priorLogging===null)fail('USB logging status could not be verified. No restore settings were written.');
       if(priorLogging==='on') { const reply=await this.cli('set usb.logging off');if(!/OK - USB logging off \(saved\)/i.test(reply)||/reboot required/i.test(reply))fail('Cannot safely disable USB logging for restore.'); }
       if(loggingState(await this.cli('get usb.logging'))!=='off')fail('USB logging did not verify off before restore.');
     }
-    const bluetoothProbe=await optionalCli('get bluetooth','Bluetooth resync','bluetooth'),bleState=bluetoothProbe.supported?/\bbluetooth\s+(on|off)\b/i.exec(bluetoothProbe.reply)?.[1].toLowerCase():null;
-    if(bluetoothProbe.supported&&!bleState)fail('Bluetooth state could not be verified. No restore settings were written.');
-    const nameProbe=p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])?await optionalCli('get bluetooth.name','Bluetooth name','bluetoothName'):null;
+    const bluetoothProbe=manageTransport?await optionalCli('get bluetooth','Bluetooth resync','bluetooth'):null;
+    const bleState=bluetoothProbe?.supported?/\bbluetooth\s+(on|off)\b/i.exec(bluetoothProbe.reply)?.[1].toLowerCase():null;
+    if(bluetoothProbe?.supported&&!bleState)fail('Bluetooth state could not be verified. No restore settings were written.');
+    const nameProbe=restoreSettings&&p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])?await optionalCli('get bluetooth.name','Bluetooth name','bluetoothName'):null;
     if(nameProbe?.supported)bluetoothName(nameProbe.reply);
-    const cadProbe=p.cli['get radio.cad']&&/\bradio\.cad\s+(?:on|off),/i.test(p.cli['get radio.cad'])?await optionalCli('get radio.cad','Radio CAD','radioCad'):null;
+    const cadProbe=restoreSettings&&p.cli['get radio.cad']&&/\bradio\.cad\s+(?:on|off),/i.test(p.cli['get radio.cad'])?await optionalCli('get radio.cad','Radio CAD','radioCad'):null;
     if(cadProbe?.supported)cadStatus(cadProbe.reply);
     if (!sameIdentity&&!restoreSettingsOnly) {
       await this.request([24,...unhex(p.privateKey).subarray(1)],0);
       if (bytesToHex((await this.self()).subarray(4,36)) !== p.publicKey) fail('Restored identity did not verify.');
     }
-    for (const [i,row] of p.channels.slice(0,info[3]).entries()) {
+    if(restoreChannels)for (const [i,row] of p.channels.slice(0,info[3]).entries()) {
       const channel = unhex(row); await this.request([32,...channel.subarray(1)],0);
       if (bytesToHex(await this.request([31,i],18)) !== row) fail(`Channel ${i} verification failed.`);
       progress(i / Math.max(1,p.channels.length) * .4,`Restoring channel ${i + 1}`);
     }
-    for (const [i,row] of p.contacts.entries()) { await this.request([9,...unhex(row).subarray(1,144)],0); progress(.4 + i / Math.max(1,p.contacts.length) * .3,'Restoring contacts'); }
-    const currentContacts = new Map((await this.contacts({maxContacts:targetContactCapacity})).map(row => [bytesToHex(row.subarray(1,33)),bytesToHex(row.subarray(0,144))]));
-    if (p.contacts.some(row => currentContacts.get(row.slice(2,66)) !== row.slice(0,288))) fail('Contact readback failed.');
-    await this.request([8,...saved.subarray(58)],0);
-    await this.request([14,...saved.subarray(36,44),...words(0)],0);
-    await this.request([12,saved[2]],0);
-    // Repeat is an optional trailing byte of SET_RADIO_PARAMS, not part of
-    // SELF_INFO. Omitting it resets repeat to false on Wadamesh and upstream.
-    const desiredRepeat=source[1]>=9?source[80]:null;
-    if(desiredRepeat===1&&info[1]<9)result.warnings.push('Client repeating was not restored: the target protocol does not support it.');
-    await this.request([11,...saved.subarray(48,58),...(desiredRepeat===1&&info[1]>=9?[1]:[])],0);
-    const desiredPathMode=source[1]>=10?source[81]:null;
-    if(desiredPathMode!==null&&info[1]>=10&&info[81]!==desiredPathMode)await this.request([61,0,desiredPathMode],0);
-    else if(desiredPathMode>0&&info[1]<10)result.warnings.push('Path hash mode was not restored: the target protocol does not support it.');
-    if(preambleSupported){
-      const view=new DataView(saved.buffer,saved.byteOffset,saved.byteLength),tuple=[view.getUint32(48,true)/1000,view.getUint32(52,true)/1000,saved[56],saved[57]];
-      const reply=await this.cli(`set radio ${tuple.join(',')},${desiredPreamble}`);
-      if(!/^(?:>\s*)?OK(?:$|\s)/.test(reply.trim())||/\b(?:error|rejected|unsupported)\b/i.test(reply))fail('Primary-radio preamble setting was rejected. Earlier settings may already have changed.');
-      if(primaryPreamble(await this.cli('get radio.preamble'))!==desiredPreamble)fail('Primary-radio preamble readback failed. Earlier settings may already have changed.');
-      result.optional.radioPreamble={state:'restored'};
+    if(restoreContacts){
+      for (const [i,row] of p.contacts.entries()) { await this.request([9,...unhex(row).subarray(1,144)],0); progress(.4 + i / Math.max(1,p.contacts.length) * .3,'Restoring contacts'); }
+      const currentContacts = new Map((await this.contacts({maxContacts:targetContactCapacity})).map(row => [bytesToHex(row.subarray(1,33)),bytesToHex(row.subarray(0,144))]));
+      if (p.contacts.some(row => currentContacts.get(row.slice(2,66)) !== row.slice(0,288))) fail('Contact readback failed.');
     }
-    await this.request([38,saved[47],saved[46],saved[45],saved[44]],0);
-    await this.request([37,...source.subarray(4,8)],0);
-    const verifiedInfo=await this.info();
-    if(bytesToHex(verifiedInfo.subarray(4,8))!==bytesToHex(source.subarray(4,8))) fail('BLE PIN readback failed.');
-    if(desiredRepeat!==null&&info[1]>=9&&verifiedInfo[80]!==desiredRepeat)fail('Client repeating readback failed.');
-    if(desiredPathMode!==null&&info[1]>=10&&verifiedInfo[81]!==desiredPathMode)fail('Path hash mode readback failed.');
-    for (const [name,command,response] of [['autoadd',58,25],['tuning',21,23]]) if (typeof p.options[name] === 'string') {
-      const record = unhex(p.options[name]); if (record[0] !== response || (name === 'tuning' ? record.length !== 9 : ![2,3].includes(record.length))) fail('Invalid optional settings record.');
-      await this.request([command,...record.subarray(1)],0);
-      if (bytesToHex(await this.request([name === 'tuning' ? 43 : 59],response)) !== p.options[name]) fail(`${name} readback failed.`);
-    }
-    for(const [key,value] of vars) await this.request([41,...encode(`${key}:${value}`)],0);
-    if(vars.size) { const refreshed=customVars(bytesToHex(await this.request([40],21)));if([...vars].some(([key,value])=>refreshed.get(key)!==value))fail('Custom-variable readback failed.'); }
-    if(typeof p.options.scope==='string') {
-      const scope=unhex(p.options.scope), value=scope.length===1?new Uint8Array(0):scope.subarray(1);
-      await this.request([63,...(value.some(x=>x!==0)?value:[])],0);const verified=await this.request([64],28);
-      // Empty scope may be represented by the one-byte sentinel or zero fields.
-      if(value.some(x=>x!==0)?bytesToHex(verified)!==p.options.scope:verified.subarray(1).some(x=>x!==0))fail('Default scope readback failed.');
-    }
-    if(nameProbe?.supported) { const desired=bluetoothName(p.cli['get bluetooth.name']), value=desired.default?'default':desired.name;const reply=await this.cli(`set bluetooth.name ${value}`);if(!/OK - Bluetooth name/i.test(reply))fail('Bluetooth name was rejected.');const actual=bluetoothName(await this.cli('get bluetooth.name'));if(actual.default!==desired.default||(!desired.default&&actual.name!==desired.name))fail('Bluetooth name readback failed.');result.optional.bluetoothName={state:'restored'}; }
-    if(cadProbe?.supported) {
-      const desired=cadStatus(p.cli['get radio.cad']);for(const command of [`set radio.cad timings ${desired.slice(1).join(' ')}`,`set radio.cad ${desired[0]}`]) if(/error|unknown|unsupported/i.test(await this.cli(command)))fail('Radio CAD setting rejected.');
-      if(cadStatus(await this.cli('get radio.cad')).join('|')!==desired.join('|'))fail('Radio CAD readback failed.');
-      result.optional.radioCad={state:'restored'};
+    if(restoreSettings){
+      await this.request([8,...saved.subarray(58)],0);
+      await this.request([14,...saved.subarray(36,44),...words(0)],0);
+      await this.request([12,saved[2]],0);
+      // Repeat is an optional trailing byte of SET_RADIO_PARAMS, not part of
+      // SELF_INFO. Omitting it resets repeat to false on Wadamesh and upstream.
+      const desiredRepeat=source[1]>=9?source[80]:null;
+      if(desiredRepeat===1&&info[1]<9)result.warnings.push('Client repeating was not restored: the target protocol does not support it.');
+      await this.request([11,...saved.subarray(48,58),...(desiredRepeat===1&&info[1]>=9?[1]:[])],0);
+      const desiredPathMode=source[1]>=10?source[81]:null;
+      if(desiredPathMode!==null&&info[1]>=10&&info[81]!==desiredPathMode)await this.request([61,0,desiredPathMode],0);
+      else if(desiredPathMode>0&&info[1]<10)result.warnings.push('Path hash mode was not restored: the target protocol does not support it.');
+      if(preambleSupported){
+        const view=new DataView(saved.buffer,saved.byteOffset,saved.byteLength),tuple=[view.getUint32(48,true)/1000,view.getUint32(52,true)/1000,saved[56],saved[57]];
+        const reply=await this.cli(`set radio ${tuple.join(',')},${desiredPreamble}`);
+        if(!/^(?:>\s*)?OK(?:$|\s)/.test(reply.trim())||/\b(?:error|rejected|unsupported)\b/i.test(reply))fail('Primary-radio preamble setting was rejected. Earlier settings may already have changed.');
+        if(primaryPreamble(await this.cli('get radio.preamble'))!==desiredPreamble)fail('Primary-radio preamble readback failed. Earlier settings may already have changed.');
+        result.optional.radioPreamble={state:'restored'};
+      }
+      await this.request([38,saved[47],saved[46],saved[45],saved[44]],0);
+      if(!viaBluetooth||bytesToHex(info.subarray(4,8))!==bytesToHex(source.subarray(4,8)))
+        await this.request([37,...source.subarray(4,8)],0);
+      const verifiedInfo=await this.info();
+      if(bytesToHex(verifiedInfo.subarray(4,8))!==bytesToHex(source.subarray(4,8))) fail('BLE PIN readback failed.');
+      if(desiredRepeat!==null&&info[1]>=9&&verifiedInfo[80]!==desiredRepeat)fail('Client repeating readback failed.');
+      if(desiredPathMode!==null&&info[1]>=10&&verifiedInfo[81]!==desiredPathMode)fail('Path hash mode readback failed.');
+      for (const [name,command,response] of [['autoadd',58,25],['tuning',21,23]]) if (typeof p.options[name] === 'string') {
+        const record = unhex(p.options[name]); if (record[0] !== response || (name === 'tuning' ? record.length !== 9 : ![2,3].includes(record.length))) fail('Invalid optional settings record.');
+        await this.request([command,...record.subarray(1)],0);
+        if (bytesToHex(await this.request([name === 'tuning' ? 43 : 59],response)) !== p.options[name]) fail(`${name} readback failed.`);
+      }
+      for(const [key,value] of vars) await this.request([41,...encode(`${key}:${value}`)],0);
+      if(vars.size) { const refreshed=customVars(bytesToHex(await this.request([40],21)));if([...vars].some(([key,value])=>refreshed.get(key)!==value))fail('Custom-variable readback failed.'); }
+      if(typeof p.options.scope==='string') {
+        const scope=unhex(p.options.scope), value=scope.length===1?new Uint8Array(0):scope.subarray(1);
+        await this.request([63,...(value.some(x=>x!==0)?value:[])],0);const verified=await this.request([64],28);
+        // Empty scope may be represented by the one-byte sentinel or zero fields.
+        if(value.some(x=>x!==0)?bytesToHex(verified)!==p.options.scope:verified.subarray(1).some(x=>x!==0))fail('Default scope readback failed.');
+      }
+      if(nameProbe?.supported) { const desired=bluetoothName(p.cli['get bluetooth.name']), value=desired.default?'default':desired.name;const reply=await this.cli(`set bluetooth.name ${value}`);if(!/OK - Bluetooth name/i.test(reply))fail('Bluetooth name was rejected.');const actual=bluetoothName(await this.cli('get bluetooth.name'));if(actual.default!==desired.default||(!desired.default&&actual.name!==desired.name))fail('Bluetooth name readback failed.');result.optional.bluetoothName={state:'restored'}; }
+      if(cadProbe?.supported) {
+        const desired=cadStatus(p.cli['get radio.cad']);for(const command of [`set radio.cad timings ${desired.slice(1).join(' ')}`,`set radio.cad ${desired[0]}`]) if(/error|unknown|unsupported/i.test(await this.cli(command)))fail('Radio CAD setting rejected.');
+        if(cadStatus(await this.cli('get radio.cad')).join('|')!==desired.join('|'))fail('Radio CAD readback failed.');
+        result.optional.radioCad={state:'restored'};
+      }
     }
     const verified = await this.self();
-    if (verified[2]!==saved[2]) fail('TX power readback failed.');
+    if (restoreSettings&&verified[2]!==saved[2]) fail('TX power readback failed.');
     const verifiedIdentity=restoreSettingsOnly?expectedTargetPublicKey:p.publicKey;
     if(bytesToHex(verified.subarray(4,36))!==verifiedIdentity)fail('Companion identity readback failed.');
-    if (bytesToHex(verified.subarray(36,58)) !== bytesToHex(saved.subarray(36,58)) || text(verified.subarray(58)) !== text(saved.subarray(58))) fail('Companion settings readback failed.');
+    if (restoreSettings&&(bytesToHex(verified.subarray(36,58)) !== bytesToHex(saved.subarray(36,58)) || text(verified.subarray(58)) !== text(saved.subarray(58)))) fail('Companion settings readback failed.');
     // Preserve off by default; cycle BLE only if it was enabled on this target.
     if (bleState==='on') { try { if(!/OK - Bluetooth off/i.test(await this.cli('set bluetooth off')))fail('Bluetooth off was not confirmed.'); } finally { if(!/OK - Bluetooth on/i.test(await this.cli('set bluetooth on')))fail('Bluetooth could not be re-enabled.'); }if(!/\bbluetooth\s+on\b/i.test(await this.cli('get bluetooth')))fail('Bluetooth did not verify on after resync.'); }
-    if(bluetoothProbe.supported)result.optional.bluetooth={state:bleState==='on'?'resynced':'unchanged',value:bleState};
+    if(bluetoothProbe?.supported)result.optional.bluetooth={state:bleState==='on'?'resynced':'unchanged',value:bleState};
     if(loggingSupported){const current=loggingState(await this.cli('get usb.logging'));if(current===null)fail('USB logging status could not be verified after restore.');if(current!==desiredLogging) { if(!new RegExp(`OK - USB logging ${desiredLogging} \\(saved\\)`,'i').test(await this.cli(`set usb.logging ${desiredLogging}`)))fail('USB logging preference rejected.'); }if(loggingState(await this.cli('get usb.logging'))!==desiredLogging)fail('USB logging readback failed.');result.optional.usbLogging={state:'restored',value:desiredLogging};}
-    progress(1,`Restored ${restoreSettingsOnly?'':'identity, '}channels, contacts, core settings, custom variables, scope and supported structured options. Other CLI snapshots remain for manual comparison.`);
+    progress(1,'Selected backup sections restored and checked.');
     return result;
   }
 }

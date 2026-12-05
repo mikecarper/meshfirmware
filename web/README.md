@@ -87,7 +87,12 @@ update** to back up its settings first. Put the radio in Bluetooth DFU mode,
 choose **Update over Bluetooth**, select the bootloader name shown on the page,
 and confirm the application. Keep the page in the foreground through the
 bootloader's final acknowledgement.
-Reconnect to the running radio to check its version. On a T096 with the new
+**Reconnect & verify** checks the installed version and compares the identity,
+contacts, channels, and core settings with the backup in this tab. If the page
+reloaded, use **Backup & restore → Import JSON** and then **Check settings again**.
+Open **Restore settings backup** to restore channels, contacts, and node/radio
+settings together or by section. Restoring the original identity is a separate
+choice when the backup includes the private key. On a T096 with the new
 OTAFIX bootloader, run on battery, hold the user button during reset, and wait
 for `T096_DFU` to appear.
 

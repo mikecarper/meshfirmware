@@ -154,15 +154,21 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
       new DataView(self.buffer).setUint32(52,62500,true);
       self.set([7,5],56);
       self.set(encoder.encode('Heltec V4'),58);
-      deviceInfo.set([13,14,100,0]);
+      deviceInfo.set([13,14,100,1]);
       deviceInfo.set(encoder.encode(mode==='legacy'?'Heltec V4.3 OLED':'Heltec v3'),20);
       deviceInfo.set(encoder.encode('v1.18.0.1'),60);
       window.hotspotCommands=[];
+      const channel=new Uint8Array(50);
+      channel[0]=18;channel.set(encoder.encode('Fixture channel'),2);channel[34]=7;
+      window.channelWrites=0;
+      window.changeChannelKey=()=>{channel[34]=8;};
       window.reportedVersion='1.18.0.1';
       const writer={properties:{write:true},writeValueWithResponse:async frame=>{
         if(frame[0]===1)send(self);
         else if(frame[0]===22)send(deviceInfo);
         else if(frame[0]===4){send([2,0,0,0,0]);send([4,0,0,0,0]);}
+        else if(frame[0]===31)send(channel);
+        else if(frame[0]===32){window.channelWrites++;channel.set(frame.subarray(1),1);send([0]);}
         else if(frame[0]===66){
           const command=decoder.decode(frame.subarray(1));
           let reply='Unknown command';
@@ -232,9 +238,18 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
         const [popup]=await Promise.all([page.waitForEvent('popup'),section.getByRole('button',{name:'Open radio updater'}).click()]);
         await popup.locator('#result').getByText(`${name} ${bytes.length}`,{exact:true}).waitFor();
         await section.getByText(/Firmware sent to the radio page/).waitFor();
-        await page.evaluate(()=>{window.reportedVersion='1.18.0.2';});
+        await page.evaluate(()=>{window.reportedVersion='1.18.0.2';window.changeChannelKey();});
         await page.locator('#reconnect-wireless').click();
         await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor();
+        await page.locator('#wireless-update-status').getByText(/Channels differ \(1 on radio, 1 in backup\)/).waitFor();
+        assert.equal(await page.evaluate(()=>window.channelWrites),0);
+        await page.locator('#wireless-restore summary').click();
+        await page.locator('#wireless-restore-contacts').uncheck();
+        await page.locator('#wireless-restore-settings').uncheck();
+        await page.locator('#apply-wireless-restore').click();
+        await page.locator('#confirm-submit').click();
+        await page.locator('#wireless-update-status').getByText(/Restored and checked Channels/).waitFor();
+        assert.equal(await page.evaluate(()=>window.channelWrites),1);
       }else{
         assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),['start ota ap']);
         await page.reload();

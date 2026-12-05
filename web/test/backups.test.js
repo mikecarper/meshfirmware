@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sealBackup,verifyBackup,parseBackup,MeshCore,publicFromPrivate,bluetoothName,loggingState,enterCompanionBinary,backupCommonCli,backupSummary,detectMeshCore } from '../src/meshcore.js';
+import { sealBackup,verifyBackup,parseBackup,MeshCore,publicFromPrivate,bluetoothName,loggingState,enterCompanionBinary,backupCommonCli,backupSummary,detectMeshCore,companionBackupProof } from '../src/meshcore.js';
 import { nativePayloadFromWeb,exportNativeBackup } from '../src/backup-native.js';
 import { hash,words } from '../src/firmware.js';
 import {unzipSync} from 'fflate';
@@ -51,6 +51,71 @@ test('every optional binary record is prevalidated before any device access or w
 test('all identity, RF, contact and inventory fields are verified even with a recomputed archive checksum',()=>{
   const p=payload();assert.equal(verifyBackup(sealBackup(p)).role,'companion');
   for(const mutate of [q=>q.privateKey='0e'+'00'.repeat(64),q=>q.channels=[],q=>{const b=Buffer.from(q.self,'hex');b[56]=0;q.self=b.toString('hex');},q=>q.contacts=['03'+'00'.repeat(147),'03'+'00'.repeat(147)]]) { const q=structuredClone(p);mutate(q);assert.throws(()=>verifyBackup(sealBackup(q))); }
+});
+test('the reconnect comparison uses read-only frames and ignores changing contact routing data',async()=>{
+  const p=payload(),self=Buffer.from(p.self,'hex'),info=Buffer.from(p.info,'hex'),channel=Buffer.from(p.channels[0],'hex');
+  channel.write('Community',2);
+  channel[34]=7;
+  const row=Buffer.alloc(148);
+  row[0]=3;row[1]=5;row[35]=255;row.write('Test contact',100);
+  p.channels[0]=hex(channel);p.contacts=[hex(row)];
+  const proof=companionBackupProof(sealBackup(p)),commands=[],queue=[];
+  let rows=[row];
+  const core=new MeshCore({async writeFrame(command){
+    commands.push(command[0]);
+    if(command[0]===1)queue.push(self);
+    else if(command[0]===22)queue.push(info);
+    else if(command[0]===31)queue.push(channel);
+    else if(command[0]===4)queue.push(Uint8Array.of(2,rows.length,0,0,0),...rows,Uint8Array.of(4,0,0,0,0));
+    else assert.fail('Unexpected command during verification');
+  },async readFrame(){return queue.shift()||null;}});
+  row.writeUInt32LE(42,132);
+  row[36]=7;
+  assert.deepEqual(await core.verifySavedData(proof),{contacts:{matches:true,expected:1,found:1},channels:{matches:true,expected:1,found:1},settings:true});
+  assert.deepEqual(commands,[1,22,4,31,1]);
+  channel[34]=8;rows=[];self[2]++;
+  assert.deepEqual(await core.verifySavedData(proof),{contacts:{matches:false,expected:1,found:0},channels:{matches:false,expected:1,found:1},settings:false});
+  self[4]^=1;
+  await assert.rejects(()=>core.verifySavedData(proof),/identity differs/);
+});
+test('Bluetooth restores only the chosen groups without cycling its own connection',async()=>{
+  for(const sections of [['channels'],['contacts'],['settings'],['channels','contacts','settings']]){
+    const p=payload(),core=new MeshCore({writeFrame(){}}),queries=[],existing=[],savedChannel=Buffer.from(p.channels[0],'hex');
+    const contact=Buffer.alloc(148);contact[0]=3;contact[1]=5;p.contacts=[hex(contact)];
+    core.self=async()=>Buffer.from(p.self,'hex');
+    core.info=async()=>Buffer.from(p.info,'hex');
+    core.contacts=async()=>existing;
+    core.cli=async()=>assert.fail('The Bluetooth restore should not cycle Bluetooth or change USB logging.');
+    core.request=async command=>{
+      queries.push(command[0]);
+      if(command[0]===9)existing.push(contact);
+      if(command[0]===31)return savedChannel;
+      return Uint8Array.of(0);
+    };
+    await core.restore(sealBackup(p),{sections});
+    assert.deepEqual(queries,[
+      ...(sections.includes('channels')?[32,31]:[]),
+      ...(sections.includes('contacts')?[9]:[]),
+      ...(sections.includes('settings')?[8,14,12,11,38]:[]),
+    ]);
+  }
+});
+test('Bluetooth identity-only restore rechecks the selected target before replacing its key',async()=>{
+  const p=payload(),targetKey=publicFromPrivate(Uint8Array.from({length:64},(_,i)=>i+1));
+  const live=Buffer.from(p.self,'hex'),commands=[],core=new MeshCore({writeFrame(){}});
+  live.set(Buffer.from(targetKey,'hex'),4);
+  core.self=async()=>live;
+  core.info=async()=>Buffer.from(p.info,'hex');
+  core.request=async command=>{
+    commands.push(command[0]);
+    assert.equal(command[0],24);
+    live.set(Buffer.from(publicFromPrivate(Uint8Array.from(command.slice(1))),'hex'),4);
+    return Uint8Array.of(0);
+  };
+  await assert.rejects(core.restore(sealBackup(p),{sections:[],replaceIdentity:true,expectedTargetPublicKey:'a'.repeat(64)}),/identity changed/);
+  assert.deepEqual(commands,[]);
+  await core.restore(sealBackup(p),{sections:[],replaceIdentity:true,expectedTargetPublicKey:targetKey});
+  assert.deepEqual(commands,[24]);
 });
 test('Bluetooth names contain no command prompt or default metadata and reject command injection',()=>{
   assert.deepEqual(bluetoothName('> MeshCore-test (default from node name)'),{name:'MeshCore-test',default:true});

@@ -103,7 +103,8 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   Object.assign(context,{loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
     clearPreparedWirelessUpdate:async()=>{},warmWirelessUpdatePage:async()=>false,
-    prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false});
+    prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false,
+    companionBackupProof:archive=>({publicKey:archive.payload.publicKey})});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
   Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
   context.petPanel=()=>({controls(){}});

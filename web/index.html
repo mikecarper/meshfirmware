@@ -27,6 +27,19 @@
           <button id="dismiss-wireless" class="secondary" type="button" data-lock hidden>Done</button>
         </div>
         <p id="wireless-update-status" role="status" aria-live="polite"></p>
+        <details id="wireless-restore" hidden>
+          <summary>Restore settings backup</summary>
+          <fieldset id="wireless-restore-sections" data-lock>
+            <legend>Choose what to restore</legend>
+            <div class="inline-checks">
+              <label><input id="wireless-restore-channels" type="checkbox" checked> Channels</label>
+              <label><input id="wireless-restore-contacts" type="checkbox" checked> Contacts</label>
+              <label><input id="wireless-restore-settings" type="checkbox" checked> Node &amp; radio settings</label>
+              <label id="wireless-restore-identity-label" hidden><input id="wireless-restore-identity" type="checkbox"> Original node identity</label>
+            </div>
+          </fieldset>
+          <button id="apply-wireless-restore" type="button" class="secondary" data-lock>Review restore</button>
+        </details>
       </div>
       <details id="usb-driver-help" hidden>
         <summary>USB drivers</summary>
