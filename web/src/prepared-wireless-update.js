@@ -53,7 +53,7 @@ export function warmWirelessUpdatePage(){
   return offlineShell??=(async()=>{
     const base=root(),signal=AbortSignal.timeout(6000);
     try{
-      await Promise.race([navigator.serviceWorker.register(new URL('wireless-update-sw.js',base)).then(()=>navigator.serviceWorker.ready),
+      await Promise.race([navigator.serviceWorker.register(new URL('wireless-update-sw.js',base),{updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready),
         new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))]);
       const response=await fetch(base,{cache:'reload',signal});
       if(!response.ok)return false;

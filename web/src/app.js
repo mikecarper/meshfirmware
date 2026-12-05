@@ -68,6 +68,7 @@ import { requestIpLocation, subscribeIpLocation, whenVisible } from './ip-locati
 import { readChannels, saveChannel, deleteChannel, hashtagChannel, readAutoAdd, saveAutoAdd } from './wadamesh-contacts-settings.js';
 import { readManagedContacts, renameManagedContact, addManagedContact, removeManagedContact } from './managed-contacts.js';
 import { clearPreparedWirelessUpdate, loadPreparedWirelessUpdate, savePreparedWirelessUpdate, warmWirelessUpdatePage } from './prepared-wireless-update.js';
+import { prepareLocalBackupDownloads, requestLocalBackupDownload } from './local-backup-download.js';
 
 const $ = id => document.getElementById(id);
 // iPad Safari can identify itself as a Mac when it requests desktop sites.
@@ -1324,6 +1325,8 @@ function updateBluetoothControls(){
   $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless;
   $('flash-secure-bluetooth').disabled ||= !wireless;
   $('save-bluetooth-update-backup').hidden=!wireless||!session?.backup||bluetoothBoard()?.hardware!==wireless.hardware;
+  $('save-bluetooth-update-backup').textContent=appleMobile&&navigator.share?'Save settings backup':'Download settings backup';
+  $('view-bluetooth-update-backup').hidden=!appleMobile||$('save-bluetooth-update-backup').hidden;
   if(wireless){
     const handoff=wirelessDraftMatches('bluetooth',wireless)&&state.wirelessDraft.phase==='handoff';
     $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':'Update over Bluetooth';
@@ -1389,7 +1392,7 @@ async function updateOverSecureBluetooth() {
       if(selectedSecureBleItem()!==item||state.bluetooth!==session||!session.link.connected)fail('The Bluetooth radio or firmware changed. Review the update again.');
     };
     const result=await tryUpdateSettingsBackup(()=>captureBluetoothBackup({downloadFile:false}),assertCurrent);
-    if(result)saveUpdateBackup(result,assertCurrent,'Bluetooth backup');
+    if(result)await downloadBluetoothSettingsBackup(result,assertCurrent);
     session.pendingBackup=null;
     if(result)session.backup=result;
     session.reviewedUpdate=item;
@@ -1440,10 +1443,27 @@ async function updateOverSecureBluetooth() {
   notice('Bluetooth transfer complete. Reconnect to the running radio to check its version.');
 }
 $('flash-secure-bluetooth').onclick = () => operation(updateOverSecureBluetooth,{scrollNextStep:false});
-$('save-bluetooth-update-backup').onclick=()=>{
+$('save-bluetooth-update-backup').onclick=async()=>{
   const item=selectedSecureBleItem(),session=state.bluetooth;
-  if(!state.busy&&item&&session?.backup&&bluetoothBoard()?.hardware===item.hardware)
-    downloadSettingsBackup(session.backup,'Bluetooth backup');
+  const backup=session?.backup;
+  if(state.busy||!item||!backup||bluetoothBoard()?.hardware!==item.hardware)return;
+  if(appleMobile&&navigator.share&&typeof File==='function'){
+    const files=[new File([backup.json],backup.filename,{type:'application/json'})];
+    try{
+      if(navigator.canShare?.({files})){
+        await navigator.share({files});
+        return;
+      }
+    }catch(error){if(error.name==='AbortError')return;}
+  }
+  await downloadBluetoothSettingsBackup(backup);
+};
+$('view-bluetooth-update-backup').onclick=()=>{
+  const backup=state.bluetooth?.backup;
+  if(!backup)return;
+  $('backup-json').value=backup.json;
+  $('backup-json-view').hidden=false;
+  $('backups').open=true;
 };
 function bluetoothUpdateItem(){
   const session=state.bluetooth,board=bluetoothNrfCompanion();
@@ -1478,6 +1498,7 @@ async function connectBluetoothRadio({verification=false}={}){
   let selected;
   try{selected=await chooseBluetoothRadio(navigator.bluetooth);}
   catch(error){if(error.name==='NotFoundError'){notice('Bluetooth selection cancelled.');return chooserCancelled;}throw error;}
+  if(appleMobile)void prepareLocalBackupDownloads()?.catch(()=>{});
   if(previous?.link.connected)previous.link.close();
   $('bluetooth-status').textContent='Connecting over Bluetooth. Enter the radio PIN if prompted.';
   updateBluetoothControls();
@@ -1528,7 +1549,7 @@ async function captureBluetoothBackup({downloadFile=true}={}){
   if(downloadFile){
     session.pendingBackup=null;
     session.backup=result;
-    downloadSettingsBackup(result,'Bluetooth backup');
+    await downloadBluetoothSettingsBackup(result);
     bluetoothStatus(session);
   }
   return result;
@@ -1707,7 +1728,10 @@ async function prepareWifiCompanionUpdate(){
   if(port||bluetoothUpdateNeedsBackup(item)){
     notice('Reading Companion settings...');
     const result=await tryUpdateSettingsBackup(()=>port?captureBackup({downloadFile:false,detectedDevice:device}):captureBluetoothBackup({downloadFile:false}),assertCurrent);
-    if(result)saveUpdateBackup(result,assertCurrent,port?'USB backup':'Bluetooth backup');
+    if(result){
+      if(port)saveUpdateBackup(result,assertCurrent,'USB backup');
+      else await downloadBluetoothSettingsBackup(result,assertCurrent);
+    }
     if(!port){
       session.pendingBackup=null;
       if(result)session.backup=result;
@@ -2408,12 +2432,22 @@ function rememberWadameshBackup(result) {
   const p=result.archive.payload;
   $('wadamesh-summary').textContent=`Verified identity ${p.publicKey.slice(0,12)}: ${p.contacts.length} contacts, ${p.channels.length} channel slots, ${p.wadamesh.files.length} original settings files. `+(p.wadamesh.files.length?'Saved files require offline copyback to the same device/storage layout. ':'Add meshcomod or prefs for UI and Wi-Fi preferences unavailable over USB. ')+`${p.wadamesh.filesExcluded} selected files excluded.`;
 }
-function downloadSettingsBackup(result,label='Backup'){
+function showSettingsBackup(result,label){
   const {archive,filename,json,coverage}=result,repairNote=contactNameRepairNote(archive.payload);
-  download(filename,json,'application/json');
   $('backup-json').value=json;$('backup-json-view').hidden=false;
   $('backup-summary').textContent=`${label} verified. Download requested: ${filename}. ${coverage.summaryText}${repairNote} ${coverage.notIncludedText} Keep it private.`;
   notice(`${label} ready.${repairNote} Keep the JSON private.`);
+}
+function downloadSettingsBackup(result,label='Backup'){
+  download(result.filename,result.json,'application/json');
+  showSettingsBackup(result,label);
+}
+async function downloadBluetoothSettingsBackup(result,assertCurrent=()=>{}){
+  assertCurrent();
+  const requested=appleMobile&&await requestLocalBackupDownload(result.filename,result.json);
+  assertCurrent();
+  if(requested)showSettingsBackup(result,'Bluetooth backup');
+  else downloadSettingsBackup(result,'Bluetooth backup');
 }
 function saveWadameshBackup(archive,{port=null,downloadFile=true}={}) {
   verifyBackup(archive);
@@ -2619,7 +2653,7 @@ async function ensureBackup() {
       }
     }
     if(result){
-      if(!backup)saveUpdateBackup(result,assertCurrent,'Bluetooth backup');
+      if(!backup)await downloadBluetoothSettingsBackup(result,assertCurrent);
       bluetooth.pendingBackup=null;
       bluetooth.backup=result;state.backup={...result,port};
       bluetoothStatus(bluetooth);

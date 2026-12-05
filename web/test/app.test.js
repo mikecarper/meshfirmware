@@ -102,7 +102,8 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   Object.assign(context,{loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
-    clearPreparedWirelessUpdate:async()=>{},warmWirelessUpdatePage:async()=>false});
+    clearPreparedWirelessUpdate:async()=>{},warmWirelessUpdatePage:async()=>false,
+    prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
   Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
   context.petPanel=()=>({controls(){}});
@@ -3715,9 +3716,15 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   };
   ui.context.verifyBackup=archive=>archive.payload;
   ui.context.choose=async()=>assert.fail('Successful backup should not prompt');
+  ui.context.requestLocalBackupDownload=async(name,json)=>{
+    assert.match(name,/^mc\.config_backup\.bluetooth\./);
+    ui.downloads.push({name,json});
+    ui.events.push('local backup download');
+    return true;
+  };
   ui.context.savePreparedWirelessUpdate=async(record,bytes)=>{saved.push({record,bytes});return true;};
   await ui.elements.get('update-firmware').onclick();
-  assert.deepEqual(ui.events,['backup','download','start ota']);
+  assert.deepEqual(ui.events,['backup','local backup download','download','start ota']);
   assert.equal(ui.downloads.length,1);
   assert.equal(JSON.parse(ui.downloads[0].json).payload.publicKey,publicKey);
   assert.equal(ui.elements.get('update-firmware').textContent,'Select Bluetooth bootloader');
@@ -3725,10 +3732,16 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   assert.equal(saved[0].record.publicKey,publicKey);
   assert.equal(saved[1].record.dfuRequested,true);
   assert.doesNotMatch(JSON.stringify(saved[0].record),/private-test-value/);
+  ui.context.File=File;
+  ui.context.navigator.canShare=()=>true;
+  const shared=[];
+  ui.context.navigator.share=async({files})=>{for(const file of files)shared.push(await file.text());};
+  await ui.elements.get('save-bluetooth-update-backup').onclick();
+  assert.deepEqual(shared,[ui.downloads[0].json]);
   const updating=ui.elements.get('update-firmware').onclick();
   assert.equal(ui.events.at(-1),'chooser');
   await updating;
-  assert.deepEqual(ui.events,['backup','download','start ota','chooser','confirm','transfer']);
+  assert.deepEqual(ui.events,['backup','local backup download','download','start ota','chooser','confirm','transfer']);
   assert.equal(ui.elements.get('reconnect-wireless').hidden,false);
   assert.equal(ui.elements.get('dismiss-wireless').textContent,'Done');
   ui.elements.get('dismiss-wireless').onclick();
@@ -3758,7 +3771,7 @@ test('the Bluetooth update button falls back to Nordic handoff and keeps the bac
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
   assert.deepEqual(ui.events,['download','start ota','Nordic handoff','chooser','confirm']);
   assert.equal(captures,1);assert.equal(session.backup,retained);
-  ui.elements.get('save-bluetooth-update-backup').onclick();
+  await ui.elements.get('save-bluetooth-update-backup').onclick();
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json,retained.json]);
 });
 

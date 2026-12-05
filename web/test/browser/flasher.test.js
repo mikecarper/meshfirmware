@@ -310,6 +310,45 @@ test('the prepared update page can reload on a hotspot with no internet',async t
   assert.equal(await page.locator('body').textContent(),'Update page ready');
 });
 
+test('a phone backup downloads automatically as a one-time browser-local attachment',async t=>{
+  const worker=await readFile(new URL('wireless-update-sw.js',dist));
+  const client=await readFile(new URL('../../src/local-backup-download.js',import.meta.url));
+  const requests=[];
+  const server=createServer((request,response)=>{
+    const route=new URL(request.url,'http://localhost').pathname;
+    requests.push(route);
+    if(route==='/meshfirmware/wireless-update-sw.js'){
+      response.writeHead(200,{'Content-Type':'text/javascript'}).end(worker);
+    }else if(route==='/meshfirmware/fixture-backup.js'){
+      response.writeHead(200,{'Content-Type':'text/javascript'}).end(client);
+    }else if(route==='/meshfirmware/'){
+      response.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><body>Flasher</body>');
+    }else response.writeHead(404).end();
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+  const context=await browser.newContext(),page=await context.newPage();
+  t.after(()=>context.close());
+  await page.goto(`http://127.0.0.1:${server.address().port}/meshfirmware/`);
+  const name='mc.config_backup.bluetooth.2026-12-05T01-00-00-000Z.json';
+  const json=JSON.stringify({payload:{privateKey:'fixture-only-identity',name:'Test ž'}});
+  const pending=page.waitForEvent('download',{timeout:8000});
+  const started=await page.evaluate(async({name,json})=>{
+    const {requestLocalBackupDownload}=await import('./fixture-backup.js');
+    return requestLocalBackupDownload(name,json);
+  },{name,json});
+  const file=await pending;
+  assert.equal(started,true);
+  assert.equal(file.suggestedFilename(),name);
+  assert.equal(await readFile(await file.path(),'utf8'),json);
+  assert.deepEqual(await page.evaluate(()=>caches.keys()),[]);
+  const handle=await page.locator('iframe').getAttribute('src');
+  const otherTab=await context.newPage();
+  const replay=await otherTab.goto(handle+'?replay=1');
+  assert.equal(replay.status(),404);
+  assert.ok(requests.every(route=>!route.includes('.settings-backup')));
+});
+
 test('the flasher generates and exports a MeshCore identity locally', async t => {
   const {page, verifyTraffic} = await openSite(t);
   await visit(page);
