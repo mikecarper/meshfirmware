@@ -77,9 +77,10 @@ Bluefy** to open the current page in the installed app, or **Get Bluefy** to
 open its [App Store listing](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055).
 On Android, use **Chrome**. **Update Firmware** can connect to the running
 Companion, suggest its matching build, download its settings backup, and
-prepare the verified firmware file. It requests Bluetooth update mode when the running firmware
-exposes Nordic Secure Buttonless DFU. Otherwise, follow the radio's update-mode
-instructions. Then tap **Select Bluetooth bootloader** to open the chooser.
+prepare the verified firmware file. The flasher sends `start ota` to compatible
+nRF52 Companion builds, or uses the Nordic Secure Buttonless DFU service when
+available. Older builds may require manual entry into update mode. Tap **Select
+Bluetooth bootloader** to open the chooser.
 Choose the exact **Hardware**, **Update**, and an nRF52 application build.
 If the running Companion is connected by Bluetooth, use **Prepare Bluetooth
 update** to back up its settings first. Put the radio in Bluetooth DFU mode,

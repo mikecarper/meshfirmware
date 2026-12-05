@@ -3695,43 +3695,57 @@ test('Bluefy updates the selected verified application without Web Serial or a r
   assert.match(ui.elements.get('notice').textContent,/transfer complete.*reconnect/i);
 });
 
-test('Update Firmware prepares Bluetooth once, opens the chooser on the next tap, and leaves verification optional',async()=>{
+test('Update Firmware downloads the backup, sends start ota, and leaves verification optional',async()=>{
   const ui=await wirelessUpdateWorkbench();
   const publicKey='11'.repeat(32),saved=[];
   const session={device:{role:'companion',model:'Heltec T096',version:'1.17.0',publicKey},backup:null,link:{connected:true,
     async enterSecureDfu(){ui.events.push('enter-update-mode');this.connected=false;return true;}}};
   ui.context.session=session;
   ui.evaluate('state.bluetooth=session;controls();');
-  ui.context.MeshCore=class{async backup(){ui.events.push('backup');return {payload:{role:'companion',publicKey,privateKey:'private-test-value'}};}};
+  ui.context.MeshCore=class{
+    async backup(){ui.events.push('backup');return {payload:{role:'companion',publicKey,privateKey:'private-test-value'}};}
+    async cli(command){
+      assert.equal(ui.downloads.length,1);
+      assert.equal(command,'start ota');
+      assert.ok(saved[0].bytes.length);
+      ui.events.push(command);
+      session.link.connected=false;
+      return 'OK - Bluetooth DFU scheduled';
+    }
+  };
   ui.context.verifyBackup=archive=>archive.payload;
   ui.context.choose=async()=>assert.fail('Successful backup should not prompt');
   ui.context.savePreparedWirelessUpdate=async(record,bytes)=>{saved.push({record,bytes});return true;};
   await ui.elements.get('update-firmware').onclick();
-  assert.deepEqual(ui.events,['backup','download','enter-update-mode']);
+  assert.deepEqual(ui.events,['backup','download','start ota']);
   assert.equal(ui.downloads.length,1);
   assert.equal(JSON.parse(ui.downloads[0].json).payload.publicKey,publicKey);
   assert.equal(ui.elements.get('update-firmware').textContent,'Select Bluetooth bootloader');
   assert.ok(saved[0].bytes.length);
   assert.equal(saved[0].record.publicKey,publicKey);
+  assert.equal(saved[1].record.dfuRequested,true);
   assert.doesNotMatch(JSON.stringify(saved[0].record),/private-test-value/);
   const updating=ui.elements.get('update-firmware').onclick();
   assert.equal(ui.events.at(-1),'chooser');
   await updating;
-  assert.deepEqual(ui.events,['backup','download','enter-update-mode','chooser','confirm','transfer']);
+  assert.deepEqual(ui.events,['backup','download','start ota','chooser','confirm','transfer']);
   assert.equal(ui.elements.get('reconnect-wireless').hidden,false);
   assert.equal(ui.elements.get('dismiss-wireless').textContent,'Done');
   ui.elements.get('dismiss-wireless').onclick();
   assert.equal(ui.elements.get('reconnect-wireless').hidden,true);
 });
 
-test('cancelling Bluetooth update review retains the backup without approving a transfer',async()=>{
+test('the Bluetooth update button falls back to Nordic handoff and keeps the backup after cancelling flash',async()=>{
   const ui=await wirelessUpdateWorkbench({approve:false});
   const publicKey='11'.repeat(32);
-  const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey},backup:null};
+  const session={link:{connected:true,async enterSecureDfu(){ui.events.push('Nordic handoff');return true;}},device:{role:'companion',model:'Heltec T096',publicKey},backup:null};
   ui.context.session=session;
   ui.evaluate('state.bluetooth=session;controls();');
   let captures=0;
-  ui.context.MeshCore=class{async backup(){captures++;return {payload:{role:'companion',publicKey}};}};
+  ui.context.MeshCore=class{
+    async backup(){captures++;return {payload:{role:'companion',publicKey}};}
+    async cli(command){assert.equal(command,'start ota');ui.events.push(command);return 'Unknown command';}
+  };
   ui.context.verifyBackup=archive=>archive.payload;
   ui.context.choose=async()=>assert.fail('Successful backup should not prompt');
   await ui.elements.get('flash-secure-bluetooth').onclick();
@@ -3739,11 +3753,13 @@ test('cancelling Bluetooth update review retains the backup without approving a 
   assert.ok(retained?.json);
   assert.equal(session.pendingBackup,null);
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
-  assert.deepEqual(ui.events,[]);
+  assert.deepEqual(ui.events,['download','start ota','Nordic handoff']);
   await ui.elements.get('flash-secure-bluetooth').onclick();
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
-  assert.deepEqual(ui.events,['chooser','download','confirm']);
+  assert.deepEqual(ui.events,['download','start ota','Nordic handoff','chooser','confirm']);
   assert.equal(captures,1);assert.equal(session.backup,retained);
+  ui.elements.get('save-bluetooth-update-backup').onclick();
+  assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json,retained.json]);
 });
 
 test('declining a Bluetooth update after backup failure leaves the radio in application mode',async()=>{

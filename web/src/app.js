@@ -1165,7 +1165,13 @@ function confirm(title, detail, warning, action, {espSlots=null,detailLines=fals
   state.nextDialogAction=$('confirm-submit');updateNextAction();
   return new Promise(resolve => dialog.addEventListener('close',() => {const selection=espSlots?confirmSlotSelection(espSlots):null;const accepted=dialog.returnValue==='confirm'&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&(action!=='SAME DEVICE'||!!port)&&(!espSlots||!!selection);if(accepted&&espSlots)espSlots.selection=selection;renderConfirmSlots(null);state.nextDialogAction=null;updateNextAction();resolve(accepted);},{once:true}));
 }
-function download(name, bytes, type = 'application/octet-stream') { const url = URL.createObjectURL(new Blob([bytes],{type})); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url),30000); }
+function download(name, bytes, type = 'application/octet-stream') {
+  const url=URL.createObjectURL(new Blob([bytes],{type})),link=document.createElement('a');
+  link.href=url;link.download=name;link.hidden=true;
+  document.body.append(link);
+  try{link.click();}
+  finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+}
 function choose(title,detail,buttons,{backupJson=null,backupDetails=''}={}) {
   $('question-title').textContent=title;$('question-detail').textContent=backupJson?'':detail;$('question-detail').hidden=!!backupJson;
   $('question-backup-title').hidden=!backupJson;$('question-title').hidden=!!backupJson;
@@ -1317,10 +1323,15 @@ function updateBluetoothControls(){
   const wireless = selectedSecureBleItem();
   $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless;
   $('flash-secure-bluetooth').disabled ||= !wireless;
+  $('save-bluetooth-update-backup').hidden=!wireless||!session?.backup||bluetoothBoard()?.hardware!==wireless.hardware;
   if(wireless){
-    const needsBackup=bluetoothUpdateNeedsBackup(wireless);
-    $('flash-secure-bluetooth').textContent=needsBackup?'Prepare Bluetooth update':'Update over Bluetooth';
-    $('secure-bluetooth-hint').textContent=needsBackup?'Back up the connected Companion before switching to Bluetooth DFU.':bluetoothDfuInstruction(wireless.bootloaderInfo);
+    const handoff=wirelessDraftMatches('bluetooth',wireless)&&state.wirelessDraft.phase==='handoff';
+    $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':'Update over Bluetooth';
+    $('secure-bluetooth-hint').textContent=handoff&&state.wirelessDfuRequested
+      ?`Select ${wireless.bootloaderInfo.deviceName} when it appears.`
+      :!handoff&&connected&&session.device.role==='companion'
+        ?'Downloads a settings backup and requests Bluetooth update mode.'
+        :bluetoothDfuInstruction(wireless.bootloaderInfo);
   }
   updateWifiCompanionControls();
   updateWirelessControls();
@@ -1353,7 +1364,17 @@ async function inspectBluetoothUpdate(item,device){
   return {pkg,bytes,digest,packet:prepareUnsignedSecureDfu(pkg,secureBleTarget(item.bootloaderInfo))};
 }
 
-async function updateOverSecureBluetooth({guided=false}={}) {
+async function requestBluetoothDfu(session){
+  const command='start ota';
+  log('Bluetooth command sent: '+command);
+  try{
+    const reply=await new MeshCore(session.link,{timeoutMs:3500}).cli(command);
+    if(/^OK - Bluetooth DFU scheduled$/i.test(commonCliReplyState(reply,command).text))return true;
+  }catch{/* Older Companion builds may reject the local CLI command. */}
+  return session.link.connected&&(await session.link.enterSecureDfu?.()||false);
+}
+
+async function updateOverSecureBluetooth() {
   const item = selectedSecureBleItem();
   if (!item) fail('Choose the exact hardware and an nRF52 application under Update.');
   const target = secureBleTarget(item.bootloaderInfo);
@@ -1361,7 +1382,7 @@ async function updateOverSecureBluetooth({guided=false}={}) {
   const prepared=wirelessDraftMatches('bluetooth',item)?state.wirelessDraft:null;
   if(session?.link.connected&&prepared?.publicKey&&session.device.publicKey!==prepared.publicKey)
     fail('The prepared update belongs to a different radio. Reconnect that radio or discard the prepared update.');
-  const preparing=guided&&session?.link.connected&&!prepared;
+  const preparing=session?.link.connected&&session.device.role==='companion'&&!prepared;
   const offlinePage=preparing?warmWirelessUpdatePage():null;
   if(bluetoothUpdateNeedsBackup(item)){
     const assertCurrent=()=>{
@@ -1373,21 +1394,22 @@ async function updateOverSecureBluetooth({guided=false}={}) {
     if(result)session.backup=result;
     session.reviewedUpdate=item;
     bluetoothStatus(session);
-    if(!guided){
-      notice(`Put the same radio into Bluetooth DFU mode, then choose Update over Bluetooth and select ${target.deviceName}.`);
-      return;
-    }
   }
   if(preparing){
     const {bytes,digest}=await inspectBluetoothUpdate(item,session.device);
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
     const draft={...wirelessDraftFor('bluetooth',item,session.device,'handoff',digest),backupSaved:!!session.backup};
+    state.wirelessDfuRequested=false;
     const saved=await rememberWirelessUpdate(draft,bytes);
     if(saved)await offlinePage;
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
-    state.wirelessDfuRequested=await session.link.enterSecureDfu?.()||false;
-    notice(state.wirelessDfuRequested?`Bluetooth update mode requested. Select ${target.deviceName} when it appears.`:
-      'Firmware checked. '+bluetoothDfuInstruction(item.bootloaderInfo));
+    progress(1,session.backup?'Settings backup download requested. Starting Bluetooth update mode…':'Starting Bluetooth update mode…');
+    state.wirelessDfuRequested=await requestBluetoothDfu(session);
+    if(state.wirelessDfuRequested)await rememberWirelessUpdate({...draft,dfuRequested:true});
+    const detail=state.wirelessDfuRequested?`Select ${target.deviceName} when it appears.`:
+      bluetoothDfuInstruction(item.bootloaderInfo);
+    progress(1,session.backup?'Settings backup download requested.':detail);
+    notice(detail);
     return;
   }
   // iOS requires the Bluetooth chooser to open directly from the button click.
@@ -1418,6 +1440,11 @@ async function updateOverSecureBluetooth({guided=false}={}) {
   notice('Bluetooth transfer complete. Reconnect to the running radio to check its version.');
 }
 $('flash-secure-bluetooth').onclick = () => operation(updateOverSecureBluetooth,{scrollNextStep:false});
+$('save-bluetooth-update-backup').onclick=()=>{
+  const item=selectedSecureBleItem(),session=state.bluetooth;
+  if(!state.busy&&item&&session?.backup&&bluetoothBoard()?.hardware===item.hardware)
+    downloadSettingsBackup(session.backup,'Bluetooth backup');
+};
 function bluetoothUpdateItem(){
   const session=state.bluetooth,board=bluetoothNrfCompanion();
   if(!session?.link.connected||!board||
@@ -1813,6 +1840,7 @@ async function restoreWirelessUpdate(){
     }catch{return;}
   }
   state.wirelessDraft=update;state.wirelessImage=bytes||null;
+  state.wirelessDfuRequested=update.method==='bluetooth'&&update.dfuRequested===true;
   updateWifiCompanionControls();updateWirelessControls();
 }
 
@@ -1841,7 +1869,7 @@ async function updateFirmware(){
     return;
   }
   if(state.wirelessDraft?.method==='bluetooth'&&state.wirelessDraft.phase==='handoff'&&selectedSecureBleItem())
-    return updateOverSecureBluetooth({guided:true});
+    return updateOverSecureBluetooth();
   if(!state.port&&!state.bluetooth?.link.connected){
     const session=await connectBluetoothRadio();
     if(!session||session===chooserCancelled)return chooserCancelled;
@@ -1858,7 +1886,7 @@ async function updateFirmware(){
     $('wifi-companion-update').scrollIntoView?.({block:'nearest'});
     return;
   }
-  if(selectedSecureBleItem()&&state.bluetooth?.link.connected)return updateOverSecureBluetooth({guided:true});
+  if(selectedSecureBleItem()&&state.bluetooth?.link.connected)return updateOverSecureBluetooth();
   fail('Choose a wireless update build for this radio. Wi-Fi requires a Keymind Full Companion build.');
 }
 
