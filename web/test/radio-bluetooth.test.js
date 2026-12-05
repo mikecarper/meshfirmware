@@ -6,6 +6,7 @@ import { detectMeshtasticBluetooth } from '../src/meshtastic.js';
 
 const meshCore = ['6e400001-b5a3-f393-e0a9-e50e24dcca9e', '6e400002-b5a3-f393-e0a9-e50e24dcca9e', '6e400003-b5a3-f393-e0a9-e50e24dcca9e'];
 const meshtastic = ['6ba1b218-15a8-461f-9fa8-5dcae273eafd', 'f75c76d2-129e-4dad-a1dd-7866124401e7', '2c55e69e-4993-11ed-b878-0242ac120002'];
+const secureDfuService = '0000fe59-0000-1000-8000-00805f9b34fb';
 const hex = value => Uint8Array.from(Buffer.from(value, 'hex'));
 const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -37,9 +38,32 @@ test('chooser includes both radio services and grants both for a MeshCore name m
   const device={};
   assert.equal(await chooseBluetoothRadio({async requestDevice(options){
     assert.deepEqual(options.filters,[{services:[meshCore[0]]},{services:[meshtastic[0]]},{namePrefix:'MeshCore'}]);
-    assert.deepEqual(options.optionalServices,[meshCore[0],meshtastic[0]]);
+    assert.deepEqual(options.optionalServices,[meshCore[0],meshtastic[0],secureDfuService]);
     return device;
   }}),device);
+});
+
+test('only a supported Secure DFU application characteristic requests the bootloader',async()=>{
+  const radio=peripheral(meshCore),link=new RadioBluetoothLink(radio.device);
+  await link.open();
+  const writes=[];
+  assert.equal(await link.enterSecureDfu(),false);
+  const control=Object.assign(new EventTarget(),{
+    properties:{write:true,indicate:true},
+    async startNotifications(){},
+    async writeValueWithResponse(bytes){
+      writes.push([...bytes]);
+      control.value=view(Uint8Array.of(0x20,1,1));
+      control.dispatchEvent(new Event('characteristicvaluechanged'));
+    },
+  });
+  radio.device.gatt.getPrimaryService=async uuid=>{
+    assert.equal(uuid,secureDfuService);
+    return {async getCharacteristic(id){assert.equal(id,'8ec90004-f315-4f60-9fb8-838830daea50');return control;}};
+  };
+  assert.equal(await link.enterSecureDfu(),true);
+  assert.deepEqual(writes,[[1]]);
+  link.close();
 });
 
 test('BLE-only Companion identifies and creates a verified web backup without USB framing or draining messages',async()=>{

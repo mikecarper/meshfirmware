@@ -9,11 +9,13 @@ const meshtastic = {
   read: '2c55e69e-4993-11ed-b878-0242ac120002',
 };
 const services = [meshCore.service, meshtastic.service];
+const secureDfuService = '0000fe59-0000-1000-8000-00805f9b34fb';
+const buttonlessDfu = ['8ec90004-f315-4f60-9fb8-838830daea50', '8ec90003-f315-4f60-9fb8-838830daea50'];
 
 export function chooseBluetoothRadio(bluetooth) {
   return bluetooth.requestDevice({
     filters: [...services.map(service => ({ services: [service] })), { namePrefix: 'MeshCore' }],
-    optionalServices: services,
+    optionalServices: [...services, secureDfuService],
   });
 }
 
@@ -94,6 +96,42 @@ export class RadioBluetoothLink {
 
   assertConnected() {
     if (this.closed || !this.device.gatt?.connected) throw this.error || new Error('Reconnect the radio over Bluetooth.');
+  }
+
+  async enterSecureDfu() {
+    this.assertConnected();
+    const deadline = action => bounded(action, 4000, 'Bluetooth update mode did not answer.');
+    let service;
+    try { service = await deadline(this.device.gatt.getPrimaryService(secureDfuService)); }
+    catch { return false; }
+    for (const uuid of buttonlessDfu) {
+      let characteristic;
+      try { characteristic = await deadline(service.getCharacteristic(uuid)); }
+      catch { continue; }
+      const write = characteristic.writeValueWithResponse || characteristic.writeValue;
+      if (!write || !characteristic.properties?.write || !characteristic.properties?.indicate) continue;
+      let notified, disconnected;
+      try {
+        await deadline(characteristic.startNotifications());
+        this.assertConnected();
+        const reply = new Promise(resolve => {
+          notified = ({target}) => {
+            const value = target.value;
+            if (value?.byteLength === 3 && value.getUint8(0) === 0x20 && value.getUint8(1) === 1) resolve(value.getUint8(2) === 1);
+          };
+          disconnected = () => resolve(true); // The DFU chooser independently checks the new service.
+          characteristic.addEventListener('characteristicvaluechanged', notified);
+          this.device.addEventListener('gattserverdisconnected', disconnected);
+        });
+        await deadline(Promise.race([write.call(characteristic, Uint8Array.of(1)), reply]));
+        return await deadline(reply);
+      } catch { return !this.connected; }
+      finally {
+        if (notified) characteristic.removeEventListener('characteristicvaluechanged', notified);
+        if (disconnected) this.device.removeEventListener('gattserverdisconnected', disconnected);
+      }
+    }
+    return false;
   }
 
   async writeFrame(frame) {

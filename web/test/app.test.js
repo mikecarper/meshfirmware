@@ -101,6 +101,8 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.isSharedPagerModel=isSharedPagerModel;
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
+  Object.assign(context,{loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
+    clearPreparedWirelessUpdate:async()=>{},warmWirelessUpdatePage:async()=>false});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
   Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
   context.petPanel=()=>({controls(){}});
@@ -2919,15 +2921,15 @@ test('downgrade can prepare and continue after the ordinary FLASH warning acknow
   let warnings=[];ui.context.confirm=async(title,_detail,warning,token)=>{assert.equal(title,'Write this firmware?');assert.equal(token,'FLASH');warnings.push(warning);return false;};ui.context.flashNrf=async()=>ui.calls.push('mock-write');await ui.elements.get('flash').onclick();assert.match(warnings[0],/downgrade/i);assert.match(warnings[0],/v1\.18\.0\.2/);assert.match(warnings[0],/v1\.17\.0/);assert.ok(!ui.calls.includes('mock-write'));
   ui.context.confirm=async(_title,_detail,warning,token)=>{assert.equal(token,'FLASH');assert.match(warning,/downgrade/i);return true;};await ui.elements.get('flash').onclick();assert.ok(ui.calls.includes('mock-write'));assert.equal(ui.evaluate('state.verification.version'),'v1.17.0');
 });
-test('default backup flow validates the archive and explicitly continues from its popup before ROM entry',async()=>{
+test('the default USB update downloads its validated backup before ROM entry',async()=>{
   const ui=workbench();serialMock(ui);ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage({name:'app.bin',architecture:'esp32'});ui.evaluate('state.port=selectedPort;state.pkg=pkg;');ui.elements.get('backup-role').value='auto';
-  ui.context.choose=async title=>{ui.calls.push(title);return title.startsWith('Back up')?'backup':'continue';};
+  ui.context.choose=async()=>assert.fail('A successful backup needs no prompt');
   ui.context.detectMeshCore=async()=>({role:'companion',publicKey:'11'.repeat(32),model:'test',name:'test'});
   ui.context.MeshCore=class{async backup(){ui.calls.push('backup');return {payload:{role:'companion'}};}};
   ui.context.exportNativeBackup=async()=>({schema:'native'});ui.context.download=()=>ui.calls.push('download');
   ui.context.EspSession=class{async connect(){ui.calls.push('enter-rom');return {chip:'ESP32-S3',mac:'aa:bb:cc:dd:ee:ff',flashBytes:4<<20};}async prepare(){return {addresses:[0x10000],sha256:ui.context.pkg.sha256};}async close(){}};
   await ui.elements.get('prepare').onclick();
-  assert.ok(ui.calls.indexOf('backup')<ui.calls.indexOf('enter-rom'));assert.ok(ui.calls.indexOf('Save settings backup?')<ui.calls.indexOf('enter-rom'));assert.equal(ui.evaluate('state.plan.sha256'),ui.context.pkg.sha256);
+  assert.ok(ui.calls.indexOf('backup')<ui.calls.indexOf('download'));assert.ok(ui.calls.indexOf('download')<ui.calls.indexOf('enter-rom'));assert.equal(ui.evaluate('state.plan.sha256'),ui.context.pkg.sha256);
 });
 
 async function backupJsonWorkbench(){
@@ -2958,17 +2960,12 @@ async function connectedRepeaterBackupWorkbench(){
     ui.evaluate('state.pkg=pkg;state.generation++;');
     await ui.evaluate('ensureBackup()');
   };
-  ui.context.choose=async title=>{
-    assert.equal(title,'Save settings backup?');
-    ui.calls.push('save-prompt');
-    assert.equal(ui.downloads.length,0);
-    return 'save';
-  };
+  ui.context.choose=async()=>assert.fail('A successful backup needs no prompt');
   ui.evaluate('state.items=inventory;filterCatalog();');
   return {...ui,archive:{payload:{role:'common-cli',publicKey}}};
 }
 
-test('USB detection stages the repeater settings and a Review click reuses the completed backup',async()=>{
+test('USB detection stages the repeater settings and Update Firmware saves that backup without a prompt',async()=>{
   const ui=await connectedRepeaterBackupWorkbench();let finishCapture;
   ui.context.backupCommonCli=async(_link,report)=>{
     ui.calls.push('read-backup');
@@ -2986,14 +2983,14 @@ test('USB detection stages the repeater settings and a Review click reuses the c
   assert.equal(ui.elements.get('flash').disabled,false);
   assert.equal(ui.elements.get('backup-json').value,'');
   assert.equal(ui.downloads.length,0);
-  const review=ui.elements.get('flash').onclick();
+  const review=ui.elements.get('update-firmware').onclick();
   assert.equal(ui.elements.get('progress-label').textContent,'Review queued · Reading · Node name…');
   assert.equal(ui.elements.get('flash').disabled,true);
   assert.ok(!ui.calls.includes('load-firmware'));
   finishCapture();await connection;await review;
   assert.equal(ui.calls.filter(call=>call==='read-backup').length,1);
   assert.equal(ui.calls.filter(call=>call==='identify').length,1);
-  assert.deepEqual(ui.calls.slice(-3),['close','load-firmware','save-prompt']);
+  assert.deepEqual(ui.calls.slice(-3),['read-backup','close','load-firmware']);
   assert.equal(ui.downloads.length,1);
   assert.ok(!ui.stored.some(([,value])=>value.includes(ui.sentinel)));
 });
@@ -3021,28 +3018,24 @@ test('a failed early settings read retries on Review and a disconnected device c
   }
 });
 
-test('cancelling a USB update keeps the captured backup for the next review without downloading or resetting',async()=>{
+test('cancelling final USB review keeps the automatically downloaded backup',async()=>{
   const ui=await connectedRepeaterBackupWorkbench();let reads=0;
   ui.context.backupCommonCli=async()=>{reads++;return ui.archive;};
   await ui.elements.get('select-port').onclick();
   const captured=ui.evaluate('state.backup');
   assert.ok(captured?.json);
-  ui.context.choose=async()=> 'stop';
+  const prepare=ui.context.prepareSelectedFirmware;
+  ui.context.prepareSelectedFirmware=async()=>{await prepare();ui.evaluate('state.plan={};');};
+  ui.context.flashPreparedFirmware=async()=>{ui.calls.push('final-review-cancelled');return false;};
   ui.context.touch1200=async()=>assert.fail('Cancelling must not reset the radio');
   ui.context.flashNrf=async()=>assert.fail('Cancelling must not flash the radio');
   await ui.elements.get('flash').onclick();
   assert.equal(ui.evaluate('state.backup'),captured);
-  assert.equal(ui.evaluate('state.backupApproved'),null);
-  assert.equal(ui.evaluate('state.plan'),null);
-  assert.equal(ui.downloads.length,0);
-  assert.equal(ui.elements.get('backup-json').value,'');
-  assert.match(ui.elements.get('notice').textContent,/Update cancelled.*backup kept in this tab/);
-  assert.equal(ui.elements.get('notice').classList.contains('error'),false);
-  ui.context.choose=async()=> 'save';
-  await ui.elements.get('flash').onclick();
   assert.equal(reads,1);
   assert.equal(ui.downloads.length,1);
   assert.equal(ui.downloads[0].json,captured.json);
+  assert.equal(ui.elements.get('backup-json').value,captured.json);
+  assert.ok(ui.calls.includes('final-review-cancelled'));
 });
 
 test('validated backup JSON is byte-identical to its download, kept as safe text and never automatically copied or persisted',async()=>{
@@ -3142,9 +3135,9 @@ test('backup prompts hide verbose details and clear their JSON when closed witho
 });
 
 
-test('automatic backup asks before downloading and only saves a file on request',async()=>{
+test('fresh install backup asks before downloading and only saves a file on request',async()=>{
   for(const choice of ['save','continue']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;state.installMode="install";');
     ui.context.navigator.clipboard={writeText:async()=>assert.fail('Unexpected clipboard write')};
     ui.context.choose=async(title,detail,buttons,options)=>{
       assert.equal(title,'Save settings backup?');assert.match(detail,/Keep the file private/);
@@ -3188,20 +3181,27 @@ test('bootloader replacements save the verified backup before reset even with a 
 
 test('a device disconnect or firmware change during the backup window cannot approve preparation',async()=>{
   for(const change of ['disconnect','firmware']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;state.installMode="install";');
     ui.context.choose=async()=>{if(change==='disconnect')ui.serialEvents.disconnect({port:ui.port});else ui.evaluate('state.pkg={...state.pkg,sha256:"different"};');return 'continue';};
     await assert.rejects(ui.evaluate('ensureBackup();'),/changed while the backup window was open/);
     assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
   }
 });
 
-test('Continue displays exact uncaptured values and failed reads without a blanket partial warning or another prompt',async()=>{
+test('routine update downloads the backup and displays exact uncaptured values and failed reads',async()=>{
   const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
   ui.native.payload.sections={usb_logging:{state:'error',command:'get usb.logging'},radio_rxgain:{state:'unsupported',command:'get radio.rxgain'}};
-  ui.context.backupSummary=()=>({complete:false,privateIdentity:false,reasons:['Unsupported query']});ui.context.choose=async(_title,_detail,_buttons,options)=>{assert.match(options.backupDetails,/USB logging preference/);assert.match(options.backupDetails,/RX gain/);assert.match(options.backupDetails,/read failed/i);assert.doesNotMatch(options.backupDetails,/partial backup|incomplete backup|automatic restore is unavailable|not protected/i);return 'continue';};
+  ui.context.backupSummary=()=>({complete:false,privateIdentity:false,reasons:['Unsupported query']});
+  ui.context.choose=async()=>assert.fail('A routine update should save the backup without prompting');
   ui.context.confirm=async()=>{throw Error('Coverage details must not require another typed prompt');};
   await ui.evaluate('ensureBackup();');assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
-  assert.match(ui.elements.get('backup-summary').textContent,/No backup file was saved/);assert.doesNotMatch(ui.elements.get('backup-summary').textContent,/Partial backup/);assert.ok(!ui.elements.get('backup-summary').textContent.includes(ui.sentinel));
+  const summary=ui.elements.get('backup-summary').textContent;
+  assert.equal(ui.downloads.length,1);
+  assert.match(summary,/USB logging preference/);
+  assert.match(summary,/RX gain/);
+  assert.match(summary,/read failed/i);
+  assert.doesNotMatch(summary,/partial backup|incomplete backup|automatic restore is unavailable|not protected/i);
+  assert.ok(!summary.includes(ui.sentinel));
 });
 
 test('friendly coverage copy does not alter conservative archive metadata or grant flash permission',async()=>{
@@ -3220,7 +3220,7 @@ test('a real capture or checksum failure still requires explicit no-backup appro
 
 test('Stop or Escape on either complete or partial backup prevents preparation and device reset',async()=>{
   for(const complete of [true,false])for(const answer of ['stop','cancel']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;');
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'esp32'});ui.evaluate('state.pkg=pkg;state.installMode="install";');
     ui.context.backupSummary=()=>({complete,privateIdentity:true,reasons:[]});ui.context.choose=async()=>answer;ui.context.confirm=async()=>{throw Error('Stop must not open another confirmation');};
     await assert.rejects(ui.evaluate('ensureBackup();'),{code:'BACKUP_REVIEW_CANCELLED'});
     assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['open','capture-backup','close']);
@@ -3230,9 +3230,9 @@ test('Stop or Escape on either complete or partial backup prevents preparation a
   }
 });
 
-test('nRF52 backup Continue enters DFU once and all cancel options stop before reset',async()=>{
+test('nRF52 fresh install backup Continue enters DFU once and all cancel options stop before reset',async()=>{
   for(const answer of ['continue','stop','cancel','save-stop']){
-    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'nrf52',kind:'application'});ui.evaluate('state.pkg=pkg;state.device.architecture="nrf52";state.portLabelEvidence={port:state.port,device:state.device};');ui.elements.get('transport-mode').value='nrf52';
+    const ui=await backupJsonWorkbench();ui.context.pkg=fakePackage({architecture:'nrf52',kind:'application'});ui.evaluate('state.pkg=pkg;state.installMode="install";state.device.architecture="nrf52";state.portLabelEvidence={port:state.port,device:state.device};');ui.elements.get('transport-mode').value='nrf52';
     ui.context.backupSummary=()=>({complete:false,privateIdentity:true,reasons:[]});
     ui.context.choose=async(title,_detail,buttons,options)=>{assert.equal(title,'Save settings backup?');assert.deepEqual(Array.from(buttons,pair=>Array.from(pair)),[['stop','Cancel update'],['continue','Continue without saving'],['save-stop','Save backup & cancel update'],['save','Save backup & continue']]);assert.match(options.backupDetails,/Not backed up:/);assert.doesNotMatch(options.backupDetails,/partial backup/i);return answer;};
     ui.context.confirm=async()=>{throw Error('nRF52 DFU entry must not ask for another typed confirmation');};
@@ -3620,7 +3620,7 @@ test('Bluetooth update downloads reject missing digest proof and destructive app
 });
 
 async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,approve=true,corruptDownload=false,missingDigest=false,changeSelection=false,desktopPlatform}={}) {
-  const events=[], payload=new Uint8Array(64), vector=new DataView(payload.buffer);
+  const events=[], downloads=[], payload=new Uint8Array(64), vector=new DataView(payload.buffer);
   vector.setUint32(0,0x20020000,true);
   vector.setUint32(4,0x26009,true);
   const init=new Uint8Array(14), header=new DataView(init.buffer);
@@ -3657,6 +3657,7 @@ async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,appr
   await ui.elements.get('artifact').onchange();
   ui.context.inspectFirmware=inspectFirmwareBytes;
   ui.context.assessFirmwareBoard=assessFirmwareBoard;
+  ui.context.download=(name,json)=>downloads.push({name,json});
   ui.context.fetch=async url=>{
     assert.equal(url,item.url);events.push('download');
     if(corruptDownload){const broken=bytes.slice();broken[0]^=1;return new Response(broken);}
@@ -3677,7 +3678,7 @@ async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,appr
     onProgress(.5,'Sending application over Bluetooth');
     assert.equal(ui.elements.get('flash-progress').value,.5);
   };
-  return {...ui,events};
+  return {...ui,events,downloads};
 }
 
 test('Bluefy updates the selected verified application without Web Serial or a running Companion connection',async()=>{
@@ -3694,47 +3695,76 @@ test('Bluefy updates the selected verified application without Web Serial or a r
   assert.match(ui.elements.get('notice').textContent,/transfer complete.*reconnect/i);
 });
 
-test('cancelling Bluetooth update review retains the backup without approving a transfer',async()=>{
+test('Update Firmware prepares Bluetooth once, opens the chooser on the next tap, and leaves verification optional',async()=>{
   const ui=await wirelessUpdateWorkbench();
-  const publicKey='11'.repeat(32),downloads=[];
+  const publicKey='11'.repeat(32),saved=[];
+  const session={device:{role:'companion',model:'Heltec T096',version:'1.17.0',publicKey},backup:null,link:{connected:true,
+    async enterSecureDfu(){ui.events.push('enter-update-mode');this.connected=false;return true;}}};
+  ui.context.session=session;
+  ui.evaluate('state.bluetooth=session;controls();');
+  ui.context.MeshCore=class{async backup(){ui.events.push('backup');return {payload:{role:'companion',publicKey,privateKey:'private-test-value'}};}};
+  ui.context.verifyBackup=archive=>archive.payload;
+  ui.context.choose=async()=>assert.fail('Successful backup should not prompt');
+  ui.context.savePreparedWirelessUpdate=async(record,bytes)=>{saved.push({record,bytes});return true;};
+  await ui.elements.get('update-firmware').onclick();
+  assert.deepEqual(ui.events,['backup','download','enter-update-mode']);
+  assert.equal(ui.downloads.length,1);
+  assert.equal(JSON.parse(ui.downloads[0].json).payload.publicKey,publicKey);
+  assert.equal(ui.elements.get('update-firmware').textContent,'Select Bluetooth bootloader');
+  assert.ok(saved[0].bytes.length);
+  assert.equal(saved[0].record.publicKey,publicKey);
+  assert.doesNotMatch(JSON.stringify(saved[0].record),/private-test-value/);
+  const updating=ui.elements.get('update-firmware').onclick();
+  assert.equal(ui.events.at(-1),'chooser');
+  await updating;
+  assert.deepEqual(ui.events,['backup','download','enter-update-mode','chooser','confirm','transfer']);
+  assert.equal(ui.elements.get('reconnect-wireless').hidden,false);
+  assert.equal(ui.elements.get('dismiss-wireless').textContent,'Done');
+  ui.elements.get('dismiss-wireless').onclick();
+  assert.equal(ui.elements.get('reconnect-wireless').hidden,true);
+});
+
+test('cancelling Bluetooth update review retains the backup without approving a transfer',async()=>{
+  const ui=await wirelessUpdateWorkbench({approve:false});
+  const publicKey='11'.repeat(32);
   const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey},backup:null};
   ui.context.session=session;
   ui.evaluate('state.bluetooth=session;controls();');
   let captures=0;
   ui.context.MeshCore=class{async backup(){captures++;return {payload:{role:'companion',publicKey}};}};
   ui.context.verifyBackup=archive=>archive.payload;
-  ui.context.download=(_name,json)=>downloads.push(json);
-  ui.context.choose=async title=>{assert.equal(title,'Save settings backup?');return 'stop';};
+  ui.context.choose=async()=>assert.fail('Successful backup should not prompt');
   await ui.elements.get('flash-secure-bluetooth').onclick();
-  const retained=session.pendingBackup;
+  const retained=session.backup;
   assert.ok(retained?.json);
-  assert.equal(session.backup,null);
-  assert.equal(session.reviewedUpdate,undefined);
-  assert.deepEqual(downloads,[]);assert.deepEqual(ui.events,[]);
-  ui.context.choose=async()=> 'save';
+  assert.equal(session.pendingBackup,null);
+  assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
+  assert.deepEqual(ui.events,[]);
   await ui.elements.get('flash-secure-bluetooth').onclick();
-  assert.deepEqual(downloads,[retained.json]);assert.deepEqual(ui.events,[]);
+  assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
+  assert.deepEqual(ui.events,['chooser','download','confirm']);
   assert.equal(captures,1);assert.equal(session.backup,retained);
 });
 
-test('saving a Bluetooth backup and cancelling downloads it without opening the DFU chooser',async()=>{
+test('declining a Bluetooth update after backup failure leaves the radio in application mode',async()=>{
   const ui=await wirelessUpdateWorkbench();
-  const publicKey='11'.repeat(32),downloads=[];
+  const publicKey='11'.repeat(32);
   const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey},backup:null};
   ui.context.session=session;
   ui.evaluate('state.bluetooth=session;controls();');
-  const archive={payload:{role:'companion',publicKey}};
-  ui.context.MeshCore=class{async backup(){return archive;}};
-  ui.context.verifyBackup=backup=>backup.payload;
-  ui.context.download=(_name,json)=>downloads.push(JSON.parse(json));
-  ui.context.choose=async()=> 'save-stop';
+  ui.context.MeshCore=class{async backup(){throw Error('Radio did not respond');}};
+  ui.context.confirm=async(title,detail,_warning,token)=>{
+    assert.equal(title,'Backup could not be created');
+    assert.match(detail,/Radio did not respond/);
+    assert.equal(token,'CONTINUE WITHOUT BACKUP');
+    return false;
+  };
   await ui.elements.get('flash-secure-bluetooth').onclick();
-  assert.deepEqual(downloads,[archive]);
+  assert.deepEqual(ui.downloads,[]);
   assert.deepEqual(ui.events,[]);
-  assert.equal(session.backup.archive,archive);
-  assert.equal(session.pendingBackup,null);
+  assert.equal(session.backup,null);
   assert.equal(session.reviewedUpdate,undefined);
-  assert.match(ui.elements.get('notice').textContent,/Backup download started. Update cancelled/);
+  assert.match(ui.elements.get('notice').textContent,/Radio did not respond/);
 });
 
 test('Windows and Mac browsers with Web Serial use the same Bluetooth update without a USB connection',async()=>{
@@ -4070,12 +4100,13 @@ test('choosing application backup from DFU completes normal backup before any re
   const ui=await dfuBackupApplicationWorkbench();
   ui.context.choose=async(title,_detail,buttons)=>{
     if(buttons.some(([value])=>value==='application')){ui.calls.push('offer-application');assert.ok(buttons.some(([value])=>value==='cancel'));assert.ok(buttons.some(([value])=>value==='skip'));return 'application';}
-    assert.equal(title,'Save settings backup?');ui.calls.push('backup-continue');return 'continue';
+    assert.fail('Unexpected prompt: '+title);
   };
-  ui.context.captureBackup=async()=>{assert.equal(ui.evaluate('state.port'),ui.appPort);ui.calls.push('capture-backup');ui.context.savedBackup={json:'{}',archive:{payload:{}},coverage:{notIncludedText:'Fixture coverage.'},port:ui.appPort};ui.evaluate('state.backup=savedBackup;');return ui.context.savedBackup;};
+  ui.context.download=(_name,json)=>{assert.equal(json,'{}');ui.calls.push('backup-downloaded');};
+  ui.context.captureBackup=async()=>{assert.equal(ui.evaluate('state.port'),ui.appPort);ui.calls.push('capture-backup');ui.context.savedBackup={filename:'settings.json',json:'{}',archive:{payload:{}},coverage:{notIncludedText:'Fixture coverage.'},port:ui.appPort};ui.evaluate('state.backup=savedBackup;');return ui.context.savedBackup;};
   await ui.evaluate('ensureBackup();');
   assert.equal(ui.evaluate('state.port'),ui.appPort);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.evaluate('state.backupApproved.port'),ui.appPort);assert.equal(ui.evaluate('state.backupApproved.sha256'),ui.context.pkg.sha256);
-  assert.deepEqual(ui.calls,['offer-application','application-open','application-detect','application-close','capture-backup','backup-continue']);
+  assert.deepEqual(ui.calls,['offer-application','application-open','application-detect','application-close','capture-backup','backup-downloaded']);
 });
 
 test('DFU application-backup request without an available application stops preparation before reset',async()=>{
@@ -5981,8 +6012,8 @@ async function migrationWorkbench({uart=true,externalUart=false,accepted=true,pu
   ui.port.getInfo=()=>uart||externalUart?{usbVendorId:0x10c4,usbProductId:0xea60}:{usbVendorId:0x303a,usbProductId:0x1001};
   ui.elements.get('transport-mode').value=uart||externalUart?'default_reset':'no_reset';ui.elements.get('auto-finish').checked=autoFinish;
   ui.evaluate('state.pkg=pkg;state.port=selectedPort;state.device=originalDevice;');
-  ui.context.captureBackup=async()=>{ui.context.backupFixture={archive:{payload:{}},coverage:{notIncludedText:'Fixture coverage.'},port:ui.evaluate('state.port')};ui.evaluate('state.backup=backupFixture;');return ui.context.backupFixture;};
-  ui.context.choose=async()=>{ui.calls.push('backup-considered');return 'continue';};
+  ui.context.captureBackup=async()=>{ui.context.backupFixture={filename:'settings.json',json:'{}',archive:{payload:{}},coverage:{notIncludedText:'Fixture coverage.'},port:ui.evaluate('state.port')};ui.evaluate('state.backup=backupFixture;');return ui.context.backupFixture;};
+  ui.context.download=()=>ui.calls.push('backup-considered');
   ui.context.confirm=async(title,detail,warning,token)=>{prompts.push({title,detail,warning,token});ui.calls.push('confirm:'+token);return accepted;};
   ui.context.waitForMigration=async(_link,mac)=>{assert.equal(mac,fixture.mac);ui.calls.push('uart-settled');if(faults.wait)throw faults.wait;};
   ui.context.detectMeshCore=async()=>{ui.calls.push('detect-application');return faults.device||device;};

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash, createPrivateKey, createPublicKey, verify} from 'node:crypto';
+import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {readFile, readdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
@@ -98,6 +99,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     ['Android','expansion','Network & internet > Internet'],
   ]){
     const modern=mode!=='legacy';
+    const guided=mode==='direct';
     const binding={session:'0123456789abcdef0123456789abcdef',device:'02aabbccdd11',chip:9,
       slot:mode==='expansion'?96:2097152,hardware:modern?'heltec_v3':'heltec_v4'};
     const trailer=Buffer.alloc(56);
@@ -120,7 +122,8 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     await page.setViewportSize({width:390,height:844});
     await context.route('**/catalog.json', route=>route.fulfill({json:catalog}));
     await context.route('**/firmware/index.json', route=>route.fulfill({status:404}));
-    await context.route(appUrl, route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
+    let firmwareDownloads=0;
+    await context.route(appUrl, route=>{firmwareDownloads++;return route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}});});
     if(mode==='relay')await context.route(radioOrigin+'/update',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><div id="result"></div><script>
       const identity=${JSON.stringify(binding)}, flasher=window.opener;
       window.addEventListener('message',event=>{
@@ -155,6 +158,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
       deviceInfo.set(encoder.encode(mode==='legacy'?'Heltec V4.3 OLED':'Heltec v3'),20);
       deviceInfo.set(encoder.encode('v1.18.0.1'),60);
       window.hotspotCommands=[];
+      window.reportedVersion='1.18.0.1';
       const writer={properties:{write:true},writeValueWithResponse:async frame=>{
         if(frame[0]===1)send(self);
         else if(frame[0]===22)send(deviceInfo);
@@ -162,7 +166,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
         else if(frame[0]===66){
           const command=decoder.decode(frame.subarray(1));
           let reply='Unknown command';
-          if(command==='version')reply='Companion 1.18.0.1 (protocol 14, build Nov 25 2026)';
+          if(command==='version')reply=`Companion ${window.reportedVersion} (protocol 14, build Nov 25 2026)`;
           if(command==='get ota.browser'&&mode!=='legacy')reply=`OTA1 s=${binding.session} d=${binding.device} c=${binding.chip} slot=${binding.slot} hw=${binding.hardware}`;
           if(command==='start ota ap'){
             window.hotspotCommands.push(command);
@@ -191,13 +195,18 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     },{os,mode,binding,proof:createHash('sha256').update(binding.session).digest('hex'),radioOrigin,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex'))});
     await visit(page,modern?hosted:site);
     assert.ok(await page.evaluate(()=>!!navigator.bluetooth?.requestDevice),errors.join('\n'));
-    await page.locator('#connect-bluetooth').click();
+    const backupDownload=mode==='expansion'?null:page.waitForEvent('download',{
+      predicate:file=>/^mc\.config_backup\.bluetooth\..*\.json$/.test(file.suggestedFilename()),
+    });
+    await page.locator(guided?'#update-firmware':'#connect-bluetooth').click();
     const section=page.locator('#wifi-companion-update');
     await page.waitForFunction(()=>document.getElementById('connect-bluetooth').textContent==='Disconnect Bluetooth',{},{timeout:5000});
     if(!await page.locator('#artifact').inputValue())await page.locator('#artifact').selectOption('0');
-    const prepare=section.getByRole('button',{name:'Prepare Wi-Fi update'});
-    assert.ok(await prepare.isVisible(),await section.locator('#wifi-companion-status').textContent());
-    await prepare.click();
+    if(!guided){
+      const prepare=section.getByRole('button',{name:'Prepare Wi-Fi update'});
+      assert.ok(await prepare.isVisible(),await section.locator('#wifi-companion-status').textContent());
+      await prepare.click();
+    }
     if(mode==='expansion'){
       await section.getByText(/too large for the radio's update slot/).waitFor();
       assert.equal(await section.getByRole('button',{name:'Copy update link for a computer'}).isVisible(),true);
@@ -206,23 +215,30 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
       verifyTraffic();
       continue;
     }
-    await page.waitForFunction(()=>document.getElementById('question-dialog').open||!document.getElementById('prepare-wifi-companion').disabled,{},{timeout:12000});
-    assert.ok(await page.getByRole('dialog').isVisible(),await page.locator('#notice').textContent());
-    await page.getByRole('button',{name:'Continue without saving'}).click();
+    const backup=await backupDownload;
+    assert.equal(await page.getByRole('dialog').isVisible(),false,await page.locator('#notice').textContent());
     const start=section.getByRole('button',{name:modern?'Start update hotspot':'Save firmware & start hotspot'});
-    await start.waitFor();
-    assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),[]);
+    if(!guided){
+      await start.waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),[]);
+    }
     const screenshotDirectory=process.env.MESH_WIFI_UPDATE_SCREENSHOTS;
     if(screenshotDirectory&&!modern)await section.screenshot({path:join(screenshotDirectory,`heltec-v4-${os.toLowerCase()}-prepare.png`)});
     if(modern){
-      await start.click();
+      if(!guided)await start.click();
       await section.getByText('Hotspot started.').waitFor();
       assert.ok((await section.locator('#wifi-companion-os').textContent()).includes(expected));
       if(mode==='relay'){
         const [popup]=await Promise.all([page.waitForEvent('popup'),section.getByRole('button',{name:'Open radio updater'}).click()]);
         await popup.locator('#result').getByText(`${name} ${bytes.length}`,{exact:true}).waitFor();
         await section.getByText(/Firmware sent to the radio page/).waitFor();
+        await page.evaluate(()=>{window.reportedVersion='1.18.0.2';});
+        await page.locator('#reconnect-wireless').click();
+        await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor();
       }else{
+        assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),['start ota ap']);
+        await page.reload();
+        await section.getByText('Hotspot started.').waitFor();
         await section.getByLabel('Node admin password').fill('fixture-password');
         await section.getByRole('button',{name:'Send firmware'}).click();
         await section.getByText(/Reconnect over Bluetooth to check the installed version/).waitFor();
@@ -230,15 +246,20 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
           {url:radioOrigin+'/ota/browser',method:'GET',targetAddressSpace:'local',length:0,session:null},
           {url:radioOrigin+'/ota/browser/update',method:'POST',targetAddressSpace:'local',length:bytes.length,session:binding.session},
         ]);
+        assert.equal(firmwareDownloads,1);
+        await page.locator('#reconnect-wireless').waitFor();
+        await page.getByRole('button',{name:'Done',exact:true}).click();
+        assert.equal(await page.locator('#reconnect-wireless').isVisible(),false);
       }
-      assert.deepEqual(downloads,[]);
-      assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),['start ota ap']);
+      assert.deepEqual(downloads,[backup.suggestedFilename()]);
+      assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),guided?[]:['start ota ap']);
       verifyTraffic(['fixture-password',binding.session]);
       continue;
     }
     const downloaded=await downloadFrom(page,'#start-wifi-companion');
     assert.equal(downloaded.name,name);
     assert.deepEqual(downloaded.bytes,bytes);
+    assert.deepEqual(downloads,[backup.suggestedFilename(),name]);
     const open=section.getByRole('link',{name:'Open radio update page'});
     if(os==='Android'){
       await section.getByText(/could not start its update hotspot/).waitFor();
@@ -255,6 +276,38 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     if(screenshotDirectory)await section.screenshot({path:join(screenshotDirectory,`heltec-v4-${os.toLowerCase()}-join.png`)});
     verifyTraffic();
   }
+});
+
+test('the prepared update page can reload on a hotspot with no internet',async t=>{
+  const worker=await readFile(new URL('wireless-update-sw.js',dist));
+  let offline=false;
+  const server=createServer((request,response)=>{
+    if(offline){request.socket.destroy();return;}
+    const path=new URL(request.url,'http://localhost').pathname;
+    if(path==='/meshfirmware/wireless-update-sw.js'){
+      response.writeHead(200,{'Content-Type':'text/javascript'}).end(worker);
+    }else if(path==='/meshfirmware/assets/fixture-hashed.js'){
+      response.writeHead(200,{'Content-Type':'text/javascript'}).end("document.body.textContent='Update page ready';");
+    }else if(path==='/meshfirmware/'){
+      response.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><body><script src="./assets/fixture-hashed.js"></script>');
+    }else response.writeHead(404).end();
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+  const context=await browser.newContext();
+  t.after(()=>context.close());
+  const page=await context.newPage(),root=`http://127.0.0.1:${server.address().port}/meshfirmware/`;
+  await page.goto(root);
+  await page.evaluate(async()=>{
+    await navigator.serviceWorker.register('./wireless-update-sw.js');
+    await navigator.serviceWorker.ready;
+    const cache=await caches.open('meshfirmware-wireless-shell-v1');
+    await cache.addAll([location.href,new URL('./assets/fixture-hashed.js',location.href).href]);
+  });
+  await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+  offline=true;
+  await page.goto(root+'?resume=1');
+  assert.equal(await page.locator('body').textContent(),'Update page ready');
 });
 
 test('the flasher generates and exports a MeshCore identity locally', async t => {

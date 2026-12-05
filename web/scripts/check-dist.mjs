@@ -2,7 +2,7 @@ import { readdir, readFile, lstat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import {verifyMirrorDirectory} from './mirror-boundary.mjs';
-const allowedRoot=new Set(['index.html','catalog.json','assets','python','validators','licenses','firmware','reader','THIRD_PARTY_NOTICES.txt']);
+const allowedRoot=new Set(['index.html','catalog.json','assets','python','validators','licenses','firmware','reader','THIRD_PARTY_NOTICES.txt','wireless-update-sw.js']);
 const fieldGuides='reader/field-guides.json';
 
 export async function verifyPublicArtifact(root=new URL('../dist/',import.meta.url)) {
@@ -14,6 +14,10 @@ export async function verifyPublicArtifact(root=new URL('../dist/',import.meta.u
       if(!path) assert.ok(allowedRoot.has(entry.name),`Unapproved public output: ${name}`);
       assert.ok(!/config_backup|\.env(?:\.|$)|(?:^|\/)\.git(?:\/|$)|\.pem$|\.p12$|\.pfx$|\.key$|\.map$/i.test(name),`Private/development file in artifact: ${name}`);
       if(name==='reader') assert.ok(info.isDirectory(),'Reader output must be a directory.');
+      if(name==='wireless-update-sw.js'){
+        const source=await readFile(new URL('../public/wireless-update-sw.js',import.meta.url));
+        assert.ok(info.isFile()&&info.size===source.length&&source.equals(await readFile(target)),'Published wireless update worker differs from source.');
+      }
       if(path.startsWith('reader/')) {
         assert.ok(name===fieldGuides&&info.isFile(),`Unapproved public Reader output: ${name}`);
         const source=await readFile(new URL('../public/'+fieldGuides,import.meta.url));

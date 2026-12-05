@@ -75,6 +75,11 @@ For a direct Bluetooth update, open this page in **Chrome or Edge on Windows or
 macOS**, or **Bluefy on iPhone or iPad**. On iPhone or iPad, tap **Open in
 Bluefy** to open the current page in the installed app, or **Get Bluefy** to
 open its [App Store listing](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055).
+On Android, use **Chrome**. **Update Firmware** can connect to the running
+Companion, suggest its matching build, download its settings backup, and
+prepare the verified firmware file. It requests Bluetooth update mode when the running firmware
+exposes Nordic Secure Buttonless DFU. Otherwise, follow the radio's update-mode
+instructions. Then tap **Select Bluetooth bootloader** to open the chooser.
 Choose the exact **Hardware**, **Update**, and an nRF52 application build.
 If the running Companion is connected by Bluetooth, use **Prepare Bluetooth
 update** to back up its settings first. Put the radio in Bluetooth DFU mode,
@@ -102,13 +107,17 @@ Edge block websites from accessing the Legacy DFU service.
 For supported ESP32 radios running Keymind Full Companion, connect over USB
 or Bluetooth and select the matching build under **Update**. On iPhone and
 iPad, use Bluefy and disconnect the radio in the MeshCore app first.
+**Update Firmware** prepares the file and starts the hotspot after backup
+review. The same tab can reopen the prepared page and file after switching to
+the hotspot or reloading when browser storage is available.
 **Prepare Wi-Fi update** downloads and checks the application while your
 phone has internet access. **Start update hotspot** opens `MeshCore-OTA`.
 Join that network in Wi-Fi settings, return to the flasher, and use **Send
 firmware** or **Open radio updater**. Enter the node admin password and
 confirm the upload. The new updater uses the image already in the browser.
 Older firmware offers **Save firmware & start hotspot** for a manual BIN
-upload. Reconnect after the radio reboots to check the new version.
+upload. Use **Reconnect & verify** after the radio reboots if you want to check
+the installed version, or finish the update without that check.
 
 If the update slot is missing or too small, open the same selection on a
 computer with Web Serial. **Review & flash** can run an exact published USB
@@ -820,10 +829,10 @@ selections. The usual backup, device checks and flash confirmation still apply.
    use their original HTTPS host; if that host blocks browser access (CORS),
    **Download firmware → choose the exact local file** remains the fallback.
    The page never disables CORS, uses an opaque response or uploads private files.
-3. Choose **Review & flash**. The flasher checks the image and backs up
-   supported running firmware before requesting bootloader entry. Choose
-   **Save backup & continue**, **Continue without saving**, or **Cancel update**.
-   The dialog lists what the backup excludes. **Update bootloader** appears
+3. Choose **Update Firmware** or **Review & flash**. For routine updates,
+   the flasher checks the image and downloads a settings backup before
+   asking you to confirm the write. Fresh installs offer a choice of whether
+   to save a backup. **Update bootloader** appears
    above **Firmware details** when a connected Companion has a recommended
    bootloader update. It downloads a verified backup before entering DFU
    and keeps it in the current browser tab across a reload. Reinstall the
