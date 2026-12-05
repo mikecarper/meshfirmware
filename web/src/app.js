@@ -1890,6 +1890,7 @@ async function restoreWirelessUpdate(){
   const {update,bytes}=saved,{item,wifi}=update;
   if(!['bluetooth','wifi'].includes(update.method)||!['prepared','handoff','relayed','unconfirmed','transferred','verified'].includes(update.phase)||
     !item?.name||!item.hardware||!item.version||(update.publicKey&&!/^[a-f0-9]{64}$/.test(update.publicKey)))return;
+  if(typeof update.settingsCheck==='string'&&update.settingsCheck.startsWith('Checked values match the backup:'))update.settingsCheck='';
   if(update.method==='wifi'&&['handoff','relayed'].includes(update.phase)){
     try{
       const url=companionHotspotUrl(`Started: ${wifi.url}; MeshCore-OTA`),pkg=inspectFirmware(item.name,bytes);
@@ -1990,7 +1991,7 @@ async function verifyWirelessUpdate(){
         if(!matches)messages.push(`${label} differ (${found} on radio, ${expected} in backup).`);
       }
       if(!result.settings)messages.push('Node or radio settings differ.');
-      settingsCheck=messages.length?messages.join(' '):`Checked values match the backup: ${result.contacts.found} contacts, ${result.channels.found} channels, identity, and core settings.`;
+      settingsCheck=messages.join(' ');
       retrySettingsCheck=false;
     }catch{
       retrySettingsCheck=true;
@@ -2000,13 +2001,13 @@ async function verifyWirelessUpdate(){
   if(state.wirelessDraft!==draft)return;
   if(!versionMatches){
     const versionStatus=reported?`Radio reports ${reported}. Expected ${draft.item.version}.`:'The radio did not report an exact installed version.';
-    state.wirelessVerifyMessage=`${versionStatus} ${settingsCheck}`;
+    state.wirelessVerifyMessage=[versionStatus,settingsCheck].filter(Boolean).join(' ');
     notice(state.wirelessVerifyMessage);
     return;
   }
   await rememberWirelessUpdate({...draft,phase:'verified',reportedVersion:reported,settingsCheck,retrySettingsCheck});
   if(state.wifiCompanionUpdate){state.wifiCompanionUpdate.finished=true;state.wifiCompanionUpdate.status=`Installed version verified: ${reported}.`;}
-  notice(`Installed version verified: ${reported}. ${settingsCheck}`);
+  notice([`Installed version verified: ${reported}.`,settingsCheck].filter(Boolean).join(' '));
 }
 async function restoreWirelessSettings(){
   const context=wirelessRestoreContext();

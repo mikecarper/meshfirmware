@@ -250,6 +250,10 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
         await page.locator('#confirm-submit').click();
         await page.locator('#wireless-update-status').getByText(/Restored and checked Channels/).waitFor();
         assert.equal(await page.evaluate(()=>window.channelWrites),1);
+        await page.getByRole('button',{name:'Check settings again'}).click();
+        await page.locator('#notice').getByText('Installed version verified: 1.18.0.2.',{exact:true}).waitFor();
+        assert.match(await page.locator('#wireless-update-status').textContent(),/Installed version verified: 1\.18\.0\.2\.$/);
+        assert.equal(await page.evaluate(()=>window.channelWrites),1);
       }else{
         assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),['start ota ap']);
         await page.reload();
