@@ -1266,6 +1266,11 @@ function canVerifyWireless(){
   const wifi=currentWifiCompanionUpdate();
   return wirelessResultAvailable()||!!(wifi?.url&&wifi.downloadRequested);
 }
+function bluetoothDfuInstruction({profile,deviceName}){
+  return profile==='t1000_e'
+    ?'Unplug the charging cable and power off the tracker. Hold its button for three seconds to wake into update mode, then select '+deviceName+'.'
+    :`Put the radio in Bluetooth update mode, then select ${deviceName}.`;
+}
 function updateWirelessControls(){
   const panel=$('wireless-update'),button=$('update-firmware'),draft=state.wirelessDraft,wifi=currentWifiCompanionUpdate();
   const wifiItem=selectedWifiCompanionItem(),bleItem=selectedSecureBleItem();
@@ -1286,7 +1291,7 @@ function updateWirelessControls(){
   const instruction=verified?`Installed version verified: ${draft.reportedVersion}.`
     :result?(state.wirelessVerifyMessage||(draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
-    :pickingBootloader?(state.wirelessDfuRequested?'Select the same radio’s Bluetooth bootloader when it appears.':'Put this radio in Bluetooth update mode, then select its bootloader.')
+    :pickingBootloader?(state.wirelessDfuRequested?'Select the same radio’s Bluetooth bootloader when it appears.':bluetoothDfuInstruction(bleItem.bootloaderInfo))
     :!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
   $('wireless-update-status').textContent=[version,instruction,downgrade].filter(Boolean).join(' ');
   $('reconnect-wireless').hidden=!canVerifyWireless()||verified||!canUseBluetooth;
@@ -1315,7 +1320,7 @@ function updateBluetoothControls(){
   if(wireless){
     const needsBackup=bluetoothUpdateNeedsBackup(wireless);
     $('flash-secure-bluetooth').textContent=needsBackup?'Prepare Bluetooth update':'Update over Bluetooth';
-    $('secure-bluetooth-hint').textContent=needsBackup?'Back up the connected Companion before switching to Bluetooth DFU.':`Put the radio in Bluetooth DFU mode, then choose ${wireless.bootloaderInfo.deviceName}.`;
+    $('secure-bluetooth-hint').textContent=needsBackup?'Back up the connected Companion before switching to Bluetooth DFU.':bluetoothDfuInstruction(wireless.bootloaderInfo);
   }
   updateWifiCompanionControls();
   updateWirelessControls();
@@ -1382,7 +1387,7 @@ async function updateOverSecureBluetooth({guided=false}={}) {
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
     state.wirelessDfuRequested=await session.link.enterSecureDfu?.()||false;
     notice(state.wirelessDfuRequested?`Bluetooth update mode requested. Select ${target.deviceName} when it appears.`:
-      `Firmware checked. Put the same radio in Bluetooth update mode, then select ${target.deviceName}.`);
+      'Firmware checked. '+bluetoothDfuInstruction(item.bootloaderInfo));
     return;
   }
   // iOS requires the Bluetooth chooser to open directly from the button click.
@@ -1471,7 +1476,10 @@ async function connectBluetoothRadio({verification=false}={}){
   }catch(error){
     link.close();
     if(state.bluetooth?.link===link)state.bluetooth=previous;
-    if(previous)bluetoothStatus(previous);else $('bluetooth-status').textContent='Bluetooth connection failed. Check the pairing PIN and disconnect any other client before retrying.';
+    if(previous)bluetoothStatus(previous);
+    else $('bluetooth-status').textContent=error.code==='BLUETOOTH_APPLICATION_SERVICE'
+      ?'Disconnect the MeshCore app from the radio, then try connecting here again.'
+      :'Bluetooth connection failed. Check the pairing PIN and disconnect any other client before retrying.';
     throw error;
   }
 }

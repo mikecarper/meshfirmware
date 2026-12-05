@@ -28,6 +28,22 @@ async function bounded(promise, milliseconds, message) {
   } finally { clearTimeout(timer); }
 }
 
+async function applicationServices(server) {
+  // Some Bluetooth bridges return upper-case UUIDs or omit services from an
+  // unfiltered discovery. Ask for the two permitted profiles explicitly if needed.
+  const available = await server.getPrimaryServices?.().catch(() => []);
+  const matches = (available || []).flatMap(service => {
+    const uuid = service.uuid?.toLowerCase();
+    return services.includes(uuid) ? [{ uuid, service }] : [];
+  });
+  if (matches.length || !server.getPrimaryService) return matches;
+  for (const uuid of services) {
+    const service = await server.getPrimaryService(uuid).catch(() => null);
+    if (service && (!service.uuid || service.uuid.toLowerCase() === uuid)) matches.push({ uuid, service });
+  }
+  return matches;
+}
+
 export class RadioBluetoothLink {
   constructor(device, onDisconnect) {
     this.device = device;
@@ -66,10 +82,16 @@ export class RadioBluetoothLink {
     // A pending browser connection may finish after the page times out.
     if (this.closed) server.disconnect();
     this.assertConnected();
-    const available = (await server.getPrimaryServices()).filter(service => services.includes(service.uuid));
-    if (available.length !== 1) throw new Error('Choose a radio with one supported Bluetooth service (MeshCore Companion or Meshtastic).');
-    const service = available[0];
-    this.protocol = service.uuid === meshCore.service ? 'meshcore' : 'meshtastic';
+    const available = await applicationServices(server);
+    this.assertConnected();
+    if (available.length !== 1) {
+      const message = available.length
+        ? 'Choose a radio with one supported Bluetooth service (MeshCore Companion or Meshtastic).'
+        : 'Bluetooth connected, but the browser could not find a MeshCore Companion or Meshtastic service.';
+      throw Object.assign(new Error(message), { code: 'BLUETOOTH_APPLICATION_SERVICE' });
+    }
+    const [{ uuid, service }] = available;
+    this.protocol = uuid === meshCore.service ? 'meshcore' : 'meshtastic';
     const profile = this.protocol === 'meshcore' ? meshCore : meshtastic;
     this.assertConnected();
     const rx = await service.getCharacteristic(profile.write);

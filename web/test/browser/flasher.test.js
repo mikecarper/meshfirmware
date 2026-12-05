@@ -189,7 +189,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
       }
       const radio=Object.assign(new EventTarget(),{id:'fixture-radio',name:'MeshCore Heltec V4'});
       radio.gatt={connected:false,async connect(){this.connected=true;return this;},disconnect(){this.connected=false;},async getPrimaryServices(){
-        return [{uuid:serviceId,async getCharacteristic(uuid){return uuid.startsWith('6e400002')?writer:notify;}}];
+        return [{uuid:os==='iPhone'?serviceId.toUpperCase():serviceId,async getCharacteristic(uuid){return uuid.startsWith('6e400002')?writer:notify;}}];
       }};
       Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async()=>radio}});
     },{os,mode,binding,proof:createHash('sha256').update(binding.session).digest('hex'),radioOrigin,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex'))});

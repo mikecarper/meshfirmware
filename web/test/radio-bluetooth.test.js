@@ -34,6 +34,39 @@ test('Companion commands also work in a Web Bluetooth browser exposing writeValu
   } finally { link.close(); }
 });
 
+test('Companion service discovery accepts uppercase UUIDs from a phone Bluetooth bridge', async()=>{
+  const radio=peripheral(meshCore);
+  const [service]=await radio.device.gatt.getPrimaryServices();
+  service.uuid=service.uuid.toUpperCase();
+  const link=new RadioBluetoothLink(radio.device);
+  await link.open();
+  try {
+    assert.equal(link.protocol,'meshcore');
+    await link.writeFrame(Uint8Array.of(22));
+    assert.deepEqual(radio.writes,[[22]]);
+  } finally { link.close(); }
+});
+
+test('an incomplete bulk service list falls back to exact Companion or Meshtastic UUID lookups', async()=>{
+  for (const [profile, protocol] of [[meshCore,'meshcore'],[meshtastic,'meshtastic']]) {
+    const radio=peripheral(profile);
+    const [service]=await radio.device.gatt.getPrimaryServices();
+    radio.device.gatt.getPrimaryServices=async()=>[{uuid:'180a'}];
+    const queried=[];
+    radio.device.gatt.getPrimaryService=async uuid=>{
+      queried.push(uuid);
+      if (uuid===profile[0]) return service;
+      throw Object.assign(new Error('Unknown Bluetooth service'),{name:'NotFoundError'});
+    };
+    const link=new RadioBluetoothLink(radio.device);
+    await link.open();
+    try {
+      assert.equal(link.protocol,protocol);
+      assert.deepEqual(queried,[meshCore[0],meshtastic[0]]);
+    } finally { link.close(); }
+  }
+});
+
 test('chooser includes both radio services and grants both for a MeshCore name match', async()=>{
   const device={};
   assert.equal(await chooseBluetoothRadio({async requestDevice(options){
