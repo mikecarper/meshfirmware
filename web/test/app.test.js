@@ -2329,11 +2329,11 @@ test('shared URL applies exact catalog filters and build after loading, overridi
   assert.equal(ui.elements.get('firmware-choices').open,true);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.elements.get('flash').disabled,true);assert.deepEqual(ui.calls,[]);
 });
 
-test('partial shared filters clear unrelated saved hardware role and version',async()=>{
+test('shared filters select the sole matching build and clear an unrelated saved version',async()=>{
   let resolveCatalog;const catalogPromise=new Promise(resolve=>resolveCatalog=resolve),ui=workbench({catalogPromise,search:'?hardware=Heltec+T114&role=companionFull'});
   ui.context.localStorage.setItem('meshfirmware.selections',JSON.stringify(v4Item));
   resolveCatalog(linkedCatalog([v4Item,linkedT114Item]));await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('hardware').value,'Heltec T114');assert.equal(ui.elements.get('role').value,'companionFull');assert.equal(ui.elements.get('version').value,'');assert.equal(ui.elements.get('artifact').value,'');assert.deepEqual(ui.calls,[]);
+  assert.equal(ui.elements.get('provider').value,'Keymind Cascade');assert.equal(ui.elements.get('hardware').value,'Heltec T114');assert.equal(ui.elements.get('role').value,'companionFull');assert.equal(ui.elements.get('version').value,'');assert.equal(ui.elements.get('artifact').value,'1');assert.deepEqual(ui.elements.get('artifact').options.map(option=>option.value),['1']);assert.deepEqual(ui.calls,[]);
 });
 
 test('URL mode filters builds, and an exact filename must match one visible artifact',async()=>{

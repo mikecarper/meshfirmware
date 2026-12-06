@@ -112,7 +112,8 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     const bytes=modern?Buffer.concat([image,trailer]):image;
     const stem=modern?'heltec_v3_companion_radio_full':'heltec_v4_2_v4_3_companion_radio_full_femon';
     const name=`${stem}-v1.18.0.2.bin`,appUrl='https://example.test/'+name;
-    const item={project:'MeshCore',provider:'Keymind Cascade',hardware:modern?'Heltec v3':'Heltec v4',architecture:'esp32',role:'companionFull',action:'flash-update',version:'v1.18.0.2',name,url:appUrl,sha256:createHash('sha256').update(bytes).digest('hex'),erase:[],bootloader:[]};
+    const item={project:'MeshCore',provider:'Keymind Cascade',hardware:modern?'Heltec v3':'Heltec v4',architecture:'esp32',role:'companionFull',action:'flash-update',version:'v1.18.0.2',name,url:appUrl,sha256:createHash('sha256').update(bytes).digest('hex'),erase:[],bootloader:[],
+      releaseNotes:`SETUP - https://mikecarper.github.io/MeshCore/firmware_picker/?hardware=${binding.hardware}`};
     const catalog={generatedAt:'2026-12-01T00:00:00Z',warnings:[],items:[item]};
     const {page,context,verifyTraffic}=await openSite(t,modern?hosted:site);
     const errors=[];
@@ -207,7 +208,8 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     await page.locator(guided?'#update-firmware':'#connect-bluetooth').click();
     const section=page.locator('#wifi-companion-update');
     await page.waitForFunction(()=>document.getElementById('connect-bluetooth').textContent==='Disconnect Bluetooth',{},{timeout:5000});
-    if(!await page.locator('#artifact').inputValue())await page.locator('#artifact').selectOption('0');
+    await page.waitForFunction(()=>document.getElementById('artifact').value==='0',{},{timeout:5000});
+    assert.deepEqual(await page.locator('#artifact option').evaluateAll(options=>options.map(option=>option.value)),['0']);
     if(!guided){
       const prepare=section.getByRole('button',{name:'Prepare Wi-Fi update'});
       assert.ok(await prepare.isVisible(),await section.locator('#wifi-companion-status').textContent());

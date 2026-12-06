@@ -621,8 +621,9 @@ async function setInstallMode(mode,{automatic=false}={}){
   if(installModeLocked())fail(canStartNewRadio()?'Use Flash a new device to begin another update, or optionally verify the previous device.':'Finish the pending handoff, reset, recovery or migration before changing installation mode.');
   installModeSource={kind:automatic?(mode==='install'?'meshtastic':'meshcore'):'manual',port:state.port};
   const previous=$('artifact').value?state.items[Number($('artifact').value)]:state.item?.role?state.item:null;
-  clearAutomaticSha();await clearFirmwareSelection();state.handoff=false;state.installMode=mode;syncInstallMode();filterCatalog();
+  clearAutomaticSha();await clearFirmwareSelection();state.handoff=false;state.installMode=mode;syncInstallMode();
   const pairs=previous?state.items.map((item,index)=>({item,index})).filter(({item})=>matchesCatalogInstallMode(item,mode)&&modePairKey(item)===modePairKey(previous)):[];
+  filterCatalog('project',{suggestedBuild:previous?(pairs.length===1?pairs[0].item:null):undefined});
   if(pairs.length===1&&[...$('artifact').options].some(option=>option.value===String(pairs[0].index))){
     $('artifact').value=String(pairs[0].index);updateDownload();updateFirmwareSelectionSummary({item:pairs[0].item});
   }else if(!previous&&!automatic&&$('auto-detect-board').checked)applyAutomaticSelections();
@@ -2233,7 +2234,7 @@ function applyAutomaticSelections(device=state.device){
   }
   for(const id of ['provider','hardware','role','version']){
     const value=result.selections[id];$(id).value=[...$(id).options].some(o=>o.value===value)?value:'';
-    filterCatalog(id,{suggestedBuild:id==='version'&&isRecommendedBuild(selected)?selected:null});
+    filterCatalog(id,{suggestedBuild:id==='version'?selected:null});
   }
   if(result.artifactIndex!==null&&[...$('artifact').options].some(o=>o.value===String(result.artifactIndex)))$('artifact').value=String(result.artifactIndex);
   const item=result.artifactIndex===null?null:state.items[result.artifactIndex];
@@ -3713,18 +3714,18 @@ function filterCatalog(changed = 'project',{preserveArtifact=false,suggestedBuil
   $('older-builds-hint').hidden=choices.olderCount===0;
   items=choices.items;
   items.sort((a,b)=>Number(isRecommendedBuild(b))-Number(isRecommendedBuild(a))||compareVersions(a.version,b.version));
-  let recommended=items.includes(suggestedBuild)?suggestedBuild:null;
+  let selected=items.includes(suggestedBuild)?suggestedBuild:null;
   if(suggestedBuild===undefined&&['provider','hardware','role'].every(id=>$(id).value)&&
     !state.pkg&&!state.plan&&!state.recovery&&!state.espRecovery&&!state.migration&&!state.migrationApproval&&!state.verification){
     const newest=$('version').value||items.map(item=>item.version).sort(compareVersions)[0];
-    recommended=recommendedBuild(items.filter(item=>item.version===newest));
+    selected=items.length===1?items[0]:recommendedBuild(items.filter(item=>item.version===newest));
   }
   const labelOptions={showHardware:!$('hardware').value,showVersion:!$('version').value};
   const buildOptions=items.map(item=>new Option(firmwareChoiceLabel(item,labelOptions),String(state.items.indexOf(item))));
-  if(!recommended)buildOptions.unshift(new Option(`${items.length} builds - choose firmware`,''));
+  if(!selected||(items.length>1&&!isRecommendedBuild(selected)))buildOptions.unshift(new Option(`${items.length} ${items.length===1?'build':'builds'} - choose firmware`,''));
   $('artifact').replaceChildren(...buildOptions);
   if(preserveArtifact&&[...$('artifact').options].some(option=>option.value===priorArtifact))$('artifact').value=priorArtifact;
-  else if(recommended)$('artifact').value=String(state.items.indexOf(recommended));
+  else if(selected)$('artifact').value=String(state.items.indexOf(selected));
   try{localStorage.setItem('meshfirmware.selections',JSON.stringify({...Object.fromEntries(['provider','hardware','role','version'].map(id=>[id,$(id).value])),providerExplicit:!!state.manualSelections.provider,versionExplicit:Object.hasOwn(state.manualSelections,'version')}));}catch{}
   updateDownload(); controls();
 }
@@ -5627,7 +5628,7 @@ getCatalog().then(async catalog => {
   applyDefaultProvider();
   if(linked.build&&filtersMatched){
     const matches=[...$('artifact').options].filter(o=>o.value&&state.items[Number(o.value)].name===linked.build);
-    if(matches.length===1)$('artifact').value=matches[0].value;
+    if(matches.length===1)filterCatalog('version',{suggestedBuild:state.items[Number(matches[0].value)]});
   }
   if(hasLinked)revealPanel('firmware-choices');
   if(hasLinked||$('artifact').value){updateDownload();updateFirmwareSelectionSummary();controls();}
