@@ -21,8 +21,12 @@
         <a id="get-bluefy" class="button secondary" href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" hidden>Get Bluefy</a>
       </div>
       <div id="wireless-update" class="usb-workflow-help" hidden>
+        <div id="wireless-dfu-step" role="status" aria-live="polite" hidden>
+          <strong id="wireless-dfu-title"></strong>
+          <p id="wireless-dfu-instructions"></p>
+        </div>
         <div class="inline-actions">
-          <button id="update-firmware" class="primary" type="button" aria-describedby="wireless-update-status" data-lock>Update Firmware</button>
+          <button id="update-firmware" class="primary" type="button" aria-describedby="wireless-dfu-instructions wireless-update-status" data-lock>Update Firmware</button>
           <button id="reconnect-wireless" class="secondary" type="button" data-lock hidden>Reconnect &amp; verify</button>
           <button id="dismiss-wireless" class="secondary" type="button" data-lock hidden>Done</button>
         </div>

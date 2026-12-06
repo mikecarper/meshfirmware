@@ -3744,6 +3744,9 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   assert.equal(ui.downloads.length,1);
   assert.equal(JSON.parse(ui.downloads[0].json).payload.publicKey,publicKey);
   assert.equal(ui.elements.get('update-firmware').textContent,'Select Bluetooth bootloader');
+  assert.equal(ui.elements.get('wireless-dfu-title').textContent,'Choose T096_DFU');
+  assert.equal(ui.elements.get('update-firmware').classList.contains('next-action'),true);
+  assert.equal(ui.elements.get('wireless-dfu-step').classList.contains('next-action'),false);
   assert.ok(saved[0].bytes.length);
   assert.equal(saved[0].record.publicKey,publicKey);
   assert.equal(saved[1].record.dfuRequested,true);

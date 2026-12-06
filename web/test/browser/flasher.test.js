@@ -84,7 +84,7 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
-test('Bluefy resumes the T1000-E update after an 8/8 packet rejection', {timeout: 20000}, async t => {
+test('Bluefy highlights manual T1000-E DFU entry and resumes after an 8/8 packet rejection', {timeout: 20000}, async t => {
   const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
   const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
   payload.writeUInt32LE(0x20020000,0);
@@ -105,10 +105,9 @@ test('Bluefy resumes the T1000-E update after an 8/8 packet rejection', {timeout
     ]}};
   address.search=new URLSearchParams({provider,hardware,role,version});
   const {page,context,verifyTraffic}=await openSite(t,address);
-  await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{
-    project:'MeshCore',provider,hardware,role,version,architecture:'nrf52',action:'flash',name,url,
-    sha256:createHash('sha256').update(bytes).digest('hex'),
-  }]}}));
+  const sha256=createHash('sha256').update(bytes).digest('hex');
+  const item={project:'MeshCore',provider,hardware,role,version,architecture:'nrf52',action:'flash',name,url};
+  await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{...item,sha256}]}}));
   await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
@@ -166,8 +165,20 @@ test('Bluefy resumes the T1000-E update after an 8/8 packet rejection', {timeout
     };
     Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async()=>{result.chooser++;return radio;}}});
   },payload.length);
+  const setup=new URL('fixture-prepared.html',address).href;
+  await context.route(setup,route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Prepared update fixture</title>'}));
+  await page.goto(setup);
+  await page.evaluate(async ({item,sha256,bytes})=>{
+    const id=crypto.randomUUID();
+    await (await caches.open('meshfirmware-wireless-images-v1')).put(`./.prepared-wireless/${id}`,new Response(Uint8Array.from(bytes)));
+    sessionStorage.setItem('meshfirmware.wireless-update.v1',JSON.stringify({id,method:'bluetooth',phase:'handoff',item,sha256}));
+  },{item,sha256,bytes:[...bytes]});
   await visit(page,address);
-  await page.locator('#flash-secure-bluetooth').click({timeout:5000});
+  await page.locator('#wireless-dfu-step.next-action').waitFor({timeout:5000});
+  assert.match(await page.locator('#wireless-dfu-title').innerText(),/Restart the radio into Bluetooth DFU/);
+  assert.match(await page.locator('#wireless-dfu-instructions').innerText(),/turn the tracker off.*hold its button for three seconds.*T1KE_DFU/);
+  assert.doesNotMatch(await page.locator('#wireless-update-status').innerText(),/hold its button/);
+  await page.getByRole('button',{name:'Select Bluetooth bootloader',exact:true}).first().click({timeout:5000});
   await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });

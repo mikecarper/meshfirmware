@@ -664,6 +664,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message='Keep USB connected and choose the same radio\'s new USB port.';
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
   else if(selectedWifiCompanionItem()&&wifiCompanionReady())message='Use Update over Wi-Fi to prepare this Companion.';
+  else if(bluetoothDfuHandoff())message='Firmware prepared for Bluetooth update.';
   else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Choose Update over Bluetooth to select the radio in DFU mode.';
   else if(!state.port && !navigator.serial && navigator.bluetooth?.requestDevice) message='For Bluetooth, choose the exact hardware and an application build under Update.';
   else if(!navigator.serial && appleMobile)message='Open this flasher in Bluefy to update over Bluetooth.';
@@ -817,6 +818,7 @@ function nextFlasherControl(){
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
+  if(bluetoothDfuHandoff())return state.wirelessDfuRequested?'update-firmware':'wireless-dfu-step';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
@@ -1319,8 +1321,11 @@ function syncWirelessRestore(){
 }
 function bluetoothDfuInstruction({profile,deviceName}){
   return profile==='t1000_e'
-    ?'Unplug the charging cable and power off the tracker. Hold its button for three seconds to wake into update mode, then select '+deviceName+'.'
+    ?`Unplug the charging cable and turn the tracker off. With the tracker off, hold its button for three seconds to start Bluetooth DFU. Then choose ${deviceName}.`
     :`Put the radio in Bluetooth update mode, then select ${deviceName}.`;
+}
+function bluetoothDfuHandoff(item=selectedSecureBleItem()){
+  return navigator.bluetooth?.requestDevice&&state.wirelessDraft?.phase==='handoff'&&wirelessDraftMatches('bluetooth',item)?item.bootloaderInfo:null;
 }
 function updateWirelessControls(){
   const panel=$('wireless-update'),button=$('update-firmware'),draft=state.wirelessDraft,wifi=currentWifiCompanionUpdate();
@@ -1338,17 +1343,23 @@ function updateWirelessControls(){
     installed===device.version&&(!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware;
   if(bluetooth)renderBluetoothStatus(bluetooth,summarizesBluetooth);
   $('bluetooth-radio').hidden=!$('bluetooth-status').textContent;
+  const bootloader=panel.hidden?null:bluetoothDfuHandoff(bleItem);
+  $('wireless-dfu-step').hidden=!bootloader;
+  const title=bootloader?(state.wirelessDfuRequested?`Choose ${bootloader.deviceName}`:'Restart the radio into Bluetooth DFU') : '';
+  const instructions=bootloader?(state.wirelessDfuRequested
+    ?'Open the Bluetooth picker and choose the bootloader when it appears.'
+    :bluetoothDfuInstruction(bootloader)) : '';
+  if($('wireless-dfu-title').textContent!==title)$('wireless-dfu-title').textContent=title;
+  if($('wireless-dfu-instructions').textContent!==instructions)$('wireless-dfu-instructions').textContent=instructions;
   if(panel.hidden)return false;
   const result=wirelessResultAvailable(),verified=draft?.phase==='verified';
-  const pickingBootloader=wirelessDraftMatches('bluetooth',bleItem)&&draft.phase==='handoff';
   button.hidden=result;
   if(usb)button.disabled=!canQueueUsbBackupReview()&&(state.busy||(!state.plan&&!canPrepareSelectedFirmware())||missingCatalogErase());
-  button.textContent=wifi?.url?'Continue Wi-Fi update':pickingBootloader?'Select Bluetooth bootloader':'Update Firmware';
+  button.textContent=wifi?.url?'Continue Wi-Fi update':bootloader?'Select Bluetooth bootloader':'Update Firmware';
   const downgrade=target?.version?firmwareVersionWarning(installed,target.version):'';
   const instruction=verified?[`Installed version verified: ${draft.reportedVersion}.`,draft.settingsCheck].filter(Boolean).join(' ')
     :result?(state.wirelessVerifyMessage||(draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
-    :pickingBootloader?(state.wirelessDfuRequested?'Select the same radio’s Bluetooth bootloader when it appears.':bluetoothDfuInstruction(bleItem.bootloaderInfo))
     :!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
   $('wireless-update-status').textContent=[version,instruction,downgrade].filter(Boolean).join(' ');
   $('reconnect-wireless').hidden=!canVerifyWireless()||(verified&&!draft.retrySettingsCheck)||!canUseBluetooth;
@@ -1382,9 +1393,8 @@ function updateBluetoothControls(){
   if(wireless){
     const handoff=wirelessDraftMatches('bluetooth',wireless)&&state.wirelessDraft.phase==='handoff';
     $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':'Update over Bluetooth';
-    $('secure-bluetooth-hint').textContent=handoff&&state.wirelessDfuRequested
-      ?`Select ${wireless.bootloaderInfo.deviceName} when it appears.`
-      :!handoff&&connected&&session.device.role==='companion'
+    $('secure-bluetooth-hint').hidden=handoff;
+    $('secure-bluetooth-hint').textContent=handoff?'':connected&&session.device.role==='companion'
         ?'Downloads a settings backup and requests Bluetooth update mode.'
         :bluetoothDfuInstruction(wireless.bootloaderInfo);
   }
@@ -1461,10 +1471,8 @@ async function updateOverSecureBluetooth() {
     progress(1,session.backup?'Settings backup download requested. Starting Bluetooth update mode…':'Starting Bluetooth update mode…');
     state.wirelessDfuRequested=await requestBluetoothDfu(session);
     if(state.wirelessDfuRequested)await rememberWirelessUpdate({...draft,dfuRequested:true});
-    const detail=state.wirelessDfuRequested?`Select ${target.deviceName} when it appears.`:
-      bluetoothDfuInstruction(item.bootloaderInfo);
-    progress(1,session.backup?'Settings backup download requested.':detail);
-    notice(detail);
+    progress(1,session.backup?'Settings backup download requested.':'Bluetooth update prepared.');
+    notice('');
     return;
   }
   // iOS requires the Bluetooth chooser to open directly from the button click.
