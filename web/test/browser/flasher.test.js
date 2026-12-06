@@ -84,7 +84,7 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
-test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and checks settings', {timeout: 30000}, async t => {
+test('Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings', {timeout: 30000}, async t => {
   const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
   const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
   payload.writeUInt32LE(0x20020000,0);
@@ -103,7 +103,6 @@ test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and 
     ]},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:'2.4.13',releaseUrl,prerelease:false,profiles:[
       {id:'t1000_e',label:hardware,meshcoreHardware:['t1000e'],deviceName:'T1KE_DFU',storage:'internal',files:{zip}},
     ]}};
-  address.search=new URLSearchParams({provider,hardware,role,version});
   const {page,context,verifyTraffic}=await openSite(t,address);
   const sha256=createHash('sha256').update(bytes).digest('hex');
   const item={project:'MeshCore',provider,hardware,role,version,architecture:'nrf52',action:'flash',name,url};
@@ -164,6 +163,8 @@ test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and 
       async getPrimaryService(){return {getCharacteristic:async uuid=>uuid.startsWith('8ec90001')?control:packet};},
     };
     const app=Object.assign(new EventTarget(),{name:'MeshCore T1000-E',id:'fixture-t1000-companion'});
+    const companion=window.companionFixture={chooser:0,connections:0,wroteBeforeReconnect:false};
+    const companionUuid='6e400001-b5a3-f393-e0a9-e50e24dcca9e';
     const tx=Object.assign(new EventTarget(),{properties:{notify:true},startNotifications:async()=>{}});
     const encoder=new TextEncoder(),decoder=new TextDecoder();
     const self=new Uint8Array(67),info=new Uint8Array(82),channel=new Uint8Array(50);
@@ -179,6 +180,7 @@ test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and 
       tx.dispatchEvent(new Event('characteristicvaluechanged'));
     };
     const rx={properties:{write:true},writeValueWithResponse:async frame=>{
+      if(companion.connections===1)companion.wroteBeforeReconnect=true;
       switch(frame[0]){
         case 1: send(self);break;
         case 22: send(info);break;
@@ -196,14 +198,23 @@ test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and 
     }};
     app.gatt={
       connected:false,
-      async connect(){this.connected=true;return this;},
+      async connect(){this.connected=true;companion.connections++;return this;},
       disconnect(){this.connected=false;app.dispatchEvent(new Event('gattserverdisconnected'));},
-      async getPrimaryServices(){return [{uuid:'6E400001-B5A3-F393-E0A9-E50E24DCCA9E',getCharacteristic:async uuid=>uuid.startsWith('6e400002')?rx:tx}];},
+      async getPrimaryService(uuid){
+        if(uuid!==companionUuid)throw new Error('No buttonless service');
+        if(companion.connections===1){
+          setTimeout(()=>this.disconnect(),30);
+          return new Promise(()=>{});
+        }
+        return {uuid:companionUuid.toUpperCase(),getCharacteristic:async id=>id.startsWith('6e400002')?rx:tx};
+      },
+      async getPrimaryServices(){throw new Error('Use the exact Companion service');},
     };
     Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async ({filters})=>{
       if(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb'))){
         result.chooser++;app.gatt.disconnect();return radio;
       }
+      companion.chooser++;
       return app;
     }}});
   },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex'))});
@@ -215,6 +226,7 @@ test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and 
     connect.click({timeout:5000}),
   ]);
   const archive=JSON.parse(await readFile(await backup.path(),'utf8'));
+  assert.deepEqual(await page.evaluate(()=>window.companionFixture),{chooser:1,connections:2,wroteBeforeReconnect:false});
   const savedChannel=Buffer.from(archive.payload.channels[0],'hex');
   assert.equal(savedChannel.subarray(2,34).toString().split('\0')[0],'Fixture channel');
   assert.equal(savedChannel[34],7);
@@ -253,6 +265,31 @@ test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and 
   await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor({timeout:5000});
   assert.doesNotMatch(await page.locator('#wireless-update-status').textContent(),/Channels differ|settings match/i);
   assert.equal(await page.evaluate(()=>window.channelWrites),1);
+  verifyTraffic();
+});
+
+test('a second lost Companion connection unlocks Connect & back up without flashing', {timeout:10000}, async t=>{
+  const {page,context,verifyTraffic}=await openSite(t);
+  await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],items:[]}}));
+  await page.addInitScript(()=>{
+    const radio=Object.assign(new EventTarget(),{name:'MeshCore-TEST'});
+    const results=window.connectionFixture={choosers:0,opens:0};
+    radio.gatt={
+      connected:false,
+      async connect(){this.connected=true;results.opens++;return this;},
+      disconnect(){this.connected=false;radio.dispatchEvent(new Event('gattserverdisconnected'));},
+      getPrimaryServices(){setTimeout(()=>this.disconnect(),20);return new Promise(()=>{});},
+    };
+    Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async()=>{results.choosers++;return radio;}}});
+    Object.defineProperty(navigator,'platform',{value:'iPhone'});
+    delete Navigator.prototype.serial;
+  });
+  await visit(page,site);
+  await page.locator('#update-firmware').click({timeout:3000});
+  await page.locator('#bluetooth-status').getByText(/disconnected before it could be identified/).waitFor({timeout:3000});
+  await page.locator('#update-firmware.next-action:not(:disabled)').waitFor({timeout:3000});
+  assert.deepEqual(await page.evaluate(()=>window.connectionFixture),{choosers:1,opens:2});
+  assert.equal(await page.locator('#flash-progress-dialog').isHidden(),true);
   verifyTraffic();
 });
 

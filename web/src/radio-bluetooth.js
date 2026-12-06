@@ -11,6 +11,7 @@ const meshtastic = {
 const services = [meshCore.service, meshtastic.service];
 const secureDfuService = '0000fe59-0000-1000-8000-00805f9b34fb';
 const buttonlessDfu = ['8ec90004-f315-4f60-9fb8-838830daea50', '8ec90003-f315-4f60-9fb8-838830daea50'];
+const latestLink = new WeakMap();
 
 export function chooseBluetoothRadio(bluetooth) {
   return bluetooth.requestDevice({
@@ -19,19 +20,37 @@ export function chooseBluetoothRadio(bluetooth) {
   });
 }
 
-async function bounded(promise, milliseconds, message) {
-  let timer;
+const disconnectError=()=>Object.assign(new Error('The radio disconnected from Bluetooth.'),{code:'BLUETOOTH_DISCONNECTED'});
+
+async function bounded(promise, milliseconds, message, {signal,hasDisconnected}={}) {
+  let timer,watch,abort;
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), milliseconds);
+      timer = setTimeout(() => reject(Object.assign(new Error(message),{code:'BLUETOOTH_TIMEOUT'})), milliseconds);
+      if(signal){
+        abort=()=>reject(signal.reason);
+        if(signal.aborted)abort();
+        else signal.addEventListener('abort',abort,{once:true});
+      }
+      // Some bridges update connected without dispatching the DOM event.
+      if(hasDisconnected)watch=setInterval(()=>{if(hasDisconnected())reject(disconnectError());},250);
     })]);
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);clearInterval(watch);
+    if(abort)signal.removeEventListener('abort',abort);
+  }
 }
 
-async function applicationServices(server) {
+async function applicationServices(server,preferCompanion,assertConnected) {
+  if(preferCompanion&&server.getPrimaryService){
+    const service=await server.getPrimaryService(meshCore.service).catch(()=>null);
+    assertConnected();
+    if(service&&(!service.uuid||service.uuid.toLowerCase()===meshCore.service))return [{uuid:meshCore.service,service}];
+  }
   // Some Bluetooth bridges return upper-case UUIDs or omit services from an
   // unfiltered discovery. Ask for the two permitted profiles explicitly if needed.
   const available = await server.getPrimaryServices?.().catch(() => []);
+  assertConnected();
   const matches = (available || []).flatMap(service => {
     const uuid = service.uuid?.toLowerCase();
     return services.includes(uuid) ? [{ uuid, service }] : [];
@@ -39,18 +58,22 @@ async function applicationServices(server) {
   if (matches.length || !server.getPrimaryService) return matches;
   for (const uuid of services) {
     const service = await server.getPrimaryService(uuid).catch(() => null);
+    assertConnected();
     if (service && (!service.uuid || service.uuid.toLowerCase() === uuid)) matches.push({ uuid, service });
   }
   return matches;
 }
 
 export class RadioBluetoothLink {
-  constructor(device, onDisconnect) {
+  constructor(device, onDisconnect, {preferCompanion=false,onDiscover=()=>{}}={}) {
     this.device = device;
     this.onDisconnect = onDisconnect;
+    this.preferCompanion=preferCompanion;
+    this.onDiscover=onDiscover;
     this.frames = [];
     this.closed = false;
-    this.disconnected = () => this.close(new Error('The radio disconnected from Bluetooth.'));
+    this.lifecycle=new AbortController();
+    this.disconnected = () => this.close(disconnectError());
     this.notification = ({target}) => {
       const value = target.value;
       // Backup and detection use request/reply commands. Leave asynchronous
@@ -67,10 +90,16 @@ export class RadioBluetoothLink {
 
   get connected() { return !this.closed && !!this.writer && this.device.gatt?.connected === true; }
 
+  wait(promise,milliseconds,message){
+    return bounded(promise,milliseconds,message,{signal:this.lifecycle.signal,
+      hasDisconnected:()=>this.gattOpened&&this.device.gatt?.connected===false});
+  }
+
   async open() {
+    latestLink.set(this.device,this);
     this.device.addEventListener('gattserverdisconnected', this.disconnected);
     try {
-      await bounded(this.discover(), 45000, 'Timed out connecting over Bluetooth. Check the PIN prompt and disconnect any other client.');
+      await this.wait(this.discover(), 45000, 'Timed out connecting over Bluetooth. Check the PIN prompt and disconnect any other client.');
     } catch (error) {
       this.close();
       throw error;
@@ -79,10 +108,13 @@ export class RadioBluetoothLink {
 
   async discover() {
     const server = await this.device.gatt.connect();
-    // A pending browser connection may finish after the page times out.
-    if (this.closed) server.disconnect();
+    // A late native connection must not disconnect a retry using this device.
+    if(this.closed&&latestLink.get(this.device)?.closed)server.disconnect();
     this.assertConnected();
-    const available = await applicationServices(server);
+    this.gattOpened=true;
+    this.onDiscover();
+    const available = await bounded(applicationServices(server,this.preferCompanion,()=>this.assertConnected()),
+      9000,'Timed out looking for the radio’s Bluetooth service.',{signal:this.lifecycle.signal});
     this.assertConnected();
     if (available.length !== 1) {
       const message = available.length
@@ -117,7 +149,7 @@ export class RadioBluetoothLink {
   }
 
   assertConnected() {
-    if (this.closed || !this.device.gatt?.connected) throw this.error || new Error('Reconnect the radio over Bluetooth.');
+    if (this.closed || !this.device.gatt?.connected) throw this.error || disconnectError();
   }
 
   async enterSecureDfu() {
@@ -161,7 +193,7 @@ export class RadioBluetoothLink {
     // Both protocols use one command per GATT write, without USB headers.
     if (!frame.length || frame.length > 512) throw new Error('Invalid Bluetooth command length.');
     try {
-      await bounded(this.writer(frame), 45000, 'Timed out writing to the radio over Bluetooth. Check the pairing PIN.');
+      await this.wait(this.writer(frame), 45000, 'Timed out writing to the radio over Bluetooth. Check the pairing PIN.');
     } catch (error) {
       if (error.name !== 'InvalidModificationError') this.close(error);
       throw error;
@@ -174,7 +206,7 @@ export class RadioBluetoothLink {
       // Meshtastic exposes one protobuf at a time, or an empty value while its
       // mailbox is idle. The identity probe stops as soon as it has both replies.
       try {
-        const value = await bounded(this.fromRadio.readValue(), milliseconds, 'Timed out reading Meshtastic over Bluetooth.');
+        const value = await this.wait(this.fromRadio.readValue(), milliseconds, 'Timed out reading Meshtastic over Bluetooth.');
         this.assertConnected();
         return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
       } catch (error) {
@@ -183,10 +215,12 @@ export class RadioBluetoothLink {
       }
     }
     if (!this.frames.length) {
-      let timer;
       try {
-        await new Promise(resolve => { this.wake = resolve; timer = setTimeout(resolve, milliseconds); });
-      } finally { clearTimeout(timer); this.wake = null; }
+        await this.wait(new Promise(resolve=>{this.wake=resolve;}),milliseconds,'Timed out reading the radio over Bluetooth.');
+      }catch(error){
+        if(error.code==='BLUETOOTH_TIMEOUT')return null;
+        this.close(error);throw error;
+      }finally{this.wake=null;}
       this.assertConnected();
     }
     return this.frames.shift() || null;
@@ -196,10 +230,11 @@ export class RadioBluetoothLink {
     if (this.closed) return;
     this.closed = true;
     this.error = error;
+    this.lifecycle.abort(error||disconnectError());
     this.frames.length = 0;
     this.device.removeEventListener('gattserverdisconnected', this.disconnected);
     this.tx?.removeEventListener('characteristicvaluechanged', this.notification);
-    if (this.device.gatt?.connected) this.device.gatt.disconnect();
+    try{if(latestLink.get(this.device)===this&&this.device.gatt?.connected)this.device.gatt.disconnect();}catch{/* The browser may already have dropped the link. */}
     this.wake?.();
     if (error) this.onDisconnect?.(error);
   }

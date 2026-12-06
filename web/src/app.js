@@ -1576,6 +1576,37 @@ function bluetoothStatus(session){
   syncRadioCheck();
   return summarized;
 }
+function bluetoothConnectionProgress(message){
+  $('bluetooth-status').textContent=message;
+  $('bluetooth-radio').hidden=false;
+}
+async function identifyBluetoothRadio(selected){
+  for(let attempt=0;attempt<2;attempt++){
+    let stage='connecting';
+    const link=new RadioBluetoothLink(selected,()=>{if(state.bluetooth?.link===link)bluetoothStatus(state.bluetooth);},{
+      preferCompanion:appleMobile&&/^MeshCore\b/i.test(selected.name||''),
+      onDiscover:()=>{
+        stage='finding the service';
+        bluetoothConnectionProgress('Bluetooth connected. Finding the radio’s service…');
+      },
+    });
+    try{
+      await link.open();
+      stage='reading the radio identity';
+      bluetoothConnectionProgress('Reading the radio’s identity and firmware version over Bluetooth…');
+      const device=link.protocol==='meshtastic'?await detectMeshtasticBluetooth(link):await detectMeshCoreCompanion(link,{timeoutMs:7000});
+      if(!link.connected)throw link.error||Object.assign(Error('The radio disconnected from Bluetooth.'),{code:'BLUETOOTH_DISCONNECTED'});
+      if(!device||(!isMeshtastic(device)&&!(/^[a-f0-9]{64}$/.test(device.publicKey)&&/[1-9a-f]/.test(device.publicKey))))fail('The selected radio did not report a supported application identity over Bluetooth.');
+      return {link,device};
+    }catch(error){
+      link.close();
+      log(`Bluetooth stopped while ${stage}. ${error.message||String(error)}`);
+      if(attempt||(error.code!=='BLUETOOTH_DISCONNECTED'&&error.name!=='NetworkError'))throw error;
+      bluetoothConnectionProgress('Bluetooth connection interrupted. Reconnecting to the same radio…');
+      await new Promise(resolve=>setTimeout(resolve,400));
+    }
+  }
+}
 async function connectBluetoothRadio({verification=false}={}){
   const previous=state.bluetooth;
   if(previous?.link.connected&&!verification){previous.link.close();bluetoothStatus(previous);return;}
@@ -1584,15 +1615,14 @@ async function connectBluetoothRadio({verification=false}={}){
   let selected;
   try{selected=await chooseBluetoothRadio(navigator.bluetooth);}
   catch(error){if(error.name==='NotFoundError'){notice('Bluetooth selection cancelled.');return chooserCancelled;}throw error;}
-  if(appleMobile)void prepareLocalBackupDownloads()?.catch(()=>{});
   if(previous?.link.connected)previous.link.close();
-  $('bluetooth-status').textContent='Connecting over Bluetooth. Enter the radio PIN if prompted.';
-  updateBluetoothControls();
-  const link=new RadioBluetoothLink(selected,()=>{if(state.bluetooth?.link===link)bluetoothStatus(state.bluetooth);});
+  notice('');
+  bluetoothConnectionProgress('Connecting over Bluetooth. Enter the radio PIN if prompted.');
+  let link;
   try{
-    await link.open();
-    const device=link.protocol==='meshtastic'?await detectMeshtasticBluetooth(link):await detectMeshCoreCompanion(link,{timeoutMs:7000});
-    if(!link.connected||!device||(!isMeshtastic(device)&&!(/^[a-f0-9]{64}$/.test(device.publicKey)&&/[1-9a-f]/.test(device.publicKey))))fail('The selected radio did not report a supported application identity over Bluetooth.');
+    let device;
+    ({link,device}=await identifyBluetoothRadio(selected));
+    if(appleMobile)void prepareLocalBackupDownloads()?.catch(()=>{});
     const backup=previous&&device.publicKey&&previous.link.device.id===selected.id&&previous.device.publicKey===device.publicKey?previous.backup:null;
     state.bluetooth={link,device,backup};
     if(!verification){state.wifiCompanionUpdate=null;state.wifiCompanionExpansion=null;}
@@ -1608,11 +1638,12 @@ async function connectBluetoothRadio({verification=false}={}){
       :'Bluetooth radio identified. Firmware installation uses the USB bootloader.');
     return state.bluetooth;
   }catch(error){
-    link.close();
-    if(state.bluetooth?.link===link)state.bluetooth=previous;
+    link?.close();
+    if(link&&state.bluetooth?.link===link)state.bluetooth=previous;
     if(previous)bluetoothStatus(previous);
-    else $('bluetooth-status').textContent=error.code==='BLUETOOTH_APPLICATION_SERVICE'
-      ?'Disconnect the MeshCore app from the radio, then try connecting here again.'
+    else $('bluetooth-status').textContent=error.code==='BLUETOOTH_DISCONNECTED'
+      ?'The radio disconnected before it could be identified. Reconnect to the running radio and enter its PIN if prompted.'
+      :error.code==='BLUETOOTH_APPLICATION_SERVICE'?'Disconnect the MeshCore app from the radio, then try connecting here again.'
       :'Bluetooth connection failed. Check the pairing PIN and disconnect any other client before retrying.';
     throw error;
   }
@@ -5620,7 +5651,7 @@ if ('serial' in navigator) {
     status.hidden=true;
   }
   if (navigator.bluetooth?.requestDevice) {
-    notice('For a Bluetooth update, choose the exact hardware and an nRF52 application under Update, then select Update over Bluetooth.');
+    notice('');
   } else if(appleMobile){
     const launch=$('open-bluefy');
     if(window.location.protocol==='https:'){

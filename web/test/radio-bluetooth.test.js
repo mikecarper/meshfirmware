@@ -47,6 +47,51 @@ test('Companion service discovery accepts uppercase UUIDs from a phone Bluetooth
   } finally { link.close(); }
 });
 
+test('a known iPhone Companion uses the exact service without bulk discovery',async()=>{
+  const {device}=peripheral(meshCore);
+  const [service]=await device.gatt.getPrimaryServices();
+  device.gatt.getPrimaryServices=async()=>assert.fail('The known Companion should not enumerate unrelated services');
+  device.gatt.getPrimaryService=async uuid=>{assert.equal(uuid,meshCore[0]);return service;};
+  const link=new RadioBluetoothLink(device,null,{preferCompanion:true});
+  try{await link.open();assert.equal(link.protocol,'meshcore');}
+  finally{link.close();}
+});
+
+test('a Bluetooth disconnect interrupts an unresolved native discovery even without a DOM event',{timeout:3000},async()=>{
+  for(const emitsEvent of [true,false]){
+    const {device}=peripheral(meshCore);
+    let started;
+    const discovery=new Promise(resolve=>{started=resolve;});
+    device.gatt.getPrimaryServices=()=>{started();return new Promise(()=>{});};
+    const link=new RadioBluetoothLink(device);
+    const opening=assert.rejects(link.open(),{code:'BLUETOOTH_DISCONNECTED'});
+    await discovery;
+    if(emitsEvent)device.gatt.disconnect();
+    else device.gatt.connected=false;
+    await opening;
+    assert.equal(link.closed,true);
+  }
+});
+
+test('a late native connect does not disconnect a newer link to the same radio',async()=>{
+  const {device}=peripheral(meshCore);
+  const connect=device.gatt.connect;
+  let finishFirst;
+  device.gatt.connect=()=>new Promise(resolve=>{finishFirst=()=>resolve(device.gatt);});
+  const first=new RadioBluetoothLink(device);
+  const opening=assert.rejects(first.open(),{code:'BLUETOOTH_DISCONNECTED'});
+  device.gatt.disconnect();
+  await opening;
+  device.gatt.connect=connect;
+  const second=new RadioBluetoothLink(device);
+  await second.open();
+  try{
+    finishFirst();
+    await Promise.resolve();
+    assert.equal(second.connected,true);
+  }finally{second.close();}
+});
+
 test('an incomplete bulk service list falls back to exact Companion or Meshtastic UUID lookups', async()=>{
   for (const [profile, protocol] of [[meshCore,'meshcore'],[meshtastic,'meshtastic']]) {
     const radio=peripheral(profile);
