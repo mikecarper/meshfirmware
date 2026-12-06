@@ -100,7 +100,8 @@ The board must already have standard OTAFIX 2.4.13 or later with Nordic Secure
 DFU (`FE59`). The page checks the catalog application ZIP and sends its original
 application bytes with an unsigned, board-specific Secure DFU header. This
 works with standard builds that accept unsigned applications. A Legacy-only
-bootloader can use the Nordic phone app with the original Legacy ZIP.
+bootloader can use the Nordic phone app with the original Legacy ZIP. For a
+board-specific bootloader update, use the [standard OTAFIX 2.4.14 release](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.14).
 
 For the Nordic app workflow, connect the running nRF52 Companion, select its
 Bluetooth or Full Companion build under **Update**, and click **Download

@@ -131,9 +131,11 @@ const recoveryUsb2412=new Map([
   ['239a:00b3',['keepteen_lt1','promicro_nrf52840']],
   ['239a:00da',['lilygo_techo_lite','pca10056','thinknode_m1','thinknode_m3','thinknode_m6']],
 ]);
+const recoveryUsbWithX1=new Map([...recoveryUsb2412,['2886:0057',['t1000_e','meshtracker_x1']]]);
 const recoveryUsb=new Map([
   ['v0.11.0-OTAFIX2.4.12',recoveryUsb2412],
-  ['v0.11.0-OTAFIX2.4.13',new Map([...recoveryUsb2412,['2886:0057',['t1000_e','meshtracker_x1']]])],
+  ['v0.11.0-OTAFIX2.4.13',recoveryUsbWithX1],
+  ['v0.11.0-OTAFIX2.4.14',recoveryUsbWithX1],
 ]);
 const recoveryVolumes=new Map([
   ['GAT562BOOT',['gat562']],['MESHPOCKET',['heltec_mesh_pocket']],['HT-n5262G',['heltec_t096']],

@@ -56,8 +56,8 @@ export function parseBootloaderInfo(text) {
 
 // Full exact Model + Board-ID pairs reviewed against src/boards/**/board.h,
 // including inherited headers and source-confirmed factory identities. No
-// substring/case folding. The OTAFIX 2.4.13 profile reference is:
-// https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.13/src/boards
+// substring/case folding. The OTAFIX 2.4.14 profile reference is:
+// https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.14/src/boards
 // These describe the INSTALLED loader, never independent physical-board proof.
 const records = [
   ['HT-n5262', 'HT-n5262', ['Heltec T114'], ['239a:0071'], 'legacy-heltec'],

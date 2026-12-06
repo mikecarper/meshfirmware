@@ -7,7 +7,7 @@ import {canonicalHardware} from './hardware-aliases.js';
 // board.h, including inherited headers and the factory identities reviewed in
 // bootloader-info.js. The full union is retained before catalog intersection:
 // provider/role filtering must not turn a shared USB ID into board proof.
-// Source: https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.13/src/boards
+// Source: https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.14/src/boards
 // Additional factory/current source headers: gat562_mesh_watch13, meshtiny,
 // muzi_base, nano_g2_ultra, lilygo_techo_card, lilygo_t_impulse_plus,
 // heltec_mesh_solar and meshtracker_x1. These are hints, not bootloader offers.
@@ -29,7 +29,7 @@ const usbCandidates = new Map([
   ['2886:1667', {hardware: ['Seeed Studio Wio Tracker L1 Pro', 'Seeed Studio Wio Tracker L1 E-Ink', 'Seeed WioTracker L1 1W'], profiles: ['wio_tracker_l1']}],
   ['4251:8695', {hardware: ['UnitEng Nano G2 Ultra'], profiles: ['nano_g2_ultra']}],
 ]);
-const reviewedProfileTags = new Set(['v0.11.0-OTAFIX2.4.12', 'v0.11.0-OTAFIX2.4.13']);
+const reviewedProfileTags = new Set(['v0.11.0-OTAFIX2.4.12', 'v0.11.0-OTAFIX2.4.13', 'v0.11.0-OTAFIX2.4.14']);
 const unique = values => [...new Set(values)].sort();
 const usbIdentity = info => [info?.usbVendorId, info?.usbProductId].every(value => Number.isInteger(value) && value >= 0 && value <= 65535)
   ? [info.usbVendorId, info.usbProductId].map(value => value.toString(16).padStart(4, '0')).join(':') : '';
