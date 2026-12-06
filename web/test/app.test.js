@@ -20,6 +20,7 @@ import {chooseConnection,parseUsbMode,captureNrfDfuEvidence,nrfDfuEvidenceCurren
 import {lookupUsbConnectionMap} from '../src/usb-connection-map.js';
 import {createNextStepScroller} from '../src/next-step-scroll.js';
 import * as dualBoot from '../src/dual-boot.js';
+import * as bluetoothSlots from '../src/bluetooth-slot-update.js';
 import {recoverEspRomAfterSignalError,serialControlSignalError,tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
 import {catalogProvider,catalogItemKey} from '../src/catalog.js';
 import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from '../src/catalog-choices.js';
@@ -109,6 +110,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
   Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
   Object.assign(context,dualBoot);
+  Object.assign(context,bluetoothSlots);
   context.petPanel=()=>({controls(){}});
   context.readerPanel=()=>({controls(){}});
   Object.assign(context,{advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation});
@@ -3649,10 +3651,19 @@ test('Bluetooth update downloads reject missing digest proof and destructive app
   }
 });
 
-async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,approve=true,corruptDownload=false,missingDigest=false,changeSelection=false,desktopPlatform}={}) {
-  const events=[], downloads=[], payload=new Uint8Array(64), vector=new DataView(payload.buffer);
+async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,approve=true,corruptDownload=false,missingDigest=false,changeSelection=false,desktopPlatform,trial=false}={}) {
+  const events=[], downloads=[], payload=new Uint8Array(trial?440:64), vector=new DataView(payload.buffer);
   vector.setUint32(0,0x20020000,true);
   vector.setUint32(4,0x26009,true);
+  if(trial){
+    payload.set(new TextEncoder().encode('MC2TRAP1'),48);
+    const trailer=payload.length-56;
+    payload.set(new TextEncoder().encode('EndF'),trailer);
+    vector.setUint32(trailer+4,trailer,true);
+    payload.set(Buffer.from(firmwareHash(payload.subarray(0,trailer)).slice(0,16),'hex'),trailer+8);
+    vector.setUint32(trailer+16,0x01120001,true);
+    payload.set(new TextEncoder().encode('Heltec_t096'),trailer+24);
+  }
   const init=new Uint8Array(14), header=new DataView(init.buffer);
   header.setUint16(0,0x52,true);
   header.setUint16(8,1,true);
@@ -3793,6 +3804,46 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   assert.equal(ui.elements.get('dismiss-wireless').textContent,'Done');
   ui.elements.get('dismiss-wireless').onclick();
   assert.equal(ui.elements.get('reconnect-wireless').hidden,true);
+});
+
+test('Update Firmware uses the paired slot trial without switching to Nordic DFU, even on an interrupted trial',async()=>{
+  for(const failure of [null,'offset','finish','busy']){
+    const ui=await wirelessUpdateWorkbench({trial:true});
+    const publicKey='11'.repeat(32),recorded=[],actions=[];
+    const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey,bootSlots:{active:'-'}}};
+    ui.context.session=session;
+    ui.evaluate('state.bluetooth=session;controls();');
+    ui.context.verifyBackup=archive=>archive.payload;
+    ui.context.requestLocalBackupDownload=async(name,json)=>{ui.downloads.push({name,json});return true;};
+    ui.context.savePreparedWirelessUpdate=async draft=>{recorded.push(draft);return true;};
+    ui.context.MeshCore=class{
+      async backup(){return {payload:{role:'companion',publicKey}};}
+      async request(bytes,response){
+        const [cmd,op]=bytes;
+        assert.equal(response,0);assert.equal(cmd,0x4b);assert.equal(ui.downloads.length,1);
+        actions.push(op);
+        const ack=new Uint8Array(6);ack[1]=op;
+        if(op===0x20)return Uint8Array.of(0,op,1);
+        if(op===0x21 && failure==='busy')throw Error('Radio busy');
+        if(op===0x22){
+          const offset=new DataView(Uint8Array.from(bytes).buffer).getUint32(2,true);
+          new DataView(ack.buffer).setUint32(2,offset+bytes.length-6+(failure==='offset'?1:0),true);
+        }
+        if(op===0x23){
+          assert.equal(recorded.at(-1).phase,'unconfirmed');
+          if(failure==='finish')throw Error('Bluetooth disconnected during trial boot');
+          new DataView(ack.buffer).setUint32(2,440,true);
+        }
+        return ack;
+      }
+      async cli(){throw Error('Unexpected Nordic handoff');}
+    };
+    await ui.elements.get('update-firmware').onclick();
+    assert.deepEqual(actions,failure==='offset'?[32,33,34,36]:failure==='busy'?[32,33]:[32,33,34,34,34,35],ui.elements.get('notice').textContent);
+    assert.equal(recorded.at(-1)?.phase,failure==='finish'?'unconfirmed':failure?undefined:'transferred');
+    if(!failure)assert.match(recorded.at(-1).trialImageHash,/^[0-9a-f]{64}$/);
+    assert.ok(!ui.events.includes('chooser'));assert.ok(!ui.events.includes('transfer'));
+  }
 });
 
 test('the Bluetooth update button falls back to Nordic handoff and keeps the backup after cancelling flash',async()=>{

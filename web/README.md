@@ -941,6 +941,12 @@ affected earlier attempts; port routing alone is not proven to be the sole cause
 The browser requires a fresh selected ROM session and chip identity before
 writing; no blind retry or 1200-baud fallback follows an uncertain handoff.
 
+### Bluetooth updates with automatic fallback
+
+Connect to the running Full Companion and choose **Update Firmware**. When the installed app, bootloader, storage and selected build support a trial, the browser uses that same connection to back up settings and send the candidate to external storage. The radio keeps the running image in slot A and verifies the complete candidate in slot B before restarting. After a successful startup check it promotes the new build to A and keeps the previous build in B. A reset before the candidate confirms startup triggers recovery from A.
+
+Keep the radio powered and any slot storage attached through the restart. **Reconnect & check settings** shows which build started. A radio that is already advertising its Nordic DFU service uses its ordinary bootloader update flow.
+
 ### Start a saved nRF52 build from USB DFU
 
 Select the radio’s idle DFU port and open **Advanced options & troubleshooting**. The flasher asks the installed bootloader which commands it supports. **Start firmware from USB DFU** appears when it reports current-firmware startup support. Saved slot A/B and the four-tap shortcut appear only when the bootloader reports those features. Older bootloaders that stay silent leave the section hidden. Restoring a different build rewrites the application. Keep the radio powered until the application returns. Reconnect to see which build is running under **Dual boot**.

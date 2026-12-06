@@ -84,11 +84,18 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
-test('Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings', {timeout: 30000}, async t => {
+for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot trial and checks promotion on reconnect':'Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings', {timeout: 30000}, async t => {
   const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
   const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
   payload.writeUInt32LE(0x20020000,0);
   payload.writeUInt32LE(0x27009,4);
+  if(trial){
+    const tail=payload.length-56;
+    payload.write('MC2TRAP1',48);payload.write('mOTALay1',tail-24);
+    payload.fill(0,tail);payload.write('EndF',tail);payload.writeUInt32LE(tail,tail+4);
+    createHash('sha256').update(payload.subarray(0,tail)).digest().copy(payload,tail+8,0,8);
+    payload.writeUInt32LE(0x01190001,tail+16);payload.write('t1000e',tail+24);
+  }
   const bytes=Buffer.from(legacyZip(payload,'application',{},{softDeviceId:0x123}));
   const name=`t1000e_companion_radio_full-${version}.zip`, url=`https://example.test/${name}`;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
@@ -110,7 +117,7 @@ test('Bluefy reconnects a T1000-E during identification, backs it up, then updat
   await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key})=>{
+  await page.addInitScript(({imageLength,version,key,trial,imageHash})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -187,10 +194,28 @@ test('Bluefy reconnects a T1000-E during identification, backs it up, then updat
         case 4: send([2,0,0,0,0]);send([4,0,0,0,0]);break;
         case 31: send(channel);break;
         case 32: window.channelWrites++;channel.set(frame.subarray(1),1);send([0]);break;
+        case 0x4b:{
+          if(!trial){send([1,1]);break;}
+          const op=frame[1],ack=new Uint8Array(6),view=new DataView(frame.buffer,frame.byteOffset,frame.byteLength);
+          ack[1]=op;
+          if(op===0x20){send([0,op,1]);break;}
+          if(op===0x21 && view.getUint32(2,true)!==imageLength)throw Error('Wrong candidate length');
+          if(op===0x22){
+            if(view.getUint32(2,true)!==result.received.length)throw Error('Wrong offset');
+            result.received.push(...frame.subarray(6));
+          }
+          if(op===0x23){
+            const sum=await crypto.subtle.digest('SHA-256',Uint8Array.from(result.received));
+            if(!new Uint8Array(sum).every((b,i)=>b===frame[2+i]))throw Error('Wrong candidate hash');
+            result.activated=true;
+          }
+          new DataView(ack.buffer).setUint32(2,result.received.length,true);send(ack);break;
+        }
         case 66: {
           const command=decoder.decode(frame.subarray(1));
           if(command==='start ota')window.dfuRequested=true;
-          const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`:'Unknown command';
+          const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`
+            :command==='ota slots'&&trial?`DUALBOOT1 active=A a=${result.activated&&window.healthyTrial?imageHash.slice(0,8):'11223344'} b=${result.activated&&!window.healthyTrial?imageHash.slice(0,8):'-'}`:'Unknown command';
           send([29,...encoder.encode(reply)]);break;
         }
         default: send([1,1]);
@@ -217,7 +242,7 @@ test('Bluefy reconnects a T1000-E during identification, backs it up, then updat
       companion.chooser++;
       return app;
     }}});
-  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex'))});
+  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,imageHash:createHash('sha256').update(payload).digest('hex')});
   await visit(page,address);
   const connect=page.locator('#update-firmware.next-action');
   assert.equal(await connect.textContent(),'Connect & back up');
@@ -230,6 +255,18 @@ test('Bluefy reconnects a T1000-E during identification, backs it up, then updat
   const savedChannel=Buffer.from(archive.payload.channels[0],'hex');
   assert.equal(savedChannel.subarray(2,34).toString().split('\0')[0],'Fixture channel');
   assert.equal(savedChannel[34],7);
+  if(trial){
+    await page.locator('#flash-progress-reconnect.next-action').waitFor({timeout:8000});
+    assert.deepEqual(await page.evaluate(()=>({dfu:!!window.dfuRequested,chooser:window.dfuFixture.chooser})),{dfu:false,chooser:0});
+    assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),payload);
+    await page.locator('#flash-progress-reconnect').click();
+    await page.locator('#wireless-update-status').getByText(/previous firmware is running/).waitFor({timeout:5000});
+    await page.evaluate(()=>window.healthyTrial=true);
+    await page.locator('#reconnect-wireless').click();
+    await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor({timeout:5000});
+    verifyTraffic();
+    return;
+  }
   await page.locator('#wireless-dfu-step.next-action').waitFor({timeout:10000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });

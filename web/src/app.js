@@ -45,6 +45,7 @@ import { recoverEspRomAfterSignalError, serialControlSignalError, tryNativeUsbFa
 import { MigrationApproval } from './migration-approval.js';
 import { assessBootloaderVersion } from './bootloader-version.js';
 import { canReadBootSlots, readBootSlots, canChangeBootSlot, changeBootSlot, checkSlotStorage, completeBootSlotReply } from './dual-boot.js';
+import { slotTrialImage, supportsBluetoothSlotTrial, sendBluetoothSlotTrial } from './bluetooth-slot-update.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { firmwareFilesLinks } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
@@ -1381,7 +1382,8 @@ function updateWirelessControls(){
     :bluetoothBackup?(bluetooth?'Back up & start update':'Connect & back up'):'Update Firmware';
   const downgrade=target?.version?firmwareVersionWarning(installed,target.version):'';
   const instruction=verified?[`Installed version verified: ${draft.reportedVersion}.`,draft.settingsCheck].filter(Boolean).join(' ')
-    :result?(state.wirelessVerifyMessage||(draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect to check the installed firmware and see whether settings need restoring.'
+    :result?(state.wirelessVerifyMessage||(draft?.trialImageHash?'Reconnect to see which firmware started and check your settings.'
+      :draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect to check the installed firmware and see whether settings need restoring.'
       :draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
     :!bluetoothBackup&&!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
@@ -1409,7 +1411,8 @@ function updateBluetoothControls(){
     ?(item?'Use Update over Bluetooth with a Secure DFU bootloader, or download the ZIP for the Nordic DFU app.':'Choose a Bluetooth or Full Companion build under Update.')
     :'Connect a supported nRF52 Companion over Bluetooth to download its update ZIP.';
   const wireless = selectedSecureBleItem();
-  $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless;
+  $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless ||
+    (wirelessDraftMatches('bluetooth',wireless)&&!!state.wirelessDraft.trialImageHash);
   $('flash-secure-bluetooth').disabled ||= !wireless;
   $('save-bluetooth-update-backup').hidden=!wireless||!session?.backup||bluetoothBoard()?.hardware!==wireless.hardware;
   $('save-bluetooth-update-backup').textContent=appleMobile&&navigator.share?'Save settings backup':'Download settings backup';
@@ -1419,7 +1422,7 @@ function updateBluetoothControls(){
     $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':connected?'Update over Bluetooth':'Install from Bluetooth DFU';
     $('secure-bluetooth-hint').hidden=handoff;
     $('secure-bluetooth-hint').textContent=handoff?'':connected&&session.device.role==='companion'
-        ?'Downloads a settings backup and requests Bluetooth update mode.'
+        ?(session.device.bootSlots?'Downloads a settings backup and checks whether the radio can try the update in slot B.':'Downloads a settings backup and requests Bluetooth update mode.')
         :'Use this if the radio is already in DFU. For a running radio, use the main update button to back up first.';
   }
   updateWifiCompanionControls();
@@ -1463,6 +1466,51 @@ async function requestBluetoothDfu(session){
   return session.link.connected&&(await session.link.enterSecureDfu?.()||false);
 }
 
+async function tryBluetoothSlotUpdate(session,item,pkg,digest,archiveBytes){
+  if(!['companionBle','companionFull'].includes(item.role))return false;
+  const candidate=slotTrialImage(pkg);
+  if(!candidate)return false;
+  const radio=new MeshCore(session.link,{timeoutMs:7000});
+  const request=async(frame,code)=>{
+    // The first snapshot and the final readback can each take minutes on NOR or SD.
+    radio.timeoutMs=[0x21,0x23].includes(frame[1])?300000:10000;
+    try{return await radio.request(frame,code);}
+    catch(error){
+      if(error.meshcoreCommand===0x4b&&error.meshcoreErrorCode===4)
+        fail('The radio could not reserve space for this update. Let any active transfer finish, then check the external storage under Dual boot.');
+      if(error.meshcoreCommand===0x4b&&error.meshcoreErrorCode===5)
+        fail('The radio could not write or verify the saved firmware. Check the storage and retry.');
+      throw error;
+    }
+  };
+  if(!await supportsBluetoothSlotTrial(request))return false;
+  const current=()=>{
+    if(state.bluetooth!==session||!session.link.connected||state.items[Number($('artifact').value)]!==item||$('artifact').value==='')
+      fail('The radio disconnected or the selected firmware changed. Reconnect to check the radio.');
+  };
+  current();
+  const draft={...wirelessDraftFor('bluetooth',item,session.device,'unconfirmed',digest),
+    backupSaved:!!session.backup,trialImageHash:candidate.hash};
+  await withFlashProgress(pkg.name,'Saving the running firmware for recovery…',async()=>{
+    $('flash-progress-warning').textContent='Keep this page open while the firmware is sent to the radio.';
+    let lastPercent=-1;
+    await sendBluetoothSlotTrial(candidate,{request,current,progress:(sent,total)=>{
+      const percent=Math.floor(100*sent/total);
+      if(percent===lastPercent)return;
+      lastPercent=percent;
+      progress(sent/total,'Writing the update to external storage');
+    },beforeFinish:async()=>{
+      progress(1,'Checking the saved firmware before trial boot…');
+      await rememberWirelessUpdate(draft,archiveBytes,session.backup?.archive);
+    }});
+  },{completionAdvice:'The radio will try the new firmware and keep the previous version available for recovery.',
+    failureAdvice:'Reconnect to check the running firmware. If the trial already started, let the radio finish restarting before trying again.'});
+  await rememberWirelessUpdate({...draft,phase:'transferred'});
+  if(state.flashResult)state.flashResult.wireless=true;
+  notice('Firmware saved. The radio is restarting to test the update.');
+  return true;
+}
+
 async function updateOverSecureBluetooth() {
   const item = selectedSecureBleItem();
   if (!item) fail('Choose the exact hardware and an nRF52 application under Update.');
@@ -1471,6 +1519,7 @@ async function updateOverSecureBluetooth() {
   const prepared=wirelessDraftMatches('bluetooth',item)?state.wirelessDraft:null;
   if(session?.link.connected&&prepared?.publicKey&&session.device.publicKey!==prepared.publicKey)
     fail('The prepared update belongs to a different radio. Reconnect that radio or discard the prepared update.');
+  if(prepared?.trialImageHash)return verifyWirelessUpdate();
   const preparing=session?.link.connected&&session.device.role==='companion'&&!prepared;
   const offlinePage=preparing?warmWirelessUpdatePage():null;
   if(bluetoothUpdateNeedsBackup(item)){
@@ -1485,7 +1534,9 @@ async function updateOverSecureBluetooth() {
     bluetoothStatus(session);
   }
   if(preparing){
-    const {bytes,digest}=await inspectBluetoothUpdate(item,session.device);
+    const {pkg,bytes,digest}=await inspectBluetoothUpdate(item,session.device);
+    if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
+    if(await tryBluetoothSlotUpdate(session,item,pkg,digest,bytes))return;
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
     const draft={...wirelessDraftFor('bluetooth',item,session.device,'handoff',digest),backupSaved:!!session.backup};
     state.wirelessDfuRequested=false;
@@ -2064,6 +2115,21 @@ async function verifyWirelessUpdate(){
     (board?.hardware!==draft.item.hardware&&!(draft.publicKey&&draft.model&&device.model===draft.model)))
     fail('Choose the same radio to check its installed version.');
   const versionMatches=reported&&expected&&reported.replace(/^v/i,'')===expected.replace(/^v/i,'');
+  if(draft.trialImageHash){
+    if(device.publicKey!==draft.publicKey)fail('Reconnect the same radio to check the trial firmware.');
+    const slots=await readBootSlots(command=>bootSlotCommand(session.link,device,command));
+    if(state.wirelessDraft!==draft||session!==state.bluetooth)return;
+    if(slots?.active!=='A' || slots.A!==draft.trialImageHash.slice(0,8)){
+      state.wirelessRestoreTarget=null;
+      const expectedHash=draft.trialImageHash.slice(0,8);
+      state.wirelessVerifyMessage=slots?.active==='A'&&slots.B===expectedHash
+        ?'The previous firmware is running in slot A. The update is saved in slot B.'
+        :slots?.active==='B'&&slots.B===expectedHash?'The update is running its startup check in slot B. Check again in a moment.'
+        :'The radio has not confirmed the staged image as its running firmware. Check again after it finishes restarting.';
+      notice(state.wirelessVerifyMessage);
+      return;
+    }
+  }
   if(!versionMatches){
     state.wirelessRestoreTarget=null;
     state.wirelessVerifyMessage=reported?`Radio reports ${reported}. Expected ${draft.item.version}.`:'The radio did not report an exact installed version.';
