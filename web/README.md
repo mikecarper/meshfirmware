@@ -1001,7 +1001,7 @@ bounds checks. Forced transfers still do not prove that the image will boot.
 
 Select the exact nRF52840 board and open **Signed-only OTAFIX bootloader**.
 The option reads the exact companion tag for the selected standard release.
-The [2.4.13 companion release](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.13)
+The [2.4.14 companion release](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.14)
 also carries the command-line tool for standard and signed-only packages.
 Generate a P-256 key and keep the downloaded PEM somewhere safe, or import a
 P-256 PKCS#8 private key or SPKI public key PEM. The browser retains an imported
