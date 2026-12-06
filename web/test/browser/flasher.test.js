@@ -129,7 +129,7 @@ for (const [mode,title] of [
     delete Navigator.prototype.serial;
     const radio=Object.assign(new EventTarget(),{name:'T1KE_DFU',id:'fixture-t1000-dfu'}),control=new EventTarget();
     const objects=[null,{maximum:256,offset:0,crc:0},{maximum:4096,offset:0,crc:0}];
-    const result=window.dfuFixture={chooser:0,connections:0,rejections:0,resumedAt:null,firstRetryReceiptInterval:null,received:[],activated:false};
+    const result=window.dfuFixture={chooser:0,connections:0,rejections:0,resumedAt:null,firstRetryReceiptInterval:null,received:[],packetLengths:[],activated:false};
     let selected,interval,packetCount;
     const notify=(op,status,...words)=>{
       const value=new DataView(new ArrayBuffer(3+4*words.length));
@@ -152,11 +152,12 @@ for (const [mode,title] of [
       }
     };
     const packet={writeValue:async bytes=>{
-      if(bytes.length>20)throw new Error('Invalid Bluefy packet size');
+      if(!protectedPage&&bytes.length>20)throw new Error('Invalid Bluefy packet size');
       const object=objects[selected];
       if(selected===2){
-        if(result.connections===1&&object.offset===160){result.rejections++;notify(8,8);return;}
-        if(result.connections===2&&result.resumedAt===null){result.resumedAt=object.offset;result.firstRetryReceiptInterval=interval;}
+        if(!protectedPage&&result.connections===2&&object.offset===160){result.rejections++;notify(8,8);return;}
+        if(result.connections===3&&result.resumedAt===null){result.resumedAt=object.offset;result.firstRetryReceiptInterval=interval;}
+        result.packetLengths.push(bytes.length);
         result.received.push(...bytes);
       }
       let crc=object.crc^0xffffffff;
@@ -299,11 +300,19 @@ for (const [mode,title] of [
   await page.waitForFunction(()=>document.getElementById('flash-progress-title').textContent==='DONE'||
     document.getElementById('notice').classList.contains('error'),{},{timeout:5000});
   assert.equal(await page.locator('#flash-progress-title').textContent(),'DONE',await page.locator('#notice').textContent());
-  const {received,...result}=await page.evaluate(()=>window.dfuFixture);
-  assert.deepEqual(result,{chooser:1,connections:2,rejections:1,resumedAt:160,firstRetryReceiptInterval:1,activated:true});
+  const {received,packetLengths,...result}=await page.evaluate(()=>window.dfuFixture);
+  assert.deepEqual(result,protectedPage
+    ?{chooser:1,connections:1,rejections:0,resumedAt:null,firstRetryReceiptInterval:null,activated:true}
+    :{chooser:1,connections:3,rejections:1,resumedAt:160,firstRetryReceiptInterval:1,activated:true});
   assert.deepEqual(Buffer.from(received),payload);
   assert.equal(await page.locator('#flash-progress-percent').textContent(),'100%');
-  assert.match(await page.locator('#flash-progress-log').textContent(),/rejected a firmware packet.*Reconnecting to the same bootloader/);
+  if(protectedPage){
+    assert.equal(packetLengths[0],180);
+    assert.equal(packetLengths.length,47);
+  }else{
+    assert.ok(packetLengths.every(length=>length<=20));
+    assert.match(await page.locator('#flash-progress-log').textContent(),/rejected a firmware packet.*Reconnecting to the same bootloader/);
+  }
   await page.locator('#flash-progress-reconnect.next-action').click({timeout:5000});
   await page.locator('#wireless-update-status').getByText(/Channels differ/).waitFor({timeout:5000});
   assert.equal(await page.evaluate(()=>window.channelWrites),0);

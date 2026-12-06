@@ -5,8 +5,13 @@ const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
-const packetSize = 20, receiptInterval = 8, timeoutMs = 30000;
+const standardPacketSize = 20, fastPacketSize = 180, receiptInterval = 8, timeoutMs = 30000;
 const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
+const timeoutCode = 'BLE_DFU_TIMEOUT', fastPacketCode = 'BLE_DFU_FAST_PACKET_UNAVAILABLE';
+const receiptMismatch = 'The offset or checksum on the radio does not match the selected firmware.';
+const fastPacketError = cause => Object.assign(
+  new Error('This Bluetooth connection needs smaller firmware packets.', { cause }), { code: fastPacketCode },
+);
 
 export function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth) {
   if (!bluetooth?.requestDevice) throw new Error('Open the flasher in Chrome or Edge on Windows or macOS, or in Bluefy on iPhone.');
@@ -15,13 +20,14 @@ export function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetoot
 
 function checkReceipt(offset, crc, expectedOffset, expectedCrc) {
   if (offset !== expectedOffset || crc !== expectedCrc) {
-    throw new Error('The offset or checksum on the radio does not match the selected firmware.');
+    throw new Error(receiptMismatch);
   }
 }
 
 class SecureDfuLink {
   constructor(device) {
     this.device = device;
+    this.packetSize = standardPacketSize;
     this.onDisconnect = () => {
       const disconnected = () => this.fail(Object.assign(new Error('Bluetooth disconnected before the transfer was confirmed.'), { code: disconnectCode }));
       // On iOS a queued final notification can reach JavaScript just after the
@@ -55,13 +61,15 @@ class SecureDfuLink {
     this.interrupt?.(this.error);
   }
 
-  async bounded(action) {
+  async bounded(action, waitMs = timeoutMs) {
     if (this.error) throw this.error;
     let timer;
     try {
       const interrupted = new Promise((_, reject) => {
         this.interrupt = reject;
-        timer = setTimeout(() => this.fail(new Error('Timed out waiting for Bluetooth DFU. Reconnect to resume.')), timeoutMs);
+        timer = setTimeout(() => this.fail(Object.assign(
+          new Error('Timed out waiting for Bluetooth DFU. Reconnect to resume.'), { code: timeoutCode },
+        )), waitMs);
       });
       return await Promise.race([interrupted, action()]);
     } finally {
@@ -89,7 +97,7 @@ class SecureDfuLink {
 
   // Register the listener before the write. Bluefy can deliver the notification
   // before the GATT write promise resolves. A disconnect alone never confirms DFU.
-  async exchange(op, length, write, { final = false, allowCommittedBoundary = false } = {}) {
+  async exchange(op, length, write, { final = false, allowCommittedBoundary = false, waitMs } = {}) {
     try {
       return await this.bounded(() => {
         const receipt = new Promise(resolve => {
@@ -106,7 +114,7 @@ class SecureDfuLink {
           return receipt;
         }
         return Promise.all([sent, receipt]).then(([, response]) => response);
-      });
+      }, waitMs);
     } finally { this.pending = null; }
   }
 
@@ -129,11 +137,36 @@ class SecureDfuLink {
     return this.request([create, kind, length, length >>> 8, length >>> 16, length >>> 24]);
   }
 
+  async probeFastPacket(bytes, offset, crc) {
+    const end = offset + fastPacketSize;
+    const chunk = bytes.slice(offset, end);
+    // Web Bluetooth does not report the negotiated write size. Check one
+    // packet using the bootloader's receipt before sending a larger batch.
+    await this.request([setPrn, 1, 0]);
+    let response;
+    try {
+      response = await this.exchange(checksum, 11, async () => {
+        try { await this.writePacket(chunk); }
+        catch (error) { throw fastPacketError(error); }
+      }, { waitMs: 2500 });
+    } catch (error) {
+      if ([timeoutCode, disconnectCode, packetRejectedCode].includes(error.code)) throw fastPacketError(error);
+      throw error;
+    }
+    const confirmed = response.getUint32(3, true);
+    if (confirmed < offset || confirmed > end) throw new Error(receiptMismatch);
+    const confirmedCrc = crc32(bytes.subarray(offset, confirmed), crc);
+    checkReceipt(confirmed, response.getUint32(7, true), confirmed, confirmedCrc);
+    if (confirmed !== end) throw fastPacketError();
+    this.packetSize = fastPacketSize;
+    return confirmedCrc;
+  }
+
   async transferObject(bytes, start, end, crc, prn, onReceipt = () => {}) {
     let count = 0;
     for (let offset = start; offset < end;) {
       // Give mobile GATT bridges a buffer containing just this packet.
-      const chunk = bytes.slice(offset, Math.min(end, offset + packetSize));
+      const chunk = bytes.slice(offset, Math.min(end, offset + this.packetSize));
       offset += chunk.length;
       crc = crc32(chunk, crc);
       if (prn && ++count === prn) {
@@ -160,7 +193,7 @@ class SecureDfuLink {
   }
 }
 
-async function transferApplication(link, command, image, interval, onReceipt, onProgress) {
+async function transferApplication(link, command, image, { interval, tryFast }, onReceipt, onProgress) {
   await link.open();
   // Read both objects before CREATE or EXECUTE. Never erase another transfer
   // on reconnect. The command includes the expected image SHA-256.
@@ -191,6 +224,12 @@ async function transferApplication(link, command, image, interval, onReceipt, on
     const start = offset - offset % maximum;
     const end = Math.min(start + maximum, image.length);
     if (offset === start) await link.create(dataObject, end - start);
+    if (tryFast && link.packetSize === standardPacketSize && end - offset >= fastPacketSize) {
+      onProgress('Checking Bluetooth transfer speed…');
+      crc = await link.probeFastPacket(image, offset, crc);
+      offset += fastPacketSize;
+      onReceipt(offset);
+    }
     // Reset the receipt counter, including when resuming a partial object.
     await link.request([setPrn, interval, 0]);
     crc = await link.transferObject(image, offset, end, crc, interval, onReceipt);
@@ -214,15 +253,21 @@ export async function uploadSecureDfu(device, { command, image, onProgress = () 
     received = offset;
     report('Sending application over Bluetooth');
   };
-  for (const interval of [receiptInterval, 1]) {
+  let profile = { interval: receiptInterval, tryFast: true };
+  while (true) {
     const link = new SecureDfuLink(device);
     try {
-      const resumedFrom = await transferApplication(link, command, image, interval, onReceipt, report);
+      const resumedFrom = await transferApplication(link, command, image, profile, onReceipt, report);
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
       return { bytes: image.length, resumedFrom };
     } catch (error) {
       const dropped = error.code === disconnectCode || (error.name === 'NetworkError' && !device.gatt.connected);
-      if (interval === 1 || link.finalExecuteSent || (!dropped && error.code !== packetRejectedCode)) throw error;
+      if (link.finalExecuteSent) throw error;
+      if (profile.tryFast && error.code === fastPacketCode) {
+        profile = { interval: receiptInterval, tryFast: false };
+      } else if (profile.interval !== 1 && (dropped || error.code === packetRejectedCode)) {
+        profile = { interval: 1, tryFast: false };
+      } else throw error;
       report(`${error.message} Reconnecting to the same bootloader and checking the received bytes…`);
     } finally { link.close(); }
     // Allow the browser's native disconnect to settle before reopening GATT.

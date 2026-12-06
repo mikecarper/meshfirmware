@@ -14,16 +14,22 @@ const packet = '8ec90002-f315-4f60-9fb8-838830daea50';
 class Radio extends EventTarget {
   constructor(options = {}) {
     super();
-    Object.assign(this, { maximum: 400, committed: 0, kind: 0, prn: 0, count: 0, ...options });
+    Object.assign(this, { maximum: 400, committed: 0, kind: 0, prn: 0, count: 0, packetLimit: 180, ...options });
     this.data = [null, Array.from(command.subarray(0, this.commandOffset || 0)), Array.from(image.subarray(0, this.dataOffset || 0))];
     this.operations = [];
+    this.packetWrites = [];
     this.control = new EventTarget();
     this.control.startNotifications = async () => { this.listening = true; };
     const writeControl = async bytes => this.request(bytes);
     const writePacket = async bytes => {
-      assert.ok(bytes.length <= 20, 'write exceeds Bluefy compatibility size');
       assert.equal(bytes.buffer.byteLength, bytes.length, 'the native bridge receives exactly one packet');
-      if (this.kind === 2 && this.interruption && this.connections === 1 && this.data[2].length === 20) {
+      this.packetWrites.push({ kind: this.kind, connection: this.connections, length: bytes.length });
+      if (bytes.length > this.packetLimit) {
+        if (this.oversize === 'drop') return;
+        if (this.oversize === 'truncate') bytes = bytes.subarray(0, this.packetLimit);
+        else throw new DOMException('Bluetooth packet exceeds the negotiated limit', 'NetworkError');
+      }
+      if (this.kind === 2 && this.interruption && this.connections === 1 && this.data[2].length === 180) {
         if (this.interruption === 'disconnect') this.gatt.disconnect();
         else this.notification(8, [], 8);
         return;
@@ -120,12 +126,16 @@ test('chooser filters on Secure DFU and leaves the radio untouched', async () =>
 });
 
 for (const [browser, olderBrowser] of [['desktop Chromium split write methods', false], ['Bluefy-compatible writeValue fallback', true]]) {
-  test(`transfers with small writes and periodic receipts using ${browser}`, async () => {
+  test(`uses larger verified packets with ${browser}`, async () => {
     const radio = new Radio({ olderBrowser, pendingAtt: true });
     const progress = [];
     const result = await uploadSecureDfu(radio, { command, image, onProgress: n => progress.push(n) });
     assert.deepEqual(result, { bytes: image.length, resumedFrom: 0 });
     assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+    const packets = radio.packetWrites.filter(write => write.kind === 2);
+    assert.equal(packets[0].length, 180);
+    assert.equal(packets.length, 10);
+    assert.equal(radio.connections, 1);
     assert.equal(progress.at(-1), 1);
     assert.equal(radio.gatt.connected, false);
   });
@@ -148,10 +158,22 @@ test('one reconnect resumes verified data with a receipt per packet after a reje
     const stages = [];
     const result = await uploadSecureDfu(radio, { command, image, onProgress: (_, stage) => stages.push(stage) });
     assert.equal(radio.connections, 2);
-    assert.equal(result.resumedFrom, 20);
+    assert.equal(result.resumedFrom, 180);
     assert.deepEqual(Uint8Array.from(radio.data[2]), image);
     assert.equal(radio.operations.filter(([op, kind]) => op === 1 && kind === 1).length, 1);
     assert.equal(stages.filter(stage => stage.includes('Reconnecting to the same bootloader')).length, 1);
+  }
+});
+
+test('a 20-byte connection reconnects without re-sending any verified prefix', async () => {
+  for (const oversize of ['reject', 'drop', 'truncate']) {
+    const radio = new Radio({ olderBrowser: true, packetLimit: 20, oversize });
+    const result = await uploadSecureDfu(radio, { command, image });
+    assert.equal(result.resumedFrom, oversize === 'truncate' ? 20 : 0);
+    assert.equal(radio.connections, 2);
+    assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+    assert.ok(radio.packetWrites.filter(write => write.connection === 2).every(write => write.length <= 20));
+    assert.equal(radio.operations.filter(([op, kind]) => op === 1 && kind === 1).length, 1);
   }
 });
 
