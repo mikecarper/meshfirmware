@@ -3719,7 +3719,7 @@ async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,appr
     onProgress(.5,'Sending application over Bluetooth');
     assert.equal(ui.elements.get('flash-progress').value,.5);
   };
-  return {...ui,events,downloads};
+  return {...ui,events,downloads,firmwareBytes:bytes};
 }
 
 test('Bluefy updates the selected verified application without Web Serial or a running Companion connection',async()=>{
@@ -3843,6 +3843,116 @@ test('Update Firmware uses the paired slot trial without switching to Nordic DFU
     assert.equal(recorded.at(-1)?.phase,failure==='finish'?'unconfirmed':failure?undefined:'transferred');
     if(!failure)assert.match(recorded.at(-1).trialImageHash,/^[0-9a-f]{64}$/);
     assert.ok(!ui.events.includes('chooser'));assert.ok(!ui.events.includes('transfer'));
+  }
+});
+
+test('an oversized Bluetooth build stops after saving settings and before any slot write or DFU restart',async()=>{
+  const ui=await wirelessUpdateWorkbench({trial:true}),publicKey='11'.repeat(32);
+  ui.context.session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey}};
+  ui.evaluate('state.bluetooth=session;controls();');
+  ui.context.verifyBackup=archive=>archive.payload;
+  ui.context.requestLocalBackupDownload=async()=>{ui.events.push('backup download');return true;};
+  ui.context.MeshCore=class{
+    async backup(){return {payload:{role:'companion',publicKey,cli:{'get storage.layout':'> int:nrf52=1024K app=0x27000-0x27100 ifs=0xED000+28K; ext:none'}}};}
+    async request(){assert.fail('Unexpected slot command');}
+    async cli(){assert.fail('Unexpected restart');}
+  };
+  await ui.elements.get('update-firmware').onclick();
+  assert.match(ui.elements.get('notice').textContent,/settings backup is available.*smaller build/);
+  assert.deepEqual(ui.events,['backup download','download']);
+  assert.ok(ui.context.session.backup);
+});
+
+test('USB Update Firmware stages a compatible Companion and keeps a reconnect record across a lost final reply',async()=>{
+  for(const outcome of ['ok','lost reply','different radio']){
+    const ui=await wirelessUpdateWorkbench({trial:true,desktopPlatform:'Win32'});
+    const key='11'.repeat(32),ops=[];
+    const item=ui.evaluate('state.items[0]');
+    const pkg=inspectFirmwareBytes(item.name,ui.firmwareBytes);
+    const device={publicKey:key,role:'companion',protocol:14,model:'Heltec T096',bootSlots:{active:'-'}};
+    const port={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x8029})};
+    Object.assign(ui.context,{usbRadio:device,usbPort:port,trialPackage:pkg,
+      currentApplicationEvidence:()=>true,applicationBoard:()=>({hardware:item.hardware}),
+      canPrepareSelectedFirmware:()=>true,resolveNrfPortMode:async()=>{},ensureBackup:async()=>{ops.push('backup');},
+      linkOperation:callback=>callback({}),detectMeshCoreCompanion:async()=>({publicKey:outcome==='different radio'?'22'.repeat(32):key}),
+      acknowledgeFirmwareBoard:async()=>({status:'match'}),firmwareBoardAssessment:()=>({status:'match'}),
+      requestNrf52Handoff:async()=>{ops.push('DFU');},connectionMode:()=>'nrf52'});
+    ui.evaluate('state.port=usbPort;state.device=usbRadio;state.pkg=trialPackage;state.item=state.items[0];state.detectedHardware=state.item.hardware;');
+    ui.context.MeshCore=class{
+      async request(frame){
+        const op=frame[1];ops.push(op);
+        if(op===0x20)return Uint8Array.of(0,op,1);
+        const ack=new Uint8Array(6);ack[1]=op;
+        if(op===0x22)new DataView(ack.buffer).setUint32(2,new DataView(Uint8Array.from(frame).buffer).getUint32(2,true)+frame.length-6,true);
+        if(op===0x23){
+          assert.match(ui.evaluate('state.verification.trialImageHash'),/^[0-9a-f]{64}$/);
+          if(outcome==='lost reply')throw Error('USB disconnected');
+          new DataView(ack.buffer).setUint32(2,pkg.payload.length,true);
+        }
+        return ack;
+      }
+    };
+    const update=ui.evaluate('reviewAndFlashSelectedFirmware()');
+    if(outcome==='ok')await update;
+    else await assert.rejects(update,outcome==='lost reply'?/disconnected/:/same Companion/);
+    assert.deepEqual(ops,outcome==='different radio'?['backup']:['backup',32,33,34,34,34,35]);
+    assert.equal(!!ui.evaluate('state.verification'),outcome!=='different radio');
+  }
+});
+
+test('slot setup uses verified free storage and asks before an in-place update when storage is occupied',async()=>{
+  for(const storage of ['ready','occupied','full','connection lost','unsupported']){
+    const ui=await wirelessUpdateWorkbench({trial:true});
+    const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey:'11'.repeat(32),
+      bootSlots:{storage:'unchecked',loader:true}}};
+    const commands=[];
+    ui.context.session=session;
+    ui.evaluate('state.bluetooth=session;controls();');
+    ui.context.verifyBackup=archive=>archive.payload;
+    ui.context.requestLocalBackupDownload=async()=>true;
+    ui.context.bootSlotCommand=async(_link,_device,command)=>{
+      commands.push(command);
+      if(storage==='connection lost')throw Error('Lost the radio');
+      if(command==='ota slots')return 'DUALBOOT1 active=- a=- b=-';
+      const state=command==='ota slots setup'?'owned':storage;
+      return 'SLOTSPACE1 state='+state+' capacity=8388608 free=7300000 slot=1000000 loader=1';
+    };
+    ui.context.MeshCore=class{
+      async backup(){return {payload:{role:'companion',publicKey:session.device.publicKey}};}
+      async request(){
+        commands.push('probe');
+        if(commands.length===1)throw Object.assign(Error('Slot probe rejected'),{meshcoreCommand:0x4b,meshcoreResponseCode:1,meshcoreErrorCode:storage==='unsupported'?6:4});
+        throw Error('Stop after probe');
+      }
+      async cli(){assert.fail('Unexpected DFU restart');}
+    };
+    ui.context.confirm=async(title,detail,warning)=>{
+      assert.match(title,/without a recovery copy/);assert.match(warning,/settings backup is ready/);
+      commands.push('cancel');return false;
+    };
+    await ui.elements.get('update-firmware').onclick();
+    assert.deepEqual(commands,storage==='ready'?['probe','ota slots check','ota slots setup','ota slots','probe']
+      :storage==='unsupported'?['probe']:storage==='connection lost'?['probe','ota slots check']:['probe','ota slots check','cancel']);
+    assert.ok(session.backup);
+  }
+});
+
+test('reconnecting USB only verifies a staged Companion once the selected image is active and accepted',async()=>{
+  for(const [report,failure] of [
+    ['active=B a=11111111 b=aaaaaaaa',/still checking/],
+    ['active=A a=11111111 b=aaaaaaaa',/has not confirmed/],
+    ['active=A a=aaaaaaaa b=11111111',null],
+  ]){
+    const ui=await storageVerificationWorkbench('companion','int:nrf52=1024K');
+    Object.assign(ui.context.expected,{architecture:'nrf52',model:'Seeed Tracker T1000-E',trialImageHash:'a'.repeat(64)});
+    ui.context.bootSlotCommand=async()=> 'DUALBOOT1 '+report;
+    if(failure){
+      await assert.rejects(ui.evaluate('verifyApplication()'),failure);
+      assert.equal(ui.evaluate('state.verification'),ui.context.expected);
+    }else{
+      await ui.evaluate('verifyApplication()');
+      assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);
+    }
   }
 });
 

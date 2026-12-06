@@ -1124,6 +1124,7 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
     'USE NRF DFU PORT':'Use this DFU port',
     'FLASH':'Flash firmware',
     'FLASH BLUETOOTH':'Install over Bluetooth',
+    'UPDATE IN PLACE':'Update in place',
     'WIPE WITHOUT BACKUP':'Erase & flash without backup',
     'CONTINUE WITHOUT BACKUP':'Continue without backup',
     'CUSTOM ERASE':'Use custom erase utility',
@@ -1466,31 +1467,77 @@ async function requestBluetoothDfu(session){
   return session.link.connected&&(await session.link.enterSecureDfu?.()||false);
 }
 
-async function tryBluetoothSlotUpdate(session,item,pkg,digest,archiveBytes){
-  if(!['companionBle','companionFull'].includes(item.role))return false;
-  const candidate=slotTrialImage(pkg);
+function companionTrialCandidate(item,pkg){
+  return ['companionBle','companionFull'].includes(item?.role)?slotTrialImage(pkg):null;
+}
+
+function checkBackedUpAppSpace(pkg,backup,device){
+  if(pkg?.architecture!=='nrf52'||pkg.kind!=='application'||pkg.erase||!device?.publicKey)return;
+  const payload=backup?.archive?.payload;
+  if(payload?.publicKey!==device.publicKey)return;
+  const raw=(payload.cli||payload.replies)?.['get storage.layout'];
+  if(typeof raw!=='string')return;
+  const layout=/\bint:nrf52=(\d+)K app=0x([\da-f]+)-0x([\da-f]+) ifs=0x([\da-f]+)\+/i.exec(raw);
+  if(!layout)return;
+  const [,flash,base,end,ifs]=layout;
+  const start=parseInt(base,16),limit=parseInt(end,16),fsStart=parseInt(ifs,16);
+  if(start<=0||limit<=start||limit>fsStart||fsStart>=Number(flash)*1024)return;
+  if(pkg.payload.length>limit-start)fail('This build would extend past the radio’s application space. Your settings backup is available. Choose a smaller build.');
+}
+
+async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish,backupSaved}){
   if(!candidate)return false;
-  const radio=new MeshCore(session.link,{timeoutMs:7000});
+  current();
+  if(device.bootSlots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
+  const radio=new MeshCore(link,{timeoutMs:10000});
+  const probe=()=>supportsBluetoothSlotTrial((frame,code)=>radio.request(frame,code));
+  let needsStorage=false;
+  try{
+    const supported=await probe();
+    current();
+    if(!supported)return false;
+  }catch(error){
+    current();
+    if(error.meshcoreCommand!==0x4b||error.meshcoreErrorCode!==4)throw error;
+    if(!device.bootSlots?.storage||!device.bootSlots.loader)
+      fail('The radio is busy or could not reserve enough space. Let any transfer finish, then retry or select a smaller build.');
+    needsStorage=true;
+  }
+  if(device.bootSlots?.storage && device.bootSlots.loader){
+    progress(0,'Checking space for the update…');
+    const storageAction=action=>checkSlotStorage({action,expected:device.bootSlots,current,
+      send:command=>bootSlotCommand(link,device,command),observed:slots=>{device.bootSlots=slots;}});
+    if(device.bootSlots.storage==='unchecked')await storageAction('check');
+    if(device.bootSlots.storage==='ready')await storageAction('setup');
+    current();
+    if(['occupied','full'].includes(device.bootSlots.storage)){
+      const approved=await confirm('Update without a recovery copy?',
+        'There is no free space for a second copy of the firmware.',
+        (backupSaved?'Your settings backup is ready. ':'')+'If the transfer is interrupted, you may need to reinstall the firmware over USB.',
+        'UPDATE IN PLACE',{primaryAction:true});
+      current();
+      if(!approved)notice('Update cancelled. Your radio can keep running its current firmware.');
+      return approved?false:'cancelled';
+    }
+    if(device.bootSlots.storage)fail('The radio could not verify its firmware storage. Reconnect and try again.');
+  }
   const request=async(frame,code)=>{
     // The first snapshot and the final readback can each take minutes on NOR or SD.
     radio.timeoutMs=[0x21,0x23].includes(frame[1])?300000:10000;
     try{return await radio.request(frame,code);}
     catch(error){
       if(error.meshcoreCommand===0x4b&&error.meshcoreErrorCode===4)
-        fail('The radio could not reserve space for this update. Let any active transfer finish, then check the external storage under Dual boot.');
+        fail('The radio is busy or could not reserve enough space. Let any transfer finish, then retry or select a smaller build.');
       if(error.meshcoreCommand===0x4b&&error.meshcoreErrorCode===5)
         fail('The radio could not write or verify the saved firmware. Check the storage and retry.');
       throw error;
     }
   };
-  if(!await supportsBluetoothSlotTrial(request))return false;
-  const current=()=>{
-    if(state.bluetooth!==session||!session.link.connected||state.items[Number($('artifact').value)]!==item||$('artifact').value==='')
-      fail('The radio disconnected or the selected firmware changed. Reconnect to check the radio.');
-  };
-  current();
-  const draft={...wirelessDraftFor('bluetooth',item,session.device,'unconfirmed',digest),
-    backupSaved:!!session.backup,trialImageHash:candidate.hash};
+  if(needsStorage){
+    const supported=await supportsBluetoothSlotTrial(request);
+    current();
+    if(!supported)return false;
+  }
   await withFlashProgress(pkg.name,'Saving the running firmware for recovery…',async()=>{
     $('flash-progress-warning').textContent='Keep this page open while the firmware is sent to the radio.';
     let lastPercent=-1;
@@ -1501,14 +1548,45 @@ async function tryBluetoothSlotUpdate(session,item,pkg,digest,archiveBytes){
       progress(sent/total,'Writing the update to external storage');
     },beforeFinish:async()=>{
       progress(1,'Checking the saved firmware before trial boot…');
-      await rememberWirelessUpdate(draft,archiveBytes,session.backup?.archive);
+      await beforeFinish(candidate.hash);
     }});
   },{completionAdvice:'The radio will try the new firmware and keep the previous version available for recovery.',
     failureAdvice:'Reconnect to check the running firmware. If the trial already started, let the radio finish restarting before trying again.'});
-  await rememberWirelessUpdate({...draft,phase:'transferred'});
-  if(state.flashResult)state.flashResult.wireless=true;
-  notice('Firmware saved. The radio is restarting to test the update.');
   return true;
+}
+
+async function tryUsbSlotUpdate(pkg){
+  const device=state.device,item=state.item,port=state.port,generation=state.generation;
+  if(!currentApplicationEvidence()||device?.role!=='companion'||!device.publicKey||!item||
+      applicationBoard(device)?.hardware!==item.hardware||state.radioDefaults?.provenance)return false;
+  const candidate=companionTrialCandidate(item,pkg);
+  if(!candidate)return false;
+  const current=()=>{
+    if(state.port!==port||state.generation!==generation||state.pkg!==pkg||state.device!==device||
+        state.item!==item||state.installMode!=='update'||$('artifact').value===''||state.items[Number($('artifact').value)]!==item)
+      fail('The radio or selected firmware changed. Reconnect before updating.');
+  };
+  current();
+  const board=firmwareBoardAssessment(pkg);
+  if(board.status==='mismatch')fail(board.reason);
+  await acknowledgeFirmwareBoard(pkg,current);
+  current();
+  const staged=await linkOperation(async link=>{
+    const live=await detectMeshCoreCompanion(link,{timeoutMs:7000});
+    current();
+    if(!live||live.publicKey!==device.publicKey)fail('Reconnect the same Companion before starting its update.');
+    return tryCompanionSlotUpdate({link,device,candidate,pkg,current,backupSaved:!!state.backupApproved?.filename,
+      beforeFinish:trialImageHash=>{
+        // A reboot can drop USB before the last reply. Keep proof for reconnect.
+        state.verification={...verificationRecord(pkg),trialImageHash};
+        persistFlow('verification','meshfirmware.verifyApplication');
+      }});
+  });
+  if(staged===true){
+    state.finishedFirmware={kind:'application',sha256:pkg.sha256,verified:false};
+    notice('Firmware saved. The radio is restarting to test the update.');
+  }
+  return staged;
 }
 
 async function updateOverSecureBluetooth() {
@@ -1536,7 +1614,24 @@ async function updateOverSecureBluetooth() {
   if(preparing){
     const {pkg,bytes,digest}=await inspectBluetoothUpdate(item,session.device);
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
-    if(await tryBluetoothSlotUpdate(session,item,pkg,digest,bytes))return;
+    checkBackedUpAppSpace(pkg,session.backup,session.device);
+    const current=()=>{
+      if(state.bluetooth!==session||!session.link.connected||state.items[Number($('artifact').value)]!==item||$('artifact').value==='')
+        fail('The radio disconnected or the selected firmware changed. Reconnect to check the radio.');
+    };
+    let trialDraft;
+    const staged=await tryCompanionSlotUpdate({link:session.link,device:session.device,candidate:companionTrialCandidate(item,pkg),pkg,current,
+      backupSaved:!!session.backup,beforeFinish:async trialImageHash=>{
+        trialDraft={...wirelessDraftFor('bluetooth',item,session.device,'unconfirmed',digest),backupSaved:!!session.backup,trialImageHash};
+        await rememberWirelessUpdate(trialDraft,bytes,session.backup?.archive);
+      }});
+    if(staged==='cancelled')return;
+    if(staged){
+      await rememberWirelessUpdate({...trialDraft,phase:'transferred'});
+      if(state.flashResult)state.flashResult.wireless=true;
+      notice('Firmware saved. The radio is restarting to test the update.');
+      return;
+    }
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
     const draft={...wirelessDraftFor('bluetooth',item,session.device,'handoff',digest),backupSaved:!!session.backup};
     state.wirelessDfuRequested=false;
@@ -1564,7 +1659,7 @@ async function updateOverSecureBluetooth() {
   if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Select the bootloader again.');
   const approved = await confirm('Install this application over Bluetooth?',
     `${item.hardware}\n${pkg.name}\nSelected bootloader: ${device.name || 'unnamed Bluetooth device'}\nApplication SHA-256: ${pkg.payloadHash}`,
-    'Confirm you selected the intended physical radio. '+(session?.backup||prepared?.backupSaved?'':'No settings backup was saved in this tab. ')+'Keep this page open and the radio powered during the transfer.',
+    'This replaces the running firmware. If interrupted, you may need USB to finish the update. '+(session?.backup||prepared?.backupSaved?'':'No settings backup was saved in this tab. ')+'Keep this page open and the radio powered during the transfer.',
     'FLASH BLUETOOTH',{detailLines:true,primaryAction:true});
   if (!approved) return;
   if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Review the update again.');
@@ -3641,6 +3736,14 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
       fail(`The selected firmware is ${labels[expected.catalogRole]||expected.catalogRole}. The connected radio reports ${labels[reportedRole]||reportedRole}. Check the selected build and application port, then verify again.`);
     }
     if(expected.role&&expected.role!==device.role)fail('Running MeshCore interface does not match the selected firmware role.');if(expected.publicKey&&device.publicKey!==expected.publicKey)fail('Running application public identity differs from the pre-flash node. Startup verification failed.');
+    if(expected.trialImageHash){
+      const slots=await readBootSlots(command=>bootSlotCommand(link,device,command));
+      assertCurrent();
+      if(slots?.active!=='A'||slots.A!==expected.trialImageHash.slice(0,8))
+        fail(slots?.active==='B'&&slots.B===expected.trialImageHash.slice(0,8)
+          ?'The radio is still checking the new firmware. Reconnect in a moment.'
+          :'The radio has not confirmed the new firmware. The previous version may be running.');
+    }
     if(!verificationModelMatches(expected,device))fail('Running application model differs from the pre-flash device.');
     if(['rak4631','rak3401'].includes(expected.family)&&rakFamily(device.model)!==expected.family)fail('Running protected board family does not match the flashed payload.');
     const mc=device.role==='companion'?new MeshCore(link):null,legacyCompanion=!!mc&&Number.isInteger(device.protocol)&&device.protocol<14;
@@ -4669,9 +4772,11 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
     await resolveNrfPortMode(pkg);
     await ensureBackup();
     if(state.pkg!==pkg||!state.port)fail('The radio or firmware changed before DFU preparation. Prepare the intended radio again.');
+    if(state.installMode==='update'&&state.backup?.port===state.port)checkBackedUpAppSpace(pkg,state.backup,state.device);
     if(!state.recovery&&!dfuIds.has(portId(state.port))&&!$('already-bootloader').checked&&!currentManualNrfDfu()&&!currentAcknowledgedNrfDfu()){
       const ordinaryUpdate=state.installMode==='update'&&pkg.kind==='application'&&pkg.mode===4&&!pkg.destructive&&!pkg.erase&&!pkg.expert&&!isMeshtasticMigration();
       const bootloaderShortcut=state.backupApproved?.sourceFirmware==='bootloader-shortcut';
+      if(reviewAfterReconnect&&ordinaryUpdate&&await tryUsbSlotUpdate(pkg))return;
       await requestNrf52Handoff({resumePreparation:true,reviewAfterReconnect:reviewAfterReconnect&&(ordinaryUpdate||bootloaderShortcut)});return;
     }
     const wipe=!pkg.erase&&(state.recovery?!state.recovery.eraseComplete:pkg.kind==='application'&&$('flash-action').value==='wipe'),erasePkg=wipe?await erasePackage():null;
