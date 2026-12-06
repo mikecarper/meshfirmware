@@ -6,6 +6,7 @@ const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
 const packetSize = 20, receiptInterval = 8, timeoutMs = 30000;
+const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
 
 export function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth) {
   if (!bluetooth?.requestDevice) throw new Error('Open the flasher in Chrome or Edge on Windows or macOS, or in Bluefy on iPhone.');
@@ -22,7 +23,7 @@ class SecureDfuLink {
   constructor(device) {
     this.device = device;
     this.onDisconnect = () => {
-      const disconnected = () => this.fail(new Error('Bluetooth disconnected before the transfer was confirmed. Reconnect to resume.'));
+      const disconnected = () => this.fail(Object.assign(new Error('Bluetooth disconnected before the transfer was confirmed.'), { code: disconnectCode }));
       // On iOS a queued final notification can reach JavaScript just after the
       // disconnect event. Only that notification can confirm the transfer.
       if (this.pending?.final) this.disconnectTimer ??= setTimeout(disconnected, 300);
@@ -32,6 +33,11 @@ class SecureDfuLink {
       const value = event.target.value;
       if (value?.byteLength < 3 || value?.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
+      // OTAFIX uses 0x60/0x08/0x08 for a rejected packet write, which has
+      // no request opcode. A control-point rejection is handled separately.
+      if (op === 8 && status === 8 && value.byteLength === 3) {
+        return this.fail(Object.assign(new Error('The Bluetooth bootloader rejected a firmware packet (8/8).'), { code: packetRejectedCode }));
+      }
       const alreadyExecuted = status === 8 && this.pending?.allowCommittedBoundary;
       if (status !== 1 && !alreadyExecuted) {
         return this.fail(new Error(`The bootloader rejected DFU operation ${op} (status ${status}).`));
@@ -105,7 +111,10 @@ class SecureDfuLink {
   }
 
   request(values, length = 3, options) {
-    return this.exchange(values[0], length, () => this.writeControl(Uint8Array.from(values)), options);
+    return this.exchange(values[0], length, () => {
+      if (options?.final) this.finalExecuteSent = true;
+      return this.writeControl(Uint8Array.from(values));
+    }, options);
   }
 
   async select(kind, bytes) {
@@ -120,22 +129,25 @@ class SecureDfuLink {
     return this.request([create, kind, length, length >>> 8, length >>> 16, length >>> 24]);
   }
 
-  async transferObject(bytes, start, end, crc, prn) {
+  async transferObject(bytes, start, end, crc, prn, onReceipt = () => {}) {
     let count = 0;
     for (let offset = start; offset < end;) {
-      const chunk = bytes.subarray(offset, Math.min(end, offset + packetSize));
+      // Give mobile GATT bridges a buffer containing just this packet.
+      const chunk = bytes.slice(offset, Math.min(end, offset + packetSize));
       offset += chunk.length;
       crc = crc32(chunk, crc);
       if (prn && ++count === prn) {
         const response = await this.exchange(checksum, 11, () => this.writePacket(chunk));
         checkReceipt(response.getUint32(3, true), response.getUint32(7, true), offset, crc);
         count = 0;
+        onReceipt(offset);
       } else {
         await this.bounded(() => this.writePacket(chunk));
       }
     }
     const response = await this.request([checksum], 11);
     checkReceipt(response.getUint32(3, true), response.getUint32(7, true), end, crc);
+    onReceipt(end);
     return crc;
   }
 
@@ -148,6 +160,46 @@ class SecureDfuLink {
   }
 }
 
+async function transferApplication(link, command, image, interval, onReceipt, onProgress) {
+  await link.open();
+  // Read both objects before CREATE or EXECUTE. Never erase another transfer
+  // on reconnect. The command includes the expected image SHA-256.
+  const staged = await link.select(commandObject, command);
+  const previous = await link.select(dataObject, image);
+  if (command.length > staged.maximum || (previous.offset && staged.offset !== command.length)) {
+    throw new Error('The pending DFU transfer does not match this application package.');
+  }
+  const commandInterval = interval === 1 ? 1 : 0;
+  onProgress('Checking firmware metadata…');
+  await link.request([setPrn, commandInterval, 0]);
+  const selectedCommand = await link.select(commandObject, command);
+  checkReceipt(selectedCommand.offset, selectedCommand.crc, staged.offset, staged.crc);
+  if (!staged.offset) await link.create(commandObject, command.length);
+  await link.transferObject(command, staged.offset, command.length, staged.crc, commandInterval);
+  await link.request([execute]);
+  const { maximum, offset: resumedFrom, crc: startingCrc } = await link.select(dataObject, image);
+  checkReceipt(resumedFrom, startingCrc, previous.offset, previous.crc);
+  let offset = resumedFrom, crc = startingCrc;
+  if (offset && (offset % maximum === 0 || offset === image.length)) {
+    // At an object boundary the last EXECUTE receipt may have been lost.
+    // OTAFIX accepts a repeated EXECUTE. Nordic SDK 15–17 can return status
+    // 8 for an already committed boundary. Never use that as final success.
+    await link.request([execute], 3, { final: offset === image.length, allowCommittedBoundary: offset < image.length });
+  }
+  onReceipt(offset);
+  while (offset < image.length) {
+    const start = offset - offset % maximum;
+    const end = Math.min(start + maximum, image.length);
+    if (offset === start) await link.create(dataObject, end - start);
+    // Reset the receipt counter, including when resuming a partial object.
+    await link.request([setPrn, interval, 0]);
+    crc = await link.transferObject(image, offset, end, crc, interval, onReceipt);
+    await link.request([execute], 3, { final: end === image.length });
+    offset = end;
+  }
+  return resumedFrom;
+}
+
 export async function uploadSecureDfu(device, { command, image, onProgress = () => {} }) {
   if (!(command instanceof Uint8Array) || !command.length || command.length > 256 ||
       !(image instanceof Uint8Array) || image.length < 8 || image.length > 1024 * 1024 || image.length % 4) {
@@ -156,43 +208,24 @@ export async function uploadSecureDfu(device, { command, image, onProgress = () 
   if (!device?.gatt) throw new Error('Choose a radio advertising Nordic Secure DFU.');
   command = Uint8Array.from(command);
   image = Uint8Array.from(image);
-  const link = new SecureDfuLink(device);
-  try {
-    await link.open();
-    // Read both objects before CREATE or EXECUTE. Never erase another transfer
-    // on reconnect. The command includes the expected image SHA-256.
-    const staged = await link.select(commandObject, command);
-    const previous = await link.select(dataObject, image);
-    if (command.length > staged.maximum || (previous.offset && staged.offset !== command.length)) {
-      throw new Error('The pending DFU transfer does not match this application package.');
-    }
-    await link.request([setPrn, 0, 0]);
-    const selectedCommand = await link.select(commandObject, command);
-    checkReceipt(selectedCommand.offset, selectedCommand.crc, staged.offset, staged.crc);
-    if (!staged.offset) await link.create(commandObject, command.length);
-    await link.transferObject(command, staged.offset, command.length, staged.crc, 0);
-    await link.request([execute]);
-    const { maximum, offset: resumedFrom, crc: startingCrc } = await link.select(dataObject, image);
-    checkReceipt(resumedFrom, startingCrc, previous.offset, previous.crc);
-    let offset = resumedFrom, crc = startingCrc;
-    if (offset && (offset % maximum === 0 || offset === image.length)) {
-      // At an object boundary the last EXECUTE receipt may have been lost.
-      // OTAFIX accepts a repeated EXECUTE. Nordic SDK 15–17 can return status
-      // 8 for an already committed boundary. Never use that as final success.
-      await link.request([execute], 3, { final: offset === image.length, allowCommittedBoundary: offset < image.length });
-    }
-    while (offset < image.length) {
-      onProgress(offset / image.length, 'Sending application over Bluetooth');
-      const start = offset - offset % maximum;
-      const end = Math.min(start + maximum, image.length);
-      if (offset === start) await link.create(dataObject, end - start);
-      // Reset the receipt counter, including when resuming a partial object.
-      await link.request([setPrn, receiptInterval, 0]);
-      crc = await link.transferObject(image, offset, end, crc, receiptInterval);
-      await link.request([execute], 3, { final: end === image.length });
-      offset = end;
-    }
-    onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
-    return { bytes: image.length, resumedFrom };
-  } finally { link.close(); }
+  let received = 0;
+  const report = stage => onProgress(Math.min(received / image.length, .99), stage);
+  const onReceipt = offset => {
+    received = offset;
+    report('Sending application over Bluetooth');
+  };
+  for (const interval of [receiptInterval, 1]) {
+    const link = new SecureDfuLink(device);
+    try {
+      const resumedFrom = await transferApplication(link, command, image, interval, onReceipt, report);
+      onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
+      return { bytes: image.length, resumedFrom };
+    } catch (error) {
+      const dropped = error.code === disconnectCode || (error.name === 'NetworkError' && !device.gatt.connected);
+      if (interval === 1 || link.finalExecuteSent || (!dropped && error.code !== packetRejectedCode)) throw error;
+      report(`${error.message} Reconnecting to the same bootloader and checking the received bytes…`);
+    } finally { link.close(); }
+    // Allow the browser's native disconnect to settle before reopening GATT.
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
 }

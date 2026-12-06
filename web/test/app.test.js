@@ -3697,6 +3697,21 @@ test('Bluefy updates the selected verified application without Web Serial or a r
   assert.match(ui.elements.get('notice').textContent,/transfer complete.*reconnect/i);
 });
 
+test('a stopped Bluetooth transfer keeps the error and resume instructions in the progress dialog',async()=>{
+  const ui=await wirelessUpdateWorkbench();
+  ui.context.uploadSecureDfu=async()=>{throw new Error('The Bluetooth bootloader rejected a firmware packet (8/8).');};
+  await ui.elements.get('flash-secure-bluetooth').onclick();
+  const dialog=ui.elements.get('flash-progress-dialog'),close=ui.elements.get('flash-progress-close');
+  assert.equal(dialog.open,true);
+  assert.equal(ui.elements.get('flash-progress-title').textContent,'Firmware transfer stopped');
+  assert.match(ui.elements.get('flash-progress-stage').textContent,/rejected a firmware packet/);
+  assert.match(ui.elements.get('flash-progress-warning').textContent,/T096_DFU.*resume/);
+  assert.notEqual(ui.elements.get('flash-progress-percent').textContent,'100%');
+  assert.equal(close.disabled,false);
+  close.onclick();
+  assert.equal(dialog.open,false);
+});
+
 test('Update Firmware downloads the backup, sends start ota, and leaves verification optional',async()=>{
   const ui=await wirelessUpdateWorkbench();
   const publicKey='11'.repeat(32),saved=[];

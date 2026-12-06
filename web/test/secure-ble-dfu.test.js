@@ -22,6 +22,13 @@ class Radio extends EventTarget {
     const writeControl = async bytes => this.request(bytes);
     const writePacket = async bytes => {
       assert.ok(bytes.length <= 20, 'write exceeds Bluefy compatibility size');
+      assert.equal(bytes.buffer.byteLength, bytes.length, 'the native bridge receives exactly one packet');
+      if (this.kind === 2 && this.interruption && this.connections === 1 && this.data[2].length === 20) {
+        if (this.interruption === 'disconnect') this.gatt.disconnect();
+        else this.notification(8, [], 8);
+        return;
+      }
+      if (this.kind === 2 && this.interruption && this.connections === 2) assert.equal(this.prn, 1);
       this.data[this.kind].push(...bytes);
       if (this.prn && ++this.count === this.prn) {
         this.count = 0;
@@ -32,7 +39,7 @@ class Radio extends EventTarget {
     this.packet = { [this.olderBrowser ? 'writeValue' : 'writeValueWithoutResponse']: writePacket };
     this.gatt = {
       connected: false,
-      connect: async () => { this.gatt.connected = true; return this.gatt; },
+      connect: async () => { this.connections = (this.connections || 0) + 1; this.gatt.connected = true; return this.gatt; },
       disconnect: () => { this.gatt.connected = false; this.dispatchEvent(new Event('gattserverdisconnected')); },
       getPrimaryService: async uuid => {
         assert.equal(uuid, service);
@@ -135,6 +142,19 @@ test('resumes a matching partial command, partial data, boundary or final object
   }
 });
 
+test('one reconnect resumes verified data with a receipt per packet after a rejection or disconnect', async () => {
+  for (const interruption of ['reject', 'disconnect']) {
+    const radio = new Radio({ olderBrowser: true, interruption });
+    const stages = [];
+    const result = await uploadSecureDfu(radio, { command, image, onProgress: (_, stage) => stages.push(stage) });
+    assert.equal(radio.connections, 2);
+    assert.equal(result.resumedFrom, 20);
+    assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+    assert.equal(radio.operations.filter(([op, kind]) => op === 1 && kind === 1).length, 1);
+    assert.equal(stages.filter(stage => stage.includes('Reconnecting to the same bootloader')).length, 1);
+  }
+});
+
 test('different staged bytes and inconsistent command/data stop before flash commands', async () => {
   for (const kind of [1, 2, 3]) {
     const radio = new Radio({ commandOffset: kind === 3 ? 12 : 75, dataOffset: 40 });
@@ -150,6 +170,7 @@ test('SDK status 8 can acknowledge an already executed interior boundary only', 
   assert.equal((await uploadSecureDfu(interior, { command, image })).resumedFrom, 800);
   const end = new Radio({ commandOffset: 75, dataOffset: 1300, committed: 1300, rejectRepeatedExecute: true });
   await assert.rejects(uploadSecureDfu(end, { command, image }), /status 8/);
+  assert.equal(end.connections, 1);
 });
 
 test('refuses a bad packet receipt before executing that data object', async () => {
@@ -164,6 +185,7 @@ test('disconnect without final EXECUTE receipt is unconfirmed, queued final rece
   const progress = [];
   await assert.rejects(uploadSecureDfu(lost, { command, image, onProgress: n => progress.push(n) }), /before the transfer was confirmed/);
   assert.equal(progress.includes(1), false);
+  assert.equal(lost.connections, 1);
   const late = new Radio({ lateFinal: true });
   assert.equal((await uploadSecureDfu(late, { command, image })).bytes, image.length);
 });

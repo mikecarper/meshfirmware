@@ -497,7 +497,7 @@ function markFlashResultStartupVerified(expected){
   $('flash-progress-warning').textContent='Firmware transfer and application startup verified. Close this window to continue.';
   const advice=flashCompletionAdvice(result);$('flash-progress-advice').textContent=advice;$('flash-progress-advice').hidden=!advice;
 }
-async function withFlashProgress(name,initialStage,callback,{keepOpen=true,completionAdvice='',startupAdvice='',completionPhase='transfer',nextFirmwareName='',sha256=null,reconnect=null}={}){
+async function withFlashProgress(name,initialStage,callback,{keepOpen=true,completionAdvice='',failureAdvice='',startupAdvice='',completionPhase='transfer',nextFirmwareName='',sha256=null,reconnect=null}={}){
   if(state.flashProgress)fail('Another firmware transfer is already active.');
   const transfer={name,completionAdvice,startupAdvice,reconnect,completionPhase:completionPhase==='erase'?'erase':'transfer',sha256:typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)?sha256:null},dialog=$('flash-progress-dialog');state.flashProgress=transfer;state.flashResult=null;let complete=false;
   try{
@@ -522,10 +522,21 @@ async function withFlashProgress(name,initialStage,callback,{keepOpen=true,compl
       dialog.scrollTop=0;
     }
     return result;
+  }catch(error){
+    if(failureAdvice&&dialog.open&&!transfer.dismissed){
+      transfer.failed=true;state.flashResult=transfer;
+      dialog.classList.toggle('flash-result-error',true);dialog.setAttribute('closedby','closerequest');
+      $('flash-progress-title').textContent='Firmware transfer stopped';
+      $('flash-progress-stage').textContent=error.message||String(error);
+      $('flash-progress-warning').textContent=failureAdvice;
+      $('flash-progress-close').hidden=false;$('flash-progress-close').disabled=false;
+      dialog.scrollTop=0;
+    }
+    throw error;
   }finally{
     if(state.flashProgress===transfer){
       state.flashProgress=null;syncFlashStop();
-      if(!complete||!keepOpen){state.flashResult=null;try{if(dialog.open)dialog.close();}catch(error){log(`Progress window close: ${error.message}`);}}
+      if((!complete&&!transfer.failed)||!keepOpen){state.flashResult=null;try{if(dialog.open)dialog.close();}catch(error){log(`Progress window close: ${error.message}`);}}
       updatePostFlashAdvice();updateNextAction();
       syncFlashReconnect();
     }
@@ -1030,7 +1041,7 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
     if(nrfDfuDetail)$('nrf-dfu-help').scrollIntoView?.({behavior:'smooth',block:'start'});
     log(`${error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true?'USB open; application unidentified':error.backupApplicationRequired?'Backup waiting':'Stopped'}: ${error.message || error}`);
     if(error.rippleRestartDetail)log('Ripple USB restart: '+error.rippleRestartDetail);
-    if(state.flashResult&&$('flash-progress-dialog').open){
+    if(state.flashResult&&!state.flashResult.failed&&$('flash-progress-dialog').open){
       state.flashResult.failed=true;$('flash-progress-dialog').classList.toggle('flash-complete',false);$('flash-progress-dialog').classList.toggle('flash-result-error',true);
       $('flash-progress-title').textContent='DONE — check required';
       $('flash-progress-stage').textContent=state.flashResult.applicationVerified?'Application startup verified, but a later step stopped.':'Firmware transfer finished, but a later step stopped.';
@@ -1477,7 +1488,8 @@ async function updateOverSecureBluetooth() {
   await withFlashProgress(pkg.name,'Connecting to the Bluetooth bootloader…',async () => {
     $('flash-progress-warning').textContent = 'Keep this page open and the radio powered until the Bluetooth transfer finishes.';
     await uploadSecureDfu(device,{...packet,onProgress:progress});
-  },{completionAdvice:'The Bluetooth bootloader accepted the application. Reconnect to the running radio to check its version.'});
+  },{completionAdvice:'The Bluetooth bootloader accepted the application. Reconnect to the running radio to check its version.',
+    failureAdvice:`If ${target.deviceName} is still available, close this window and select that same bootloader again to resume. If the radio has restarted into the app, use Connect via Bluetooth to check its installed version.`});
   const draft=prepared||wirelessDraftFor('bluetooth',item,appDevice,'transferred',digest);
   await rememberWirelessUpdate({...draft,phase:'transferred'});
   if(state.flashResult)state.flashResult.wireless=true;
