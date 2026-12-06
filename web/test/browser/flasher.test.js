@@ -6,6 +6,7 @@ import {readFile, readdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {after, before, test} from 'node:test';
 import {chromium} from 'playwright';
+import {BOOTLOADER_REPOSITORY} from '../../src/bootloader-catalog.js';
 import {nrfPackage} from '../../src/firmware.js';
 import {publicFromPrivate} from '../../src/meshcore.js';
 import {legacyZip} from '../fixtures/legacy-dfu.js';
@@ -82,6 +83,104 @@ async function downloadFrom(page, selector) {
   const [file] = await Promise.all([page.waitForEvent('download'), page.locator(selector).click()]);
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
+
+test('Bluefy resumes the T1000-E update after an 8/8 packet rejection', {timeout: 20000}, async t => {
+  const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
+  const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
+  payload.writeUInt32LE(0x20020000,0);
+  payload.writeUInt32LE(0x27009,4);
+  const bytes=Buffer.from(legacyZip(payload,'application',{},{softDeviceId:0x123}));
+  const name=`t1000e_companion_radio_full-${version}.zip`, url=`https://example.test/${name}`;
+  const provider='Keymind Cascade',role='companionFull',address=new URL(site);
+  const tag='v0.11.0-OTAFIX2.4.13',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
+  const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
+  const zipName=`t1000_e_bootloader-${tag}_s140_7.3.0.zip`;
+  const zip={name:zipName,url:download+zipName,size:100,sha256:'a'.repeat(64)};
+  const bootloaderCatalog={schemaVersion:1,checkedAt:'2026-12-01T00:00:00Z',
+    release:{tag_name:tag,html_url:releaseUrl,draft:false,prerelease:false,assets:[
+      {name:'bootloader-manifest.json',browser_download_url:download+'bootloader-manifest.json',size:100,digest:'sha256:'+'b'.repeat(64)},
+      {name:zip.name,browser_download_url:zip.url,size:zip.size,digest:'sha256:'+zip.sha256},
+    ]},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:'2.4.13',releaseUrl,prerelease:false,profiles:[
+      {id:'t1000_e',label:hardware,meshcoreHardware:['t1000e'],deviceName:'T1KE_DFU',storage:'internal',files:{zip}},
+    ]}};
+  address.search=new URLSearchParams({provider,hardware,role,version});
+  const {page,context,verifyTraffic}=await openSite(t,address);
+  await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{
+    project:'MeshCore',provider,hardware,role,version,architecture:'nrf52',action:'flash',name,url,
+    sha256:createHash('sha256').update(bytes).digest('hex'),
+  }]}}));
+  await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
+  await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
+  await page.setViewportSize({width:390,height:844});
+  await page.addInitScript(imageLength=>{
+    Object.defineProperties(navigator,{
+      platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
+    });
+    delete Navigator.prototype.serial;
+    const radio=Object.assign(new EventTarget(),{name:'T1KE_DFU',id:'fixture-t1000-dfu'}),control=new EventTarget();
+    const objects=[null,{maximum:256,offset:0,crc:0},{maximum:4096,offset:0,crc:0}];
+    const result=window.dfuFixture={chooser:0,connections:0,rejections:0,resumedAt:null,firstRetryReceiptInterval:null,received:[],activated:false};
+    let selected,interval,packetCount;
+    const notify=(op,status,...words)=>{
+      const value=new DataView(new ArrayBuffer(3+4*words.length));
+      [0x60,op,status].forEach((byte,index)=>value.setUint8(index,byte));
+      words.forEach((word,index)=>value.setUint32(3+index*4,word,true));
+      control.value=value;control.dispatchEvent(new Event('characteristicvaluechanged'));
+    };
+    control.startNotifications=async()=>{};
+    control.writeValue=async bytes=>{
+      const [op,arg]=bytes;
+      if(op===1||op===6)selected=arg;
+      if(op===1||op===2)packetCount=0;
+      if(op===2)interval=arg;
+      const object=objects[selected];
+      if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
+      else if(op===3)notify(op,1,object.offset,object.crc);
+      else{
+        notify(op,1);
+        if(op===4&&selected===2&&object.offset===imageLength){result.activated=true;radio.gatt.disconnect();}
+      }
+    };
+    const packet={writeValue:async bytes=>{
+      if(bytes.length>20)throw new Error('Invalid Bluefy packet size');
+      const object=objects[selected];
+      if(selected===2){
+        if(result.connections===1&&object.offset===160){result.rejections++;notify(8,8);return;}
+        if(result.connections===2&&result.resumedAt===null){result.resumedAt=object.offset;result.firstRetryReceiptInterval=interval;}
+        result.received.push(...bytes);
+      }
+      let crc=object.crc^0xffffffff;
+      for(const byte of bytes){
+        crc^=byte;
+        for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+      }
+      object.crc=(crc^0xffffffff)>>>0;
+      object.offset+=bytes.length;
+      if(interval&&++packetCount===interval){packetCount=0;notify(3,1,object.offset,object.crc);}
+    }};
+    radio.gatt={
+      connected:false,
+      async connect(){this.connected=true;result.connections++;return this;},
+      disconnect(){this.connected=false;radio.dispatchEvent(new Event('gattserverdisconnected'));},
+      async getPrimaryService(){return {getCharacteristic:async uuid=>uuid.startsWith('8ec90001')?control:packet};},
+    };
+    Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async()=>{result.chooser++;return radio;}}});
+  },payload.length);
+  await visit(page,address);
+  await page.locator('#flash-secure-bluetooth').click({timeout:5000});
+  await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{
+    throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
+  });
+  await page.waitForFunction(()=>document.getElementById('flash-progress-title').textContent==='DONE'||
+    document.getElementById('notice').classList.contains('error'),{},{timeout:5000});
+  assert.equal(await page.locator('#flash-progress-title').textContent(),'DONE',await page.locator('#notice').textContent());
+  const {received,...result}=await page.evaluate(()=>window.dfuFixture);
+  assert.deepEqual(result,{chooser:1,connections:2,rejections:1,resumedAt:160,firstRetryReceiptInterval:1,activated:true});
+  assert.deepEqual(Buffer.from(received),payload);
+  assert.equal(await page.locator('#flash-progress-percent').textContent(),'100%');
+  assert.match(await page.locator('#flash-progress-log').textContent(),/rejected a firmware packet.*Reconnecting to the same bootloader/);
+  verifyTraffic();
+});
 
 test('phone Wi-Fi update verifies the file and hands off the intended Companion hotspot', {timeout: 60000}, async t => {
   const image=Buffer.alloc(64);

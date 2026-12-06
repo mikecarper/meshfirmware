@@ -1,9 +1,11 @@
 import {zipSync} from 'fflate';
 import {crc16} from '../../src/firmware.js';
 
-export function legacyZip(payload, kind, sizes = {}) {
+export function legacyZip(payload, kind, sizes = {}, {softDeviceId=0xb6} = {}) {
   const dat = Uint8Array.of(0x52, 0, 0xff, 0xff, 0, 0, 0, 0, 1, 0, 0xb6, 0, 0, 0);
-  new DataView(dat.buffer).setUint16(12, crc16(payload), true);
+  const header = new DataView(dat.buffer);
+  header.setUint16(10, softDeviceId, true);
+  header.setUint16(12, crc16(payload), true);
   return zipSync({
     'app.bin': payload,
     'app.dat': dat,
