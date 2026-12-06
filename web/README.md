@@ -943,7 +943,7 @@ writing; no blind retry or 1200-baud fallback follows an uncertain handoff.
 
 ### Start a saved nRF52 build from USB DFU
 
-With the radio's idle DFU port selected, open **Advanced options & troubleshooting → Start firmware from USB DFU**. Choose the current application or, on a slot-capable OTAFIX bootloader, saved slot A or B. Restoring a different build rewrites the application. Keep the radio powered until the application returns. Reconnect to see which build is running under **Dual boot**.
+Select the radio’s idle DFU port and open **Advanced options & troubleshooting**. The flasher asks the installed bootloader which commands it supports. **Start firmware from USB DFU** appears when it reports current-firmware startup support. Saved slot A/B and the four-tap shortcut appear only when the bootloader reports those features. Older bootloaders that stay silent leave the section hidden. Restoring a different build rewrites the application. Keep the radio powered until the application returns. Reconnect to see which build is running under **Dual boot**.
 
 The same request is available on the command line. Replace the sample port and USB serial with the ones reported for your radio.
 

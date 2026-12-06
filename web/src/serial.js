@@ -99,6 +99,20 @@ export class SerialLink {
 
 export function slipEncode(data) { const out = [0xc0]; for (const b of data) out.push(...(b === 0xc0 ? [0xdb,0xdc] : b === 0xdb ? [0xdb,0xdd] : [b])); return Uint8Array.from([...out,0xc0]); }
 export function slipDecode(data) { const out = []; for (let i = 0; i < data.length; i++) { let b = data[i]; if (b === 0xdb) { b = data[++i]; if (![0xdc,0xdd].includes(b)) fail('Invalid DFU SLIP escape.'); b = b === 0xdc ? 0xc0 : 0xdb; } out.push(b); } return Uint8Array.from(out); }
+function* slipFrames(pending, bytes) {
+  if (pending.length + bytes.length > 4096) fail('DFU reply limit exceeded.');
+  pending.push(...bytes);
+  for (;;) {
+    const start = pending.indexOf(0xc0);
+    if (start < 0) { pending.length = 0; return; }
+    if (start > 0) pending.splice(0, start);
+    const end = pending.indexOf(0xc0, 1);
+    if (end < 0) return;
+    const frame = pending.slice(1, end);
+    pending.splice(0, end);
+    if (frame.length) yield frame;
+  }
+}
 export function hciPacket(payload, sequence) {
   if(!Number.isInteger(sequence) || sequence<0 || sequence>7 || !payload.length || payload.length>4095) fail('Invalid DFU HCI payload length or sequence.');
   const header = [sequence | (((sequence + 1) & 7) << 3) | 0xc0, 0xe | ((payload.length & 15) << 4), payload.length >> 4, 0];
@@ -123,6 +137,38 @@ function parseDfuStatus(frame){
   return dfuStatuses[status-0x30]??null;
 }
 
+const dfuBootCapabilityQuery = slipEncode([0x2b, dfuStatusType, 0, 0xc8]);
+function bootCapabilityMask(frame) {
+  const [flags, type, length, checksum] = frame;
+  if (frame.length !== 4 || type !== dfuStatusType || length !== 0 ||
+      ((flags + type + checksum) & 0xff) !== 0) return null;
+  // Saved slots require app startup; the shortcut requires saved slots.
+  return [0x40, 0x41, 0x43, 0x47].includes(flags) ? flags & 7 : null;
+}
+export async function readNrfBootCapabilities(link) {
+  const pending = [];
+  let budget = 256;
+  try {
+    await link.port.setSignals({dataTerminalReady:true, requestToSend:false});
+    if (link.buffer) link.buffer.length = 0;
+    await link.write(dfuBootCapabilityQuery);
+    const deadline = performance.now() + 500;
+    for (let remaining = 500; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {
+      const bytes = await link.read(remaining, budget);
+      if (!bytes.length || bytes.length > budget) break;
+      budget -= bytes.length;
+      for (const frame of slipFrames(pending, bytes)) {
+        // No byte in a valid capability header requires a SLIP escape.
+        const mask = bootCapabilityMask(frame);
+        if (mask !== null) return {current:Boolean(mask & 1), slots:Boolean(mask & 2), button:Boolean(mask & 4)};
+      }
+    }
+  } catch {
+    // A port can disappear while enumerating. Only a complete reply proves support.
+  }
+  return null;
+}
+
 // OTAFIX extension: return to an already valid application only while all
 // update transports are idle. Sequence zero leaves older idle bootloaders'
 // expected sequence (one) untouched. The extension never advances it either.
@@ -140,7 +186,8 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   // A transport ACK confirms receipt of a packet, not flash validity or app
   // startup. Track accepted payload separately so timeout guidance can say
   // where the transfer stopped without claiming that the image is complete.
-  let sequence = 0, receive = [], acknowledgedBytes = 0;
+  let sequence = 0, acknowledgedBytes = 0;
+  const receive = [];
   await link.port.setSignals({ dataTerminalReady: true, requestToSend: false });
   link.buffer.length = 0;
   function failureDetail(stage){
@@ -163,28 +210,14 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     if(error!=null&&'code' in Object(error))Object.defineProperty(wrapped,'code',{value:error.code,enumerable:true,configurable:true});
     wrapped.nrfDfu=detail;wrapped.nrfDfuUncertain=true;return wrapped;
   }
-  function* readFrames(bytes){
-    receive.push(...bytes);
-    if(receive.length>4096)fail('DFU reply limit exceeded.');
-    for(;;){
-      const start=receive.indexOf(0xc0);
-      if(start<0){receive=[];return;}
-      if(start>0)receive.splice(0,start);
-      const end=receive.indexOf(0xc0,1);
-      if(end<0)return;
-      const escaped=receive.slice(1,end);
-      receive.splice(0,end);
-      if(escaped.length)yield slipDecode(escaped);
-    }
-  }
   async function readDfuStatus(timeoutMs=250){
     await link.write(dfuStatusQuery);
     const deadline=now()+timeoutMs;
     for(let remaining=timeoutMs;remaining>0;remaining=deadline-now()){
       const bytes=await link.read(remaining);
       if(!bytes.length)break;
-      for(const frame of readFrames(bytes)){
-        const status=parseDfuStatus(frame);
+      for(const frame of slipFrames(receive,bytes)){
+        const status=parseDfuStatus(slipDecode(frame));
         if(status)return status;
       }
     }
@@ -213,8 +246,10 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
             }else onProgress(0,`Waiting for DFU start · ${seconds}s until timeout.`,{preparing:true});
           }
         }
-        for(const frame of readFrames(await link.read(Math.min(100,until-time)))){
-          if(!parseDfuStatus(frame)&&parseAck(frame)===((sequence+1)&7))return;
+        for(const escaped of slipFrames(receive,await link.read(Math.min(100,until-time)))){
+          const frame=slipDecode(escaped);
+          if(parseDfuStatus(frame)||bootCapabilityMask(frame)!==null)continue;
+          if(parseAck(frame)===((sequence+1)&7))return;
         }
       }
     }

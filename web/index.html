@@ -342,9 +342,10 @@
           <p id="bluetooth-update-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
           <div class="inline-actions"><button id="download-bluetooth-update" class="secondary" type="button" data-lock>Download Bluetooth update ZIP</button><a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">Nordic DFU for iPhone</a><a href="https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu">Nordic DFU for Android</a></div>
         </details>
-          <details id="dfu-boot-menu"><summary>Start firmware from USB DFU</summary>
-            <p class="hint">Select the idle DFU port. Saved slots require a compatible OTAFIX bootloader. On supported boards, four quick taps of the user button in idle DFU also start slot B. Keep the radio powered until the application returns.</p>
-            <div class="inline-actions"><button id="dfu-boot-current" type="button" class="secondary" data-lock disabled>Start current firmware</button><button id="dfu-boot-A" type="button" class="secondary" data-lock disabled>Start saved slot A</button><button id="dfu-boot-B" type="button" class="secondary" data-lock disabled>Start saved slot B</button></div>
+          <details id="dfu-boot-menu" hidden><summary>Start firmware from USB DFU</summary>
+            <p class="hint">Keep the radio powered until the application returns.</p>
+            <div class="inline-actions"><button id="dfu-boot-current" type="button" class="secondary" data-lock hidden disabled>Start current firmware</button><button id="dfu-boot-A" type="button" class="secondary" data-lock hidden disabled>Start saved slot A</button><button id="dfu-boot-B" type="button" class="secondary" data-lock hidden disabled>Start saved slot B</button></div>
+            <p id="dfu-boot-button-hint" class="hint" hidden>Four quick taps of the user button in idle DFU also start saved slot B.</p>
           </details>
           <details id="connection-options"><summary>Connection &amp; automatic setup</summary>
             <label for="transport-mode">Bootloader connection</label><select id="transport-mode" data-lock><option value="auto" selected>Automatic · detect connection method</option><option value="no_reset">ESP32 already in ROM · no reset</option><option value="default_reset">ESP32 UART bridge · CH340 / CP210x / FTDI</option><option value="usb_reset">ESP32 hardware USB-Serial/JTAG</option><option value="tinyusb">ESP32 TinyUSB application · USB control-line handoff</option><option value="nrf52">nRF52 Adafruit serial DFU</option></select>

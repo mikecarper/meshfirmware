@@ -646,7 +646,8 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     }
     await page.locator('#advanced-options > summary').click();
     assert.equal(await page.locator('#version').isVisible(), true);
-    for (const summary of await page.locator('#advanced-options details > summary').all()) {
+    assert.equal(await page.locator('#dfu-boot-menu').isHidden(), true);
+    for (const summary of await page.locator('#advanced-options details:not(#dfu-boot-menu) > summary').all()) {
       assert.equal(await summary.isVisible(), true, await summary.textContent());
     }
     for (const id of ['load-bootloader', 'dfu-key-install', 'dfu-key-sign', 'dfu-key-recover', 'read-bootloader-info', 'download-bluetooth-update', 'erase-file', 'dfu-boot-current', 'dfu-boot-A', 'dfu-boot-B']) {
@@ -895,32 +896,61 @@ test('dual boot offers only radio-reported slots and confirms the image before r
   verifyTraffic();
 });
 
-test('a freshly selected DFU port can start saved B from the built flasher', {timeout: 20000}, async t => {
+test('DFU boot controls follow the capabilities of each selected radio sharing the same USB ID', {timeout: 20000}, async t => {
   const {page, verifyTraffic} = await openSite(t);
   await page.addInitScript(() => {
-    const writes = window.dfuWrites = [];
-    const port = {
+    const radio = window.dfuFixture = {mask: 1, writes: [], closed: false};
+    const serial = new EventTarget();
+    serial.requestPort = async () => ({
       getInfo: () => ({usbVendorId: 0x239a, usbProductId: 0x0071}),
       async open() {
-        this.readable = new ReadableStream();
-        this.writable = new WritableStream({write(bytes) { writes.push(Array.from(bytes)); }});
+        let receive;
+        this.readable = new ReadableStream({start(controller) { receive = controller; }});
+        this.writable = new WritableStream({write(bytes) {
+          radio.writes.push(Array.from(bytes));
+          const query = [0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0];
+          if (radio.mask !== null && bytes.length === query.length && query.every((byte, i) => bytes[i] === byte)) {
+            const flags = 0x40 | radio.mask;
+            receive.enqueue(Uint8Array.of(0xc0, flags, 0x0d, 0, -(flags + 0x0d) & 0xff, 0xc0));
+          }
+        }});
       },
-      async setSignals() {}, async close() {}
-    };
-    const serial = new EventTarget();
-    serial.requestPort = async () => port;
+      async setSignals() {}, async close() { radio.closed = true; }
+    });
     Object.defineProperty(navigator, 'serial', {value: serial});
   });
   await visit(page);
-  await page.locator('#select-port').click();
-  await page.locator('#advanced-options > summary').click();
-  await page.locator('#dfu-boot-menu > summary').click();
-  assert.deepEqual(await page.evaluate(() => window.dfuWrites), []);
+  const advanced = page.locator('#advanced-options');
+  const menu = page.locator('#dfu-boot-menu');
+  assert.ok(await menu.isHidden());
+  async function connect(mask) {
+    await page.evaluate(mask => Object.assign(window.dfuFixture, {mask, writes: [], closed: false}), mask);
+    await page.locator('#select-port').click();
+    if (!(await advanced.evaluate(details => details.open))) {
+      await page.waitForFunction(() => document.getElementById('port-status').textContent === 'DFU port' && !document.getElementById('select-port').disabled);
+      assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), []);
+      await advanced.locator(':scope > summary').click();
+    }
+    await page.waitForFunction(() => window.dfuFixture.closed && !document.getElementById('select-port').disabled);
+    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), [[0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]]);
+  }
+  for (const mask of [1, 3, 7]) {
+    await connect(mask);
+    await menu.waitFor({state:'visible'});
+    if (!(await menu.evaluate(details => details.open))) await menu.locator('summary').click();
+    assert.ok(await page.locator('#dfu-boot-current').isVisible());
+    for (const slot of ['A', 'B']) {
+      assert.equal(await page.locator('#dfu-boot-' + slot).isVisible(), Boolean(mask & 2));
+    }
+    assert.equal(await page.locator('#dfu-boot-button-hint').isVisible(), Boolean(mask & 4));
+  }
   await page.getByRole('button', {name: 'Start saved slot B'}).click();
   await page.waitForFunction(() => document.getElementById('notice').textContent.includes('Requested saved slot B'));
-  const packets = await page.evaluate(() => window.dfuWrites);
-  assert.equal(packets.length, 1);
-  assert.ok(Buffer.from(packets[0]).includes(Buffer.from('OTAFIX-SLOTB')));
+  const bootPackets = await page.evaluate(() => window.dfuFixture.writes.filter(packet => packet.length > 6));
+  assert.equal(bootPackets.length, 1);
+  assert.ok(Buffer.from(bootPackets[0]).includes(Buffer.from('OTAFIX-SLOTB')));
+  await connect(null);
+  assert.ok(await menu.isHidden());
   verifyTraffic();
 });
 
@@ -997,11 +1027,12 @@ test('built radio check uses read-only serial commands and shares only support f
   await page.locator('#check-radio').click();
   await page.waitForFunction(() => /Last failed step: Application identification/.test(document.getElementById('radio-report-text').value));
   assert.doesNotMatch(await page.locator('#radio-report-text').inputValue(), /Private USB driver detail/);
+  assert.deepEqual(await page.evaluate(() => window.testRadio.signals.filter(value => typeof value === 'number')), Array(14).fill(115200));
 
   await page.evaluate(() => window.testRadio.select('dfu'));
   await page.locator('#select-port').click();
   await page.locator('#check-radio').click();
   await page.waitForFunction(() => /Radio state: DFU port/.test(document.getElementById('radio-report-text').value));
-  assert.deepEqual(await page.evaluate(() => window.testRadio.signals.filter(value => typeof value === 'number')), Array(14).fill(115200));
+  assert.ok(await page.locator('#dfu-boot-menu').isHidden());
   verifyTraffic();
 });

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bootNrfApplication,slipDecode} from '../src/serial.js';
-import {crc16} from '../src/firmware.js';
+import {zipSync} from 'fflate';
+import {bootNrfApplication,flashNrf,readNrfBootCapabilities,slipDecode,slipEncode} from '../src/serial.js';
+import {crc16,nrfPackage} from '../src/firmware.js';
 
 test('boot existing application sends only the guarded sequence-zero OTAFIX request',async()=>{
   const signals=[],packets=[];
@@ -40,4 +41,83 @@ test('boot application never retries a failed write or treats it as confirmed st
 test('failed control-line setup sends no boot application request',async()=>{
   const failure=Error('Permission denied');
   await assert.rejects(bootNrfApplication({port:{async setSignals(){throw failure;}},async write(){assert.fail('No request before control setup');}}),error=>error===failure);
+});
+
+function capabilityFrame(flags) {
+  return slipEncode([flags, 0x0d, 0, -(flags + 0x0d) & 255]);
+}
+function probeLink(chunks) {
+  const signals = [], packets = [], reads = [];
+  return {
+    buffer: [], signals, packets, reads,
+    port: {async setSignals(value) { signals.push(value); }},
+    async write(packet) { packets.push([...packet]); },
+    async read(timeout, limit) {
+      reads.push({timeout, limit});
+      return Uint8Array.from(chunks.shift() || []);
+    },
+  };
+}
+
+test('read-only probe distinguishes current, slots and the physical shortcut', async () => {
+  for (const [flags, current, slots, button] of [
+    [0x40,false,false,false], [0x41,true,false,false], [0x43,true,true,false], [0x47,true,true,true],
+  ]) {
+    const frame = capabilityFrame(flags);
+    const ack = slipEncode([0x10, 0, 0, 0xf0]);
+    const link = probeLink([ack, ...Array.from(frame, byte => [byte])]);
+    assert.deepEqual(await readNrfBootCapabilities(link), {current, slots, button});
+    assert.deepEqual(link.packets, [[0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]]);
+    assert.deepEqual(link.signals, [{dataTerminalReady:true, requestToSend:false}]);
+  }
+});
+
+test('silence, an echo, readiness, a transport ACK and malformed frames cannot advertise slots', async () => {
+  const invalid = [
+    slipEncode([0x2b, 0x0d, 0, 0xc8]), capabilityFrame(0x30), slipEncode([0x10, 0, 0, 0xf0]),
+    capabilityFrame(0x42), capabilityFrame(0x44), capabilityFrame(0x45), capabilityFrame(0x46), capabilityFrame(0x4f),
+    slipEncode([0x47, 0x0c, 0, 0xad]), slipEncode([0x47, 0x0d, 1, 0xab]), slipEncode([0x47, 0x0d, 0, 0xad]),
+    slipEncode([0x47, 0x0d, 0, 0xac, 7]), [0xc0, 0xdb, 0xcc, 0xc0],
+  ];
+  for (const chunks of [[], invalid, [capabilityFrame(0x47).slice(1)], [capabilityFrame(0x47).slice(0,-1)]]) {
+    const link = probeLink(chunks);
+    link.buffer.push(...capabilityFrame(0x47));
+    assert.equal(await readNrfBootCapabilities(link), null);
+    assert.deepEqual(link.buffer, []);
+    assert.equal(link.packets.length, 1);
+    assert.ok(link.reads.every(({timeout}) => timeout > 0 && timeout <= 500));
+  }
+  const link = probeLink([[0xc0, 0xdb, 0xcc, ...capabilityFrame(0x43)]]);
+  assert.deepEqual(await readNrfBootCapabilities(link), {current:true, slots:true, button:false});
+});
+
+test('capability discovery caps total bytes and fails closed when USB disconnects', async () => {
+  const link = probeLink([new Uint8Array(128), new Uint8Array(128), capabilityFrame(0x47)]);
+  assert.equal(await readNrfBootCapabilities(link), null);
+  assert.deepEqual(link.reads.map(read => read.limit), [256, 128]);
+  const disconnected = probeLink([]);
+  disconnected.read = async () => { throw new Error('Disconnected'); };
+  assert.equal(await readNrfBootCapabilities(disconnected), null);
+  assert.equal(disconnected.packets.length, 1);
+});
+
+test('a late capability response ahead of a transfer ACK does not interrupt flashing', async () => {
+  const application = new Uint8Array(256), init = new Uint8Array(12);
+  const view = new DataView(init.buffer);
+  view.setUint16(0, 0x52, true);
+  view.setUint16(10, crc16(application), true);
+  const manifest = {manifest:{dfu_version:0.5, application:{bin_file:'app.bin',dat_file:'app.dat'}}};
+  const pkg = nrfPackage('app.zip', zipSync({
+    'manifest.json':new TextEncoder().encode(JSON.stringify(manifest)), 'app.bin':application, 'app.dat':init,
+  }));
+  const chunks = [], link = probeLink(chunks), commands = [];
+  link.write = async packet => {
+    const frame = slipDecode(packet.subarray(1,-1));
+    if (frame[1] === 0x0d) return;
+    commands.push(frame[4]);
+    const ack = (((frame[0] & 7) + 1) & 7) << 3;
+    chunks.push([...capabilityFrame(0x47), ...slipEncode([ack, 0, 0, -ack & 255])]);
+  };
+  await flashNrf(link, pkg, () => {}, {delay:async () => {}});
+  assert.deepEqual(commands, [3, 1, 4, 5]);
 });

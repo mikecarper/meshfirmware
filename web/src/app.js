@@ -1,6 +1,6 @@
 import './style.css';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
-import { SerialLink, flashNrf, touch1200, bootNrfApplication } from './serial.js';
+import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
@@ -111,6 +111,7 @@ state.nrfDfuPortRequired=null;
 // In-memory proof/confirmation applies only to one selected port, generation,
 // and exact package. It never authorizes a firmware write or another reset.
 state.nrfManualDfu=null;state.nrfDfuEvidence=null;state.nrfLastAttempt=null;
+state.dfuBootProbe=null;
 state.connectionTrial=null;
 state.restorePreview=null;
 state.rippleBackup=null;
@@ -5214,19 +5215,48 @@ function dualBootDevice() {
 }
 
 function canRequestDfuBoot() {
-  return !!state.port && dfuIds.has(portId(state.port)) && !continuingDeviceFlow() &&
+  return !!state.port && state.port.connected !== false && dfuIds.has(portId(state.port)) && !continuingDeviceFlow() &&
     !restoreWorkflowBlocked() && !state.flashProgress && !state.wirelessDraft &&
     !state.backupApplicationRequest && !currentNrfLastAttempt() && !state.nrfDfuHelpVisible;
 }
 
+function currentDfuBootProbe() {
+  const probe = state.dfuBootProbe;
+  return probe && probe.port === state.port && probe.generation === state.generation ? probe : null;
+}
+
+async function discoverDfuBootOptions() {
+  if (!$('advanced-options').open || !canRequestDfuBoot() || currentDfuBootProbe()) return;
+  const probe = {port:state.port, generation:state.generation, capabilities:null};
+  state.dfuBootProbe = probe;
+  const link = new SerialLink(probe.port);
+  let opened = false;
+  try {
+    await link.open(115200);
+    opened = true;
+    if (currentDfuBootProbe() === probe && canRequestDfuBoot()) {
+      probe.capabilities = await readNrfBootCapabilities(link);
+    }
+  } catch {
+    // Unavailable or older bootloaders can still use the normal flashing workflow.
+  } finally {
+    if (opened) await link.close();
+  }
+}
+
+function supportsDfuBoot(slot, capabilities) {
+  return slot === 'current' ? !!capabilities?.current : (slot === 'A' || slot === 'B') && !!capabilities?.slots;
+}
+
 async function requestDfuBoot(slot) {
   if (!canRequestDfuBoot()) fail('Choose an idle nRF52 DFU port to start firmware.');
+  if (!supportsDfuBoot(slot, currentDfuBootProbe()?.capabilities)) fail('The connected bootloader has not reported support for this boot option.');
   const port = state.port, generation = state.generation, link = new SerialLink(port);
   let sent = false, opened = false;
   try {
     await link.open(115200);
     opened = true;
-    if (state.port !== port || state.generation !== generation || !canRequestDfuBoot()) fail('The selected DFU connection changed.');
+    if (state.port !== port || state.generation !== generation || !canRequestDfuBoot() || !supportsDfuBoot(slot, currentDfuBootProbe()?.capabilities)) fail('The selected DFU connection changed.');
     state.plan = state.backupApproved = state.nrfPrepareResume = null;
     sent = true;
     await bootNrfApplication(link, slot);
@@ -5236,7 +5266,7 @@ async function requestDfuBoot(slot) {
     if (opened) await link.close();
   }
   const target = slot === 'current' ? 'the installed firmware' : 'saved slot ' + slot;
-  notice('Requested ' + target + '. Reconnect the application USB port to check the running firmware. If the radio stays in DFU, check that the bootloader supports this request and the saved slot is available.');
+  notice('Requested ' + target + '. Reconnect the application USB port to check the running firmware.');
 }
 
 for (const slot of ['current', 'A', 'B']) {
@@ -5244,8 +5274,19 @@ for (const slot of ['current', 'A', 'B']) {
 }
 
 function updateDualBootControls() {
-  const disableDfuBoot = state.busy || !canRequestDfuBoot();
-  for (const slot of ['current', 'A', 'B']) $('dfu-boot-' + slot).disabled = disableDfuBoot;
+  const idle = canRequestDfuBoot(), probe = currentDfuBootProbe();
+  const capabilities = idle && probe?.capabilities;
+  $('dfu-boot-menu').hidden = !capabilities?.current;
+  $('dfu-boot-button-hint').hidden = !capabilities?.button;
+  for (const slot of ['current', 'A', 'B']) {
+    const button = $('dfu-boot-' + slot);
+    button.hidden = !supportsDfuBoot(slot, capabilities);
+    button.disabled = button.hidden || state.busy;
+  }
+  if (idle && !state.busy && !probe && $('advanced-options').open) {
+    // Render first. Serial access shares the lock used for flashing and verification.
+    Promise.resolve().then(() => operation(discoverDfuBootOptions, {scrollNextStep:false, resumeWorkflow:false}));
+  }
   const device = dualBootDevice();
   $('dual-boot').hidden = !device;
   if (!device) return;
@@ -5285,6 +5326,10 @@ function updateDualBootControls() {
     save.disabled = start.disabled = state.busy;
   }
 }
+$('advanced-options').addEventListener('toggle', () => {
+  if ($('advanced-options').open && !state.busy && !currentDfuBootProbe()?.capabilities?.current) state.dfuBootProbe = null;
+  updateDualBootControls();
+});
 
 async function handleBootSlot(action, slot) {
   const device = dualBootDevice();

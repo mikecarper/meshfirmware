@@ -7320,7 +7320,17 @@ async function quitBackupDfuWorkbench(){
 test('DFU boot options preserve the backup and send only the chosen slot on the selected port',async()=>{
   const ui=await quitBackupDfuWorkbench();
   ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;controls();');
+  assert.equal(ui.elements.get('dfu-boot-menu').hidden,true);
+  ui.context.readNrfBootCapabilities=async link=>{
+    assert.equal(link.port,ui.dfuPort);
+    return {current:true,slots:true,button:false};
+  };
+  ui.elements.get('advanced-options').open=true;
+  await ui.evaluate('operation(discoverDfuBootOptions,{resumeWorkflow:false});');
+  assert.equal(ui.elements.get('dfu-boot-menu').hidden,false);
+  assert.equal(ui.elements.get('dfu-boot-button-hint').hidden,true);
   assert.equal(ui.elements.get('dfu-boot-B').disabled,false);
+  assert.deepEqual(ui.calls.splice(0),['dfu-open','dfu-close']);
   ui.context.bootNrfApplication=async (link,slot)=>{
     assert.equal(link.port,ui.dfuPort);
     ui.calls.push('slot '+slot);
@@ -7334,6 +7344,33 @@ test('DFU boot options preserve the backup and send only the chosen slot on the 
   assert.equal(ui.elements.get('dfu-boot-B').disabled,true);
   await assert.rejects(ui.evaluate("requestDfuBoot('A')"),/idle nRF52 DFU/);
   assert.deepEqual(ui.calls,['dfu-open','slot B','dfu-close']);
+});
+
+test('DFU slot requests require support from the current connection even if two ports share an ID',async()=>{
+  const ui=await quitBackupDfuWorkbench();
+  ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;');
+  let reply;
+  ui.context.readNrfBootCapabilities=()=>new Promise(resolve=>{reply=resolve;});
+  ui.elements.get('advanced-options').open=true;
+  const pending=ui.evaluate('operation(discoverDfuBootOptions,{resumeWorkflow:false});');
+  while(!reply)await Promise.resolve();
+  // The first radio replies just as another port with the same USB ID is selected.
+  ui.elements.get('advanced-options').open=false;
+  ui.context.replacement={getInfo:()=>ui.dfuPort.getInfo()};
+  ui.evaluate('state.port=replacement;state.generation++;');
+  reply({current:true,slots:true,button:true});
+  await pending;
+  assert.equal(ui.elements.get('dfu-boot-menu').hidden,true);
+  await assert.rejects(ui.evaluate("requestDfuBoot('B')"),/not reported support/);
+  ui.evaluate('state.port=dfuPort;state.generation++;');
+  ui.context.readNrfBootCapabilities=async()=>({current:true,slots:false,button:false});
+  ui.elements.get('advanced-options').open=true;
+  await ui.evaluate('operation(discoverDfuBootOptions,{resumeWorkflow:false});');
+  assert.equal(ui.elements.get('dfu-boot-current').hidden,false);
+  assert.equal(ui.elements.get('dfu-boot-A').hidden,true);
+  assert.equal(ui.elements.get('dfu-boot-B').disabled,true);
+  await assert.rejects(ui.evaluate("requestDfuBoot('B')"),/not reported support/);
+  assert.deepEqual(ui.calls,['dfu-open','dfu-close','dfu-open','dfu-close']);
 });
 
 test('Quit DFU requests only existing application startup and captures a fresh backup on return',async()=>{
