@@ -87,6 +87,21 @@ class RequestTests(unittest.TestCase):
         return boot.request_boot_app("COM8", "TEST-123", serial_factory=self.factory,
             list_ports=self.ports, wait_seconds=0.3, clock=self.clock, sleep=self.sleep, **kwargs)
 
+    def test_explicit_slot_issues_one_request_and_never_confirms_slot_from_usb_alone(self):
+        for slot in ("A", "B"):
+            with self.subTest(slot=slot):
+                self.setUp()
+                result = self.request(slot=slot)
+                self.assertEqual(self.writes, [boot.exit_packet(slot)])
+                body = self.writes[0][1:-1].replace(b"\xdb\xdc", b"\xc0").replace(b"\xdb\xdd", b"\xdb")
+                self.assertEqual(body[4:-2], b"\x06\0\0\0OTAFIX-SLOT" + slot.encode("ascii"))
+                self.assertEqual(int.from_bytes(body[-2:], "little"), binascii.crc_hqx(body[:-2], 0xFFFF))
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["requested_slot"], slot)
+                self.assertFalse(result["slot_verified"])
+        with self.assertRaises(boot.BootAppError):
+            self.request(slot="C")
+
     def test_packet_has_reliable_sequence_zero_exact_magic_and_real_crc(self):
         packet = boot.exit_packet()
         self.assertEqual(packet.hex(), "c0c80e0129060000004f54414649582d45584954318bedc0")

@@ -17,6 +17,20 @@ test('boot existing application sends only the guarded sequence-zero OTAFIX requ
   assert.equal(Buffer.from(frame.subarray(4,-2)).toString('hex'),'060000004f54414649582d4558495431');
 });
 
+test('slot selection emits one framed request only for an explicit A or B',async()=>{
+  for (const slot of ['A','B']) {
+    const packets=[];
+    await bootNrfApplication({port:{async setSignals(){}},async write(data){packets.push(data);}},slot);
+    assert.equal(packets.length,1);
+    const frame=slipDecode(packets[0].subarray(1,-1));
+    assert.equal(frame[0]&7,0);
+    assert.equal(frame.subarray(4,8).join(','),'6,0,0,0');
+    assert.equal(new TextDecoder().decode(frame.subarray(8,-2)),'OTAFIX-SLOT'+slot);
+    assert.equal(crc16(frame.subarray(0,-2)),frame.at(-2)|frame.at(-1)<<8);
+  }
+  await assert.rejects(bootNrfApplication({port:{setSignals(){assert.fail();}}},'C'),/Choose/);
+});
+
 test('boot application never retries a failed write or treats it as confirmed startup',async()=>{
   const failure=Error('Disconnected during request');let writes=0;
   await assert.rejects(bootNrfApplication({port:{async setSignals(){}},async write(){writes++;throw failure;}}),error=>error===failure);

@@ -649,7 +649,7 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     for (const summary of await page.locator('#advanced-options details > summary').all()) {
       assert.equal(await summary.isVisible(), true, await summary.textContent());
     }
-    for (const id of ['load-bootloader', 'dfu-key-install', 'dfu-key-sign', 'dfu-key-recover', 'read-bootloader-info', 'download-bluetooth-update', 'erase-file']) {
+    for (const id of ['load-bootloader', 'dfu-key-install', 'dfu-key-sign', 'dfu-key-recover', 'read-bootloader-info', 'download-bluetooth-update', 'erase-file', 'dfu-boot-current', 'dfu-boot-A', 'dfu-boot-B']) {
       assert.equal(await page.locator('#' + id).isDisabled(), true, id);
     }
     assert.equal(await page.locator('#install-mode-update').isChecked(), true);
@@ -892,6 +892,35 @@ test('dual boot offers only radio-reported slots and confirms the image before r
   await page.locator('#start-slot-B').click();
   await page.waitForFunction(()=>window.slotFixture.commands.includes('ota boot B 55443322'));
   await page.locator('#dual-boot').waitFor({state:'hidden'});
+  verifyTraffic();
+});
+
+test('a freshly selected DFU port can start saved B from the built flasher', {timeout: 20000}, async t => {
+  const {page, verifyTraffic} = await openSite(t);
+  await page.addInitScript(() => {
+    const writes = window.dfuWrites = [];
+    const port = {
+      getInfo: () => ({usbVendorId: 0x239a, usbProductId: 0x0071}),
+      async open() {
+        this.readable = new ReadableStream();
+        this.writable = new WritableStream({write(bytes) { writes.push(Array.from(bytes)); }});
+      },
+      async setSignals() {}, async close() {}
+    };
+    const serial = new EventTarget();
+    serial.requestPort = async () => port;
+    Object.defineProperty(navigator, 'serial', {value: serial});
+  });
+  await visit(page);
+  await page.locator('#select-port').click();
+  await page.locator('#advanced-options > summary').click();
+  await page.locator('#dfu-boot-menu > summary').click();
+  assert.deepEqual(await page.evaluate(() => window.dfuWrites), []);
+  await page.getByRole('button', {name: 'Start saved slot B'}).click();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('Requested saved slot B'));
+  const packets = await page.evaluate(() => window.dfuWrites);
+  assert.equal(packets.length, 1);
+  assert.ok(Buffer.from(packets[0]).includes(Buffer.from('OTAFIX-SLOTB')));
   verifyTraffic();
 });
 

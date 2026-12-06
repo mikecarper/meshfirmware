@@ -5213,7 +5213,39 @@ function dualBootDevice() {
   return session?.link.connected && session.device.bootSlots ? session.device : null;
 }
 
+function canRequestDfuBoot() {
+  return !!state.port && dfuIds.has(portId(state.port)) && !continuingDeviceFlow() &&
+    !restoreWorkflowBlocked() && !state.flashProgress && !state.wirelessDraft &&
+    !state.backupApplicationRequest && !currentNrfLastAttempt() && !state.nrfDfuHelpVisible;
+}
+
+async function requestDfuBoot(slot) {
+  if (!canRequestDfuBoot()) fail('Choose an idle nRF52 DFU port to start firmware.');
+  const port = state.port, generation = state.generation, link = new SerialLink(port);
+  let sent = false, opened = false;
+  try {
+    await link.open(115200);
+    opened = true;
+    if (state.port !== port || state.generation !== generation || !canRequestDfuBoot()) fail('The selected DFU connection changed.');
+    state.plan = state.backupApproved = state.nrfPrepareResume = null;
+    sent = true;
+    await bootNrfApplication(link, slot);
+  } catch (error) {
+    if (!sent || !/disconnect|network|device.*lost|not.*open/i.test(error.name + ' ' + error.message)) throw error;
+  } finally {
+    if (opened) await link.close();
+  }
+  const target = slot === 'current' ? 'the installed firmware' : 'saved slot ' + slot;
+  notice('Requested ' + target + '. Reconnect the application USB port to check the running firmware. If the radio stays in DFU, check that the bootloader supports this request and the saved slot is available.');
+}
+
+for (const slot of ['current', 'A', 'B']) {
+  $('dfu-boot-' + slot).onclick = () => operation(() => requestDfuBoot(slot), {resumeWorkflow:false});
+}
+
 function updateDualBootControls() {
+  const disableDfuBoot = state.busy || !canRequestDfuBoot();
+  for (const slot of ['current', 'A', 'B']) $('dfu-boot-' + slot).disabled = disableDfuBoot;
   const device = dualBootDevice();
   $('dual-boot').hidden = !device;
   if (!device) return;

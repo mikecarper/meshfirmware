@@ -41,13 +41,16 @@ def crc16(data):
     return crc
 
 
-def exit_packet():
+def exit_packet(slot="current"):
     # Sequence zero is deliberately outside the initial legacy sequence one.
     # New OTAFIX recognizes this exact control message without advancing its
     # update sequence; an older idle bootloader discards it without mutation.
     header = bytearray((0xC8, 0x0E, 1, 0))
     header[3] = -sum(header) & 0xFF
-    body = header + EXIT_PAYLOAD
+    if slot not in ("current", "A", "B"):
+        raise BootAppError("Choose current, A or B.")
+    payload = EXIT_PAYLOAD if slot == "current" else b"\x06\0\0\0OTAFIX-SLOT" + slot.encode("ascii")
+    body = header + payload
     checksum = crc16(body)
     body.extend((checksum & 0xFF, checksum >> 8))
     escaped = bytearray((0xC0,))
@@ -117,8 +120,9 @@ def unconfirmed(message):
 
 
 def request_boot_app(port, expected_serial, expected_location=None, wait_seconds=15,
-                     *, serial_factory=None, list_ports=None, clock=time.monotonic, sleep=time.sleep):
+                     *, slot="current", serial_factory=None, list_ports=None, clock=time.monotonic, sleep=time.sleep):
     """Send once and observe USB enumeration; injected dependencies support tests."""
+    packet = exit_packet(slot)
     identity_text(port, "selected port")
     identity_text(expected_serial, "expected USB serial")
     if expected_location is not None:
@@ -158,7 +162,7 @@ def request_boot_app(port, expected_serial, expected_location=None, wait_seconds
             # No retries, reads, reset/flush operations or firmware commands.
             # A short write is uncertain too; returning app identity is still
             # the only evidence that can establish success.
-            connection.write(exit_packet())
+            connection.write(packet)
         except PermissionError as exc:
             raise BootAppError("Permission was denied for the DFU exit request.") from exc
         except OSError as exc:
@@ -176,9 +180,13 @@ def request_boot_app(port, expected_serial, expected_location=None, wait_seconds
         observed = application_ports(list(list_ports()), expected_serial, location)
         if observed:
             names = sorted({entry.device for entry in observed})
-            return {"ok": True, "state": "application", "port": names[0] if len(names) == 1 else None,
+            result = {"ok": True, "state": "application", "port": names[0] if len(names) == 1 else None,
                     "ports": names, "serial_number": observed[0].serial_number,
                     "location": physical_location(getattr(observed[0], "location", None))}
+            if slot != "current":
+                result.update(requested_slot=slot, slot_verified=False,
+                              message="Application USB returned. Run 'ota slots' on the radio to verify the running slot.")
+            return result
         remaining = until - clock()
         if remaining <= 0:
             return unconfirmed("The same radio's application USB port was not observed. Reset or eject the radio, then reselect it.")
@@ -195,10 +203,12 @@ def main(argv=None):
     parser.add_argument("--port", required=True)
     parser.add_argument("--expected-serial", required=True)
     parser.add_argument("--expected-location")
+    parser.add_argument("--slot", choices=("current", "A", "B"), default="current",
+                        help="Start the installed application or restore saved firmware A or B.")
     parser.add_argument("--wait-seconds", type=float, default=15)
     try:
         args = parser.parse_args(argv)
-        result = request_boot_app(args.port, args.expected_serial, args.expected_location, args.wait_seconds)
+        result = request_boot_app(args.port, args.expected_serial, args.expected_location, args.wait_seconds, slot=args.slot)
     except BootAppError as exc:
         result = unconfirmed(str(exc))
     except ImportError:

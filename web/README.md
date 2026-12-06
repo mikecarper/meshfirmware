@@ -941,6 +941,18 @@ affected earlier attempts; port routing alone is not proven to be the sole cause
 The browser requires a fresh selected ROM session and chip identity before
 writing; no blind retry or 1200-baud fallback follows an uncertain handoff.
 
+### Start a saved nRF52 build from USB DFU
+
+With the radio's idle DFU port selected, open **Advanced options & troubleshooting → Start firmware from USB DFU**. Choose the current application or, on a slot-capable OTAFIX bootloader, saved slot A or B. Restoring a different build rewrites the application. Keep the radio powered until the application returns. Reconnect to see which build is running under **Dual boot**.
+
+The same request is available on the command line. Replace the sample port and USB serial with the ones reported for your radio.
+
+```sh
+python tools/otafix_boot_app.py --port COM8 --expected-serial YOUR_USB_SERIAL --slot B
+```
+
+The default is `--slot current`. The tool reports application USB reappearance. Run `ota slots` on the connected application to confirm the selected build.
+
 ## Features and boundaries
 
 | Feature | Browser behavior |

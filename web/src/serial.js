@@ -127,9 +127,10 @@ function parseDfuStatus(frame){
 // update transports are idle. Sequence zero leaves older idle bootloaders'
 // expected sequence (one) untouched. The extension never advances it either.
 // No ACK can prove support or startup; the caller must read the returning app.
-export async function bootNrfApplication(link) {
+export async function bootNrfApplication(link, slot = 'current') {
+  if (!['current', 'A', 'B'].includes(slot)) fail('Choose current firmware, slot A or slot B.');
   await link.port.setSignals({dataTerminalReady:true,requestToSend:false});
-  const command=Uint8Array.from([...words(6),...new TextEncoder().encode('OTAFIX-EXIT1')]);
+  const command=Uint8Array.from([...words(6),...new TextEncoder().encode(slot === 'current' ? 'OTAFIX-EXIT1' : 'OTAFIX-SLOT' + slot)]);
   await link.write(hciPacket(command,0));
 }
 export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null} = {}) {
