@@ -416,7 +416,7 @@ function syncFlashReconnect(){
   const button=$('flash-progress-reconnect');
   button.hidden=!reconnect&&!complete&&!wireless;
   button.disabled=button.hidden||!!(reconnect?.request||reconnect?.applicationPort);
-  button.textContent=wireless?'Reconnect & verify':pendingMergedCompanionRestore()?'Reconnect to restore settings':'Reconnect to verify';
+  button.textContent=wireless?$('reconnect-wireless').textContent:pendingMergedCompanionRestore()?'Reconnect to restore settings':'Reconnect to verify';
 }
 function syncDfuActivationNotice(transfer){
   if(!transfer?.transferAcknowledged)return;
@@ -665,6 +665,8 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
   else if(selectedWifiCompanionItem()&&wifiCompanionReady())message='Use Update over Wi-Fi to prepare this Companion.';
   else if(bluetoothDfuHandoff())message='Firmware prepared for Bluetooth update.';
+  else if(bluetoothUpdatePreparation())message=state.bluetooth?.link.connected?'Your settings backup downloads automatically before DFU.':'Connect to the running radio to download its settings backup automatically.';
+  else if(state.wirelessDraft?.method==='bluetooth'&&canVerifyWireless())message=state.wirelessDraft.phase==='verified'?'Firmware startup verified.':'Bluetooth firmware transfer finished.';
   else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Choose Update over Bluetooth to select the radio in DFU mode.';
   else if(!state.port && !navigator.serial && navigator.bluetooth?.requestDevice) message='For Bluetooth, choose the exact hardware and an application build under Update.';
   else if(!navigator.serial && appleMobile)message='Open this flasher in Bluefy to update over Bluetooth.';
@@ -819,6 +821,11 @@ function nextFlasherControl(){
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(bluetoothDfuHandoff())return state.wirelessDfuRequested?'update-firmware':'wireless-dfu-step';
+  if(!$('wireless-update').hidden){
+    if(!$('wireless-restore').hidden&&$('wireless-restore').open&&!$('apply-wireless-restore').disabled)return 'apply-wireless-restore';
+    if(!$('reconnect-wireless').hidden&&!$('reconnect-wireless').disabled)return 'reconnect-wireless';
+    if(bluetoothUpdatePreparation())return 'update-firmware';
+  }
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
@@ -846,7 +853,10 @@ function nextFlasherControl(){
 function updateNextAction(){
   if(state.flashProgress){setNextAction(null);return;}
   if(state.nextDialogAction){setNextAction(state.nextDialogAction);return;}
-  if(state.flashResult&&$('flash-progress-dialog').open){setNextAction($('flash-progress-close'));return;}
+  if(state.flashResult&&$('flash-progress-dialog').open){
+    const check=$('flash-progress-reconnect');
+    setNextAction(state.flashResult.wireless&&!check.hidden?check:$('flash-progress-close'));return;
+  }
   const id=nextFlasherControl();setNextAction(id?$(id):null);
   if(!state.nextActionElement)return;
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
@@ -1327,6 +1337,12 @@ function bluetoothDfuInstruction({profile,deviceName}){
 function bluetoothDfuHandoff(item=selectedSecureBleItem()){
   return navigator.bluetooth?.requestDevice&&state.wirelessDraft?.phase==='handoff'&&wirelessDraftMatches('bluetooth',item)?item.bootloaderInfo:null;
 }
+function bluetoothUpdatePreparation(ble=selectedSecureBleItem(),wifi=selectedWifiCompanionItem()){
+  const connected=state.bluetooth?.link.connected;
+  const bluetoothFirst=appleMobile||androidMobile||!navigator.serial?.requestPort;
+  return !state.port&&!state.wirelessDraft&&!!navigator.bluetooth?.requestDevice&&!wifi&&
+    ((!!ble&&(connected||bluetoothFirst))||(bluetoothFirst&&!connected&&!$('artifact').value));
+}
 function updateWirelessControls(){
   const panel=$('wireless-update'),button=$('update-firmware'),draft=state.wirelessDraft,wifi=currentWifiCompanionUpdate();
   const wifiItem=selectedWifiCompanionItem(),bleItem=selectedSecureBleItem();
@@ -1353,17 +1369,20 @@ function updateWirelessControls(){
   if($('wireless-dfu-instructions').textContent!==instructions)$('wireless-dfu-instructions').textContent=instructions;
   if(panel.hidden)return false;
   const result=wirelessResultAvailable(),verified=draft?.phase==='verified';
+  const bluetoothBackup=bluetoothUpdatePreparation(bleItem,wifiItem);
   button.hidden=result;
   if(usb)button.disabled=!canQueueUsbBackupReview()&&(state.busy||(!state.plan&&!canPrepareSelectedFirmware())||missingCatalogErase());
-  button.textContent=wifi?.url?'Continue Wi-Fi update':bootloader?'Select Bluetooth bootloader':'Update Firmware';
+  button.textContent=wifi?.url?'Continue Wi-Fi update':bootloader?'Select Bluetooth bootloader'
+    :bluetoothBackup?(bluetooth?'Back up & start update':'Connect & back up'):'Update Firmware';
   const downgrade=target?.version?firmwareVersionWarning(installed,target.version):'';
   const instruction=verified?[`Installed version verified: ${draft.reportedVersion}.`,draft.settingsCheck].filter(Boolean).join(' ')
-    :result?(state.wirelessVerifyMessage||(draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
+    :result?(state.wirelessVerifyMessage||(draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect to check the installed firmware and see whether settings need restoring.'
+      :draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
-    :!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
+    :!bluetoothBackup&&!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
   $('wireless-update-status').textContent=[version,instruction,downgrade].filter(Boolean).join(' ');
   $('reconnect-wireless').hidden=!canVerifyWireless()||(verified&&!draft.retrySettingsCheck)||!canUseBluetooth;
-  $('reconnect-wireless').textContent=verified?'Check settings again':'Reconnect & verify';
+  $('reconnect-wireless').textContent=verified?'Check settings again':draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect & check settings':'Reconnect & verify';
   $('dismiss-wireless').hidden=!draft;
   $('dismiss-wireless').textContent=result?'Done':'Discard prepared update';
   syncWirelessRestore();
@@ -1392,11 +1411,11 @@ function updateBluetoothControls(){
   $('view-bluetooth-update-backup').hidden=!appleMobile||$('save-bluetooth-update-backup').hidden;
   if(wireless){
     const handoff=wirelessDraftMatches('bluetooth',wireless)&&state.wirelessDraft.phase==='handoff';
-    $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':'Update over Bluetooth';
+    $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':connected?'Update over Bluetooth':'Install from Bluetooth DFU';
     $('secure-bluetooth-hint').hidden=handoff;
     $('secure-bluetooth-hint').textContent=handoff?'':connected&&session.device.role==='companion'
         ?'Downloads a settings backup and requests Bluetooth update mode.'
-        :bluetoothDfuInstruction(wireless.bootloaderInfo);
+        :'Use this if the radio is already in DFU. For a running radio, use the main update button to back up first.';
   }
   updateWifiCompanionControls();
   return updateWirelessControls();
@@ -2003,27 +2022,37 @@ async function verifyWirelessUpdate(){
   if(device?.role!=='companion'||
     (board?.hardware!==draft.item.hardware&&!(draft.publicKey&&draft.model&&device.model===draft.model)))
     fail('Choose the same radio to check its installed version.');
-  state.wirelessRestoreTarget={session,sha256:draft.sha256,device};
-  $('wireless-restore-identity').checked=false;
-  if(draft.publicKey&&device.publicKey!==draft.publicKey){
-    state.wirelessVerifyMessage='The radio identity differs from the backup. Confirm the intended radio before restoring settings.';
+  const versionMatches=reported&&expected&&reported.replace(/^v/i,'')===expected.replace(/^v/i,'');
+  if(!versionMatches){
+    state.wirelessRestoreTarget=null;
+    state.wirelessVerifyMessage=reported?`Radio reports ${reported}. Expected ${draft.item.version}.`:'The radio did not report an exact installed version.';
     notice(state.wirelessVerifyMessage);
     return;
   }
-  const versionMatches=reported&&expected&&reported.replace(/^v/i,'')===expected.replace(/^v/i,'');
+  state.wirelessRestoreTarget={session,sha256:draft.sha256,device};
+  $('wireless-restore').open=false;
+  for(const section of Object.keys(wirelessRestoreSections))$('wireless-restore-'+section).checked=true;
+  $('wireless-restore-identity').checked=false;
+  if(draft.publicKey&&device.publicKey!==draft.publicKey){
+    state.wirelessVerifyMessage='The radio identity differs from the backup. Confirm the intended radio before restoring settings.';
+    if(wirelessRestoreContext())$('wireless-restore').open=true;
+    notice(state.wirelessVerifyMessage);
+    return;
+  }
   const archive=wirelessBackupArchive(draft,device);
   const proof=state.wirelessBackupProof||(archive?companionBackupProof(archive):null);
+  let comparison;
   let settingsCheck='To compare settings, import the pre-update JSON under Backup & restore.',retrySettingsCheck=true;
   if(proof?.publicKey===device.publicKey){
     try{
       notice('Comparing the radio with its settings backup…');
-      const result=await new MeshCore(session.link).verifySavedData(proof,{version:device.version,onProgress:notice});
+      comparison=await new MeshCore(session.link).verifySavedData(proof,{version:device.version,onProgress:notice});
       const messages=[];
       for(const [key,label] of [['contacts','Contacts'],['channels','Channels']]){
-        const {matches,found,expected}=result[key];
+        const {matches,found,expected}=comparison[key];
         if(!matches)messages.push(`${label} differ (${found} on radio, ${expected} in backup).`);
       }
-      if(!result.settings)messages.push('Node or radio settings differ.');
+      if(!comparison.settings)messages.push('Node or radio settings differ.');
       settingsCheck=messages.join(' ');
       retrySettingsCheck=false;
     }catch{
@@ -2032,11 +2061,13 @@ async function verifyWirelessUpdate(){
     }
   }
   if(state.wirelessDraft!==draft)return;
-  if(!versionMatches){
-    const versionStatus=reported?`Radio reports ${reported}. Expected ${draft.item.version}.`:'The radio did not report an exact installed version.';
-    state.wirelessVerifyMessage=[versionStatus,settingsCheck].filter(Boolean).join(' ');
-    notice(state.wirelessVerifyMessage);
-    return;
+  if(!retrySettingsCheck){
+    if(!settingsCheck)state.wirelessRestoreTarget=null;
+    else if(wirelessRestoreContext()){
+      for(const section of Object.keys(wirelessRestoreSections))
+        $('wireless-restore-'+section).checked=section==='settings'?!comparison.settings:!comparison[section].matches;
+      $('wireless-restore').open=true;
+    }
   }
   await rememberWirelessUpdate({...draft,phase:'verified',reportedVersion:reported,settingsCheck,retrySettingsCheck});
   if(state.wifiCompanionUpdate){state.wifiCompanionUpdate.finished=true;state.wifiCompanionUpdate.status=`Installed version verified: ${reported}.`;}
@@ -2085,6 +2116,7 @@ async function restoreWirelessSettings(){
   if(replaceIdentity)target.device.publicKey=session.device.publicKey=archive.payload.publicKey;
   const settingsCheck=[`Restored and checked ${names.join(', ')}.`,...result.warnings].join(' ');
   await rememberWirelessUpdate({...draft,settingsCheck,retrySettingsCheck:true});
+  $('wireless-restore').open=false;
   state.wirelessVerifyMessage=settingsCheck;
   notice(settingsCheck);
 }

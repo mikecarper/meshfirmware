@@ -84,7 +84,7 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
-test('Bluefy highlights manual T1000-E DFU entry and resumes after an 8/8 packet rejection', {timeout: 20000}, async t => {
+test('Bluefy backs up a T1000-E, guides DFU, resumes an interrupted update, and checks settings', {timeout: 30000}, async t => {
   const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
   const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
   payload.writeUInt32LE(0x20020000,0);
@@ -111,7 +111,7 @@ test('Bluefy highlights manual T1000-E DFU entry and resumes after an 8/8 packet
   await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(imageLength=>{
+  await page.addInitScript(({imageLength,version,key})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -137,7 +137,7 @@ test('Bluefy highlights manual T1000-E DFU entry and resumes after an 8/8 packet
       else if(op===3)notify(op,1,object.offset,object.crc);
       else{
         notify(op,1);
-        if(op===4&&selected===2&&object.offset===imageLength){result.activated=true;radio.gatt.disconnect();}
+        if(op===4&&selected===2&&object.offset===imageLength){result.activated=true;channel[34]=8;radio.gatt.disconnect();}
       }
     };
     const packet={writeValue:async bytes=>{
@@ -163,18 +163,66 @@ test('Bluefy highlights manual T1000-E DFU entry and resumes after an 8/8 packet
       disconnect(){this.connected=false;radio.dispatchEvent(new Event('gattserverdisconnected'));},
       async getPrimaryService(){return {getCharacteristic:async uuid=>uuid.startsWith('8ec90001')?control:packet};},
     };
-    Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async()=>{result.chooser++;return radio;}}});
-  },payload.length);
-  const setup=new URL('fixture-prepared.html',address).href;
-  await context.route(setup,route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Prepared update fixture</title>'}));
-  await page.goto(setup);
-  await page.evaluate(async ({item,sha256,bytes})=>{
-    const id=crypto.randomUUID();
-    await (await caches.open('meshfirmware-wireless-images-v1')).put(`./.prepared-wireless/${id}`,new Response(Uint8Array.from(bytes)));
-    sessionStorage.setItem('meshfirmware.wireless-update.v1',JSON.stringify({id,method:'bluetooth',phase:'handoff',item,sha256}));
-  },{item,sha256,bytes:[...bytes]});
+    const app=Object.assign(new EventTarget(),{name:'MeshCore T1000-E',id:'fixture-t1000-companion'});
+    const tx=Object.assign(new EventTarget(),{properties:{notify:true},startNotifications:async()=>{}});
+    const encoder=new TextEncoder(),decoder=new TextDecoder();
+    const self=new Uint8Array(67),info=new Uint8Array(82),channel=new Uint8Array(50);
+    self.set([5,1,10,22]);self.set(key,4);self.set(encoder.encode('Test node'),58);
+    new DataView(self.buffer).setUint32(48,910525,true);
+    new DataView(self.buffer).setUint32(52,62500,true);
+    self.set([7,5],56);
+    info.set([13,14,100,1]);info.set(encoder.encode('Seeed Tracker T1000-E'),20);info.set(encoder.encode('v1.18.0.2'),60);
+    channel[0]=18;channel.set(encoder.encode('Fixture channel'),2);channel[34]=7;
+    window.channelWrites=0;
+    const send=values=>{
+      tx.value=new DataView(Uint8Array.from(values).buffer);
+      tx.dispatchEvent(new Event('characteristicvaluechanged'));
+    };
+    const rx={properties:{write:true},writeValueWithResponse:async frame=>{
+      switch(frame[0]){
+        case 1: send(self);break;
+        case 22: send(info);break;
+        case 4: send([2,0,0,0,0]);send([4,0,0,0,0]);break;
+        case 31: send(channel);break;
+        case 32: window.channelWrites++;channel.set(frame.subarray(1),1);send([0]);break;
+        case 66: {
+          const command=decoder.decode(frame.subarray(1));
+          if(command==='start ota')window.dfuRequested=true;
+          const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`:'Unknown command';
+          send([29,...encoder.encode(reply)]);break;
+        }
+        default: send([1,1]);
+      }
+    }};
+    app.gatt={
+      connected:false,
+      async connect(){this.connected=true;return this;},
+      disconnect(){this.connected=false;app.dispatchEvent(new Event('gattserverdisconnected'));},
+      async getPrimaryServices(){return [{uuid:'6E400001-B5A3-F393-E0A9-E50E24DCCA9E',getCharacteristic:async uuid=>uuid.startsWith('6e400002')?rx:tx}];},
+    };
+    Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async ({filters})=>{
+      if(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb'))){
+        result.chooser++;app.gatt.disconnect();return radio;
+      }
+      return app;
+    }}});
+  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex'))});
   await visit(page,address);
-  await page.locator('#wireless-dfu-step.next-action').waitFor({timeout:5000});
+  const connect=page.locator('#update-firmware.next-action');
+  assert.equal(await connect.textContent(),'Connect & back up');
+  const [backup]=await Promise.all([
+    page.waitForEvent('download',{predicate:file=>/^mc\.config_backup\.bluetooth\..*\.json$/.test(file.suggestedFilename())}),
+    connect.click({timeout:5000}),
+  ]);
+  const archive=JSON.parse(await readFile(await backup.path(),'utf8'));
+  const savedChannel=Buffer.from(archive.payload.channels[0],'hex');
+  assert.equal(savedChannel.subarray(2,34).toString().split('\0')[0],'Fixture channel');
+  assert.equal(savedChannel[34],7);
+  await page.locator('#wireless-dfu-step.next-action').waitFor({timeout:10000}).catch(async error=>{
+    throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
+  });
+  assert.equal(await page.evaluate(()=>window.dfuRequested),true);
+  assert.equal(await page.evaluate(()=>window.dfuFixture.connections),0);
   assert.match(await page.locator('#wireless-dfu-title').innerText(),/Restart the radio into Bluetooth DFU/);
   assert.match(await page.locator('#wireless-dfu-instructions').innerText(),/turn the tracker off.*hold its button for three seconds.*T1KE_DFU/);
   assert.doesNotMatch(await page.locator('#wireless-update-status').innerText(),/hold its button/);
@@ -190,6 +238,21 @@ test('Bluefy highlights manual T1000-E DFU entry and resumes after an 8/8 packet
   assert.deepEqual(Buffer.from(received),payload);
   assert.equal(await page.locator('#flash-progress-percent').textContent(),'100%');
   assert.match(await page.locator('#flash-progress-log').textContent(),/rejected a firmware packet.*Reconnecting to the same bootloader/);
+  await page.locator('#flash-progress-reconnect.next-action').click({timeout:5000});
+  await page.locator('#wireless-update-status').getByText(/Channels differ/).waitFor({timeout:5000});
+  assert.equal(await page.evaluate(()=>window.channelWrites),0);
+  assert.equal(await page.locator('#wireless-restore-channels').isChecked(),true);
+  assert.equal(await page.locator('#wireless-restore-contacts').isChecked(),false);
+  assert.equal(await page.locator('#wireless-restore-settings').isChecked(),false);
+  await page.locator('#apply-wireless-restore.next-action').click({timeout:5000});
+  await page.locator('#confirm-submit').click();
+  await page.locator('#wireless-update-status').getByText(/Restored and checked Channels/).waitFor({timeout:5000});
+  assert.equal(await page.evaluate(()=>window.channelWrites),1);
+  await page.locator('#reconnect-wireless.next-action').click({timeout:5000});
+  await page.locator('#wireless-restore').waitFor({state:'hidden',timeout:5000});
+  await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor({timeout:5000});
+  assert.doesNotMatch(await page.locator('#wireless-update-status').textContent(),/Channels differ|settings match/i);
+  assert.equal(await page.evaluate(()=>window.channelWrites),1);
   verifyTraffic();
 });
 
@@ -358,9 +421,10 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
         await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor();
         await page.locator('#wireless-update-status').getByText(/Channels differ \(1 on radio, 1 in backup\)/).waitFor();
         assert.equal(await page.evaluate(()=>window.channelWrites),0);
-        await page.locator('#wireless-restore summary').click();
-        await page.locator('#wireless-restore-contacts').uncheck();
-        await page.locator('#wireless-restore-settings').uncheck();
+        assert.equal(await page.locator('#wireless-restore').evaluate(details=>details.open),true);
+        assert.equal(await page.locator('#wireless-restore-channels').isChecked(),true);
+        assert.equal(await page.locator('#wireless-restore-contacts').isChecked(),false);
+        assert.equal(await page.locator('#wireless-restore-settings').isChecked(),false);
         await page.locator('#apply-wireless-restore').click();
         await page.locator('#confirm-submit').click();
         await page.locator('#wireless-update-status').getByText(/Restored and checked Channels/).waitFor();
@@ -368,6 +432,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
         await page.getByRole('button',{name:'Check settings again'}).click();
         await page.locator('#notice').getByText('Installed version verified: 1.18.0.2.',{exact:true}).waitFor();
         assert.match(await page.locator('#wireless-update-status').textContent(),/Installed version verified: 1\.18\.0\.2\.$/);
+        assert.equal(await page.locator('#wireless-restore').isHidden(),true);
         assert.equal(await page.evaluate(()=>window.channelWrites),1);
       }else{
         assert.deepEqual(await page.evaluate(()=>window.hotspotCommands),['start ota ap']);
