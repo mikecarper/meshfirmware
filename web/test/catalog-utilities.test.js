@@ -69,6 +69,10 @@ test('reviewed Keymind builds gain matching erase ZIPs only for their exact rele
     const url='https://flasher.meshcore.io/firmware/'+filename;
     assert.deepEqual(inheritOfficialUtilities([item])[0].erase,[url]);
     assert.deepEqual(validateCatalog(snapshot([item])).items[0].erase,[url]);
+    const currentVersion='v1.19.0.1-halo-keymind-cascade-dev-d63a64a0';
+    const current={...item,version:currentVersion,name:name.replace(version,currentVersion),
+      url:item.url.replaceAll(version,currentVersion)};
+    assert.deepEqual(inheritOfficialUtilities([current])[0].erase,[url]);
   }
   const item={...released,hardware:'SolarXiao'};
   for(const variant of [

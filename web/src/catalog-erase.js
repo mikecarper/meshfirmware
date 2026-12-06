@@ -3,6 +3,7 @@ const utilityRoot = 'https://flasher.meshcore.io/firmware/';
 const reviewedVersions = new Set([
   'v1.18.0.1-halo-keymind-cascade-dev-03214a16',
   'v1.18.0.2-halo-keymind-cascade-dev-a723af94',
+  'v1.19.0.1-halo-keymind-cascade-dev-d63a64a0',
 ]);
 
 // Exact catalog targets reviewed against the release DFU headers and board
