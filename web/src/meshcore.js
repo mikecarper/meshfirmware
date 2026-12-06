@@ -80,6 +80,18 @@ export function companionBackupProof(archive){
 function compareInventory(current,expected){
   return {matches:current.sha256===expected.sha256,expected:expected.count,found:current.count};
 }
+function scopeRecord(row) {
+  const b=record(row,28,[1,48],'scope');
+  if(b.length===1)return b;
+  const name=nameBytes(b.subarray(1,32));
+  // CMD63 stores a NUL-terminated display name and an independent key. A
+  // public scope may omit '#' in its display name, and private keys need not
+  // be derived from the name. Preserve both fields, including unused padding.
+  if(name.length>30)fail('Invalid default flood scope name.');
+  wireName(b.subarray(1,32),'default flood scope name');
+  if(!name.length&&b.subarray(1).some(x=>x!==0))fail('Invalid empty default flood scope.');
+  return b;
+}
 export const loggingState = reply => /\busb\.logging\s+(on|off)\b/i.exec(reply || '')?.[1].toLowerCase() ?? null;
 export function bluetoothName(reply) {
   if (reply && typeof reply === 'object' && typeof reply.name === 'string' && typeof reply.default === 'boolean') { fixedText(reply.name,32,'Bluetooth name'); return {name:reply.name,default:reply.default}; }
@@ -128,10 +140,10 @@ function validateCompanion(p) {
   if(p.contactNamesRepaired!==undefined)integer(p.contactNamesRepaired,1,p.contacts.length,'repaired contact name count');
   p.channels.forEach((row,index) => { const b = record(row,18,[50],'channel'); if (b[1] !== index) fail('Channel inventory invalid.');wireName(b.subarray(2,34),'channel name'); });
   const keys=new Set(); p.contacts.forEach(row => { const b=contactRecord(row),id=bytesToHex(b.subarray(1,33));if(keys.has(id))fail('Duplicate contact.');keys.add(id); });
-  for (const [name,code,lengths] of [['autoadd',25,[2,3]],['tuning',23,[9]],['scope',28,[1,48]]]) if (typeof p.options[name] === 'string') record(p.options[name],code,lengths,name);
+  for (const [name,code,lengths] of [['autoadd',25,[2,3]],['tuning',23,[9]]]) if (typeof p.options[name] === 'string') record(p.options[name],code,lengths,name);
   if(typeof p.options.autoadd==='string'){const b=unhex(p.options.autoadd);if(b.length===3&&b[2]>64)fail('Invalid auto-add maximum hops.');}
   if (typeof p.options.custom === 'string') customVars(p.options.custom);
-  if (typeof p.options.scope === 'string') { const b=unhex(p.options.scope); if(b.length===48) { const name=text(b.subarray(1,32)).split('\0')[0]; if(name ? !name.startsWith('#') || encode(name).length>30 || hash(encode(name)).slice(0,32)!==bytesToHex(b.subarray(32)) : b.subarray(32).some(x=>x!==0)) fail('Scope name/key mismatch.'); } }
+  if (typeof p.options.scope === 'string') scopeRecord(p.options.scope);
   for (const [command,value] of Object.entries(p.cli)) if (typeof value !== 'string' && value !== null && !(command==='get bluetooth.name' && typeof value==='object')) fail('Invalid CLI snapshot.'); else if(typeof value==='string' && value.length>8192) fail('Oversize CLI snapshot.');
   if (p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])) bluetoothName(p.cli['get bluetooth.name']);
   if (p.cli['get radio.cad'] && /\bradio\.cad\s+(?:on|off),/i.test(p.cli['get radio.cad'])) cadStatus(p.cli['get radio.cad']);
@@ -245,7 +257,14 @@ function convertPythonBackup(payload) {
   let value=optional('autoadd');if(value)p.options.autoadd=bytesToHex(Uint8Array.from([25,value.config,...(Number.isInteger(value.max_hops)?[integer(value.max_hops,0,64,'auto-add maximum hops')]:[])]));
   value=optional('tuning');if(value)p.options.tuning=bytesToHex(Uint8Array.from([23,...words(value.rx_delay,value.airtime_factor)]));
   value=optional('custom_vars');if(value)p.options.custom=bytesToHex(Uint8Array.from([21,...encode(Object.entries(value).map(([k,v])=>`${k}:${v}`).join(','))]));
-  value=optional('default_flood_scope');if(value) { const b=new Uint8Array(value.scope_name?48:1);b[0]=28;if(b.length>1){b.set(fixedText(value.scope_name,31,'scope name'),1);b.set(unhex(value.scope_key),32);}p.options.scope=bytesToHex(b); }
+  value=optional('default_flood_scope');if(value) {
+    const name=value.scope_name??'',nameField=fixedText(name,30,'scope name'),key=value.scope_key===undefined?null:unhex(value.scope_key);
+    if(key&&key.length!==16||name&&!key)fail('Invalid default flood scope key.');
+    if(!name&&key?.some(x=>x!==0))fail('Invalid empty default flood scope.');
+    const b=new Uint8Array(name?48:1);b[0]=28;
+    if(name){b.set(nameField,1);b.set(key,32);}
+    p.options.scope=bytesToHex(b);
+  }
   for(const [name,command] of [['bluetooth_name','get bluetooth.name'],['usb_logging','get usb.logging'],['usb_logging_always','get usb.logging.always'],['usb_debug','get usb.debug'],['system_watchdog','get system.watchdog'],['radio_cad','get radio.cad'],['radio_rxps','get radio.rxps.config'],['radio_rxps_rfrx_disabled','get radio.rxps.rfrx_disabled'],['radio_rxgain','get radio.rxgain'],['radio_fem_rxgain','get radio.fem.rxgain'],['radio_fem_txgain','get radio.fem.txgain'],['display_rotation','get display.rotation'],['power_saving','get powersaving'],['storage_layout','get storage.layout'],['radio_preamble','get radio.preamble'],['radio2','get radio2'],['radio2_cross','get radio2.cross'],['bluetooth_status','get bluetooth']]) {
     value=optional(name);if(value)p.cli[command]=name==='bluetooth_name' && 'name' in value?value:value.text;
     else if(sections[name]?.state==='error')p.cli[command]=null;
@@ -513,10 +532,12 @@ export class MeshCore {
       for(const [key,value] of vars) await this.request([41,...encode(`${key}:${value}`)],0);
       if(vars.size) { const refreshed=customVars(bytesToHex(await this.request([40],21)));if([...vars].some(([key,value])=>refreshed.get(key)!==value))fail('Custom-variable readback failed.'); }
       if(typeof p.options.scope==='string') {
-        const scope=unhex(p.options.scope), value=scope.length===1?new Uint8Array(0):scope.subarray(1);
-        await this.request([63,...(value.some(x=>x!==0)?value:[])],0);const verified=await this.request([64],28);
+        const scope=unhex(p.options.scope), scoped=scope.length===48&&scope[1]!==0;
+        await this.request([63,...(scoped?scope.subarray(1):[])],0);const verified=scopeRecord(bytesToHex(await this.request([64],28)));
         // Empty scope may be represented by the one-byte sentinel or zero fields.
-        if(value.some(x=>x!==0)?bytesToHex(verified)!==p.options.scope:verified.subarray(1).some(x=>x!==0))fail('Default scope readback failed.');
+        // CMD63 only overwrites the name through its NUL terminator, so padding
+        // can differ on the target without changing the saved name or key.
+        if(scoped?bytesToHex(nameBytes(verified.subarray(1,32)))!==bytesToHex(nameBytes(scope.subarray(1,32)))||bytesToHex(verified.subarray(32))!==bytesToHex(scope.subarray(32)):verified.subarray(1).some(x=>x!==0))fail('Default scope readback failed.');
       }
       if(nameProbe?.supported) { const desired=bluetoothName(p.cli['get bluetooth.name']), value=desired.default?'default':desired.name;const reply=await this.cli(`set bluetooth.name ${value}`);if(!/OK - Bluetooth name/i.test(reply))fail('Bluetooth name was rejected.');const actual=bluetoothName(await this.cli('get bluetooth.name'));if(actual.default!==desired.default||(!desired.default&&actual.name!==desired.name))fail('Bluetooth name readback failed.');result.optional.bluetoothName={state:'restored'}; }
       if(cadProbe?.supported) {

@@ -264,6 +264,7 @@ fi
 		DEVICE_BY_ID_NAME=test-if00
 	}
 	nrf52_port_is_dfu_before_meshcore_backup() { return 0; }
+	offer_otafix_application_for_backup() { return 1; }
 	prepare_serial_port_for_flash() { touch "${TEST_TMP}/unexpected-serial-prep"; }
 	request_meshcore_usb_backup_before_flash() { touch "${TEST_TMP}/unexpected-backup"; }
 	rm -f "${TEST_TMP}/unexpected-serial-prep" "${TEST_TMP}/unexpected-backup"

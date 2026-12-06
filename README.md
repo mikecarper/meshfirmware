@@ -35,6 +35,12 @@ with the selected radio. A mismatch prompts before erase or upload; choose
 
 Windows offers a backup-only option; both platforms offer backup before flashing.
 Logical MeshCore backups require running firmware, not ROM/DFU mode.
+If an nRF52 radio is already in DFU, both scripts offer to ask a compatible
+OTAFIX bootloader to start its existing application. They check that the same
+USB radio returned before taking a fresh backup. The request does not write
+firmware or settings; busy or invalid applications stay in DFU. Older
+bootloaders may need one normal RESET. Flashing still requires its later
+confirmation.
 
 Windows saves backups beside `firmware.cmd`: `mc.config_backup.*.json` for
 MeshCore and `mt.config_backup.*.yaml` for Meshtastic. To restore a MeshCore

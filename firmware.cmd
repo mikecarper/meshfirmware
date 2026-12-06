@@ -59,6 +59,8 @@ $KEYMIND_CASCADE_LOGGING_FALLBACK_URL = "$KEYMIND_RAW_BASE_URL/mesh-america/keym
 $MESHCORE_BACKUP_TOOL_URL = "https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/meshcore_backup.py"
 $MESHCORE_BACKUP_TOOL_VERSION = '0.2.4'
 $MESHCORE_BACKUP_TOOL_SHA256 = '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7'
+$OTAFIX_BOOT_APP_TOOL_URL = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/otafix_boot_app.py'
+$OTAFIX_BOOT_APP_TOOL_SHA256 = '1749cfa5bd82526e04d7506f9bd47f093ee372f83deaf95282f248ac62b8b0c3'
 $MESHCORE_PARTITION_TOOL_URL = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/e0c6ee2dce3ef5a80d3560577ab703a98900336d/tools/meshcore_partition_expansion.py'
 $MESHCORE_PARTITION_TOOL_SHA256 = 'f91b2102865ef6a7378dd6a072d83895d972b17826cd5f1981bd98d2a13f2f64'
 $MESHCORE_PARTITION_TOOL_MANIFEST = 'meshcore_partition_expansion.json'
@@ -7629,6 +7631,9 @@ function Invoke-NrfutilSerialDfu {
 		[psobject]$UsbIdentity = $null,
 		[string]$CheckApplicationLayout = ''
 	)
+	$previousDfuActive = $script:Nrf52DfuTransferActive
+	$script:Nrf52DfuTransferActive = $true
+	try {
 
 	if (-not (Test-Path $PackageFile)) {
 		throw "Package file does not exist: $PackageFile"
@@ -7982,6 +7987,8 @@ function Invoke-NrfutilSerialDfu {
 		ComPort = $dfuComPort
 		UsbIdentity = $UsbIdentity
 	}
+	}
+	finally { $script:Nrf52DfuTransferActive = $previousDfuActive }
 }
 
 function flashMeshtasticNrf52 {
@@ -8335,6 +8342,90 @@ function Test-CachedMeshCoreUsbBackup {
 	return $true
 }
 
+function Test-OtafixBootAppToolHash {
+	param([Parameter(Mandatory)][string]$Path)
+	if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+	$encoding = [Text.Encoding]::GetEncoding(28591)
+	$bytes = $encoding.GetBytes($encoding.GetString([IO.File]::ReadAllBytes($Path)).Replace("`r`n", "`n"))
+	$algorithm = [Security.Cryptography.SHA256]::Create()
+	try { $hash = [BitConverter]::ToString($algorithm.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant() }
+	finally { $algorithm.Dispose() }
+	return ($hash -ceq $OTAFIX_BOOT_APP_TOOL_SHA256)
+}
+
+function Resolve-OtafixBootAppTool {
+	Wait-FirmwareToolUpdates
+	$localTool = Join-Path $ScriptPath 'tools\otafix_boot_app.py'
+	if (Test-Path -LiteralPath $localTool -PathType Leaf) {
+		if (-not (Test-OtafixBootAppToolHash -Path $localTool)) { throw 'The bundled application-start helper does not match firmware.cmd.' }
+		return $localTool
+	}
+	$toolDir = Join-Path $FIRMWARE_ROOT 'tools'
+	$cachedTool = Join-Path $toolDir 'otafix_boot_app.py'
+	if (Test-OtafixBootAppToolHash -Path $cachedTool) { return $cachedTool }
+	New-Item -ItemType Directory -Path $toolDir -Force | Out-Null
+	$partialTool = "$cachedTool.partial"
+	try {
+		Invoke-WebRequest -Uri $OTAFIX_BOOT_APP_TOOL_URL -OutFile $partialTool -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
+		if (-not (Test-OtafixBootAppToolHash -Path $partialTool)) { throw 'The downloaded application-start helper failed verification.' }
+		Move-Item -LiteralPath $partialTool -Destination $cachedTool -Force
+	}
+	finally { if (Test-Path -LiteralPath $partialTool) { Remove-Item -LiteralPath $partialTool -Force -ErrorAction SilentlyContinue } }
+	return $cachedTool
+}
+
+function Invoke-OtafixBootApplication {
+	param([Parameter(Mandatory)][string]$ComPort, [Parameter(Mandatory)][psobject]$UsbIdentity)
+	$tool = Resolve-OtafixBootAppTool
+	$backupTool = Resolve-MeshCoreBackupTool
+	Ensure-MeshCoreBackupDependencies -ToolPath $backupTool
+	$bootAppArguments = @('--port', $ComPort, '--expected-serial', [string]$UsbIdentity.SerialNumber, '--wait-seconds', '15')
+	# Windows PnP location paths and pyserial locations use different formats;
+	# the reported hardware serial is the cross-mode identity on this platform.
+	$output = @(& $pythonCommand $tool @bootAppArguments 2>&1)
+	$exitCode = $LASTEXITCODE
+	$lines = @($output | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+	if ($exitCode -ne 0) { $lines | ForEach-Object { Write-Host $_ }; return $null }
+	try { $summary = ($lines -join "`n") | ConvertFrom-Json -ErrorAction Stop }
+	catch { throw 'The application-start helper did not return a valid result.' }
+	$reportedPorts = @($summary.ports)
+	if ($summary.port) { $reportedPorts = @([string]$summary.port) }
+	if ($summary.ok -ne $true -or $summary.state -ne 'application' -or $reportedPorts.Count -lt 1 -or
+		@($reportedPorts | Where-Object { [string]$_ -notmatch '^COM\d+$' }).Count -gt 0) {
+		throw 'The application-start helper did not confirm the selected application port.'
+	}
+	return $summary
+}
+
+function Request-OtafixApplicationForBackup {
+	param([Parameter(Mandatory)][string]$ComPort, [Parameter(Mandatory)][psobject]$UsbIdentity)
+	if ($script:Nrf52DfuTransferActive -or $script:Nrf52RecoveryActive) { throw 'Finish the active nRF52 transfer or recovery before starting its application.' }
+	Write-Host 'A running application is needed for backup. Compatible OTAFIX bootloaders can start it without flashing.'
+	if ((Read-Host 'Ask this DFU bootloader to start its application for backup? [y/N]') -notmatch '^y(?:es)?$') { return '' }
+	if ([string]::IsNullOrWhiteSpace([string]$UsbIdentity.SerialNumber)) {
+		Write-Warning 'No USB serial was captured; no application-start command was sent.'; return ''
+	}
+	$currentIdentity = Get-UsbComPortIdentity -ComPort $ComPort
+	if ($null -eq $currentIdentity -or -not (Test-UsbComPortIdentityMatch -Expected $UsbIdentity -Actual $currentIdentity) -or
+		-not (Test-UsbIdentityIsNrf52Dfu -Identity $currentIdentity)) { throw 'The selected DFU USB identity changed before the start request.' }
+	$result = Invoke-OtafixBootApplication -ComPort $ComPort -UsbIdentity $currentIdentity
+	if ($null -eq $result) {
+		Write-Warning 'Application start was not confirmed. Older bootloaders may need one physical RESET. No firmware was written.'; return ''
+	}
+	$appPort = [string]$result.port
+	if ([string]::IsNullOrWhiteSpace($appPort)) {
+		$appPort = Resolve-UsbComPortForIdentity -Identity $UsbIdentity -TimeoutSec 3
+		if ([string]::IsNullOrWhiteSpace($appPort) -or @($result.ports) -notcontains $appPort) { throw 'The returned application ports could not identify one primary USB interface.' }
+	}
+	$appIdentity = Get-UsbComPortIdentity -ComPort $appPort
+	if ($null -eq $appIdentity -or -not (Test-UsbComPortIdentityMatch -Expected $UsbIdentity -Actual $appIdentity)) {
+		throw 'The returned application does not match the selected USB radio; backup was stopped.'
+	}
+	if (Test-UsbIdentityIsNrf52Dfu -Identity $appIdentity) { throw 'The returned USB port is still in DFU; no backup was attempted.' }
+	$primary = Resolve-Nrf52PrimaryUsbSelection -SelectedComPort $appPort -UsbIdentity $appIdentity
+	return [string]$primary.ComPort
+}
+
 function Request-MeshCoreUsbBackupBeforeFlash {
 	param(
 		[Parameter(Mandatory)][pscustomobject]$Hardware,
@@ -8364,10 +8455,16 @@ function Request-MeshCoreUsbBackupBeforeFlash {
 	if ($null -ne $currentIdentity -and
 		(Test-UsbComPortIdentityMatch -Expected $UsbIdentity -Actual $currentIdentity) -and
 		(Test-UsbIdentityIsNrf52Dfu -Identity $currentIdentity)) {
-		Write-Warning "$ComPort is already in nRF52 DFU mode. A MeshCore logical USB backup cannot be made from the bootloader; it requires the running MeshCore firmware. No backup was attempted. If the application can start, restart into it and rerun to back up first."
-		$result = [pscustomobject]@{ Requested = $false; Verified = $false; SafeForWipe = $false; Unavailable = $true }
-		if ($Action -eq 'backup-only') { return $result }
-		return (Confirm-MeshCoreUsbBackupForAction -BackupResult $result -Action $Action)
+		$appPort = Request-OtafixApplicationForBackup -ComPort $ComPort -UsbIdentity $UsbIdentity
+		if ([string]::IsNullOrWhiteSpace($appPort)) {
+			Write-Warning "$ComPort is in nRF52 DFU mode. A logical backup requires the running firmware. Restart into the application and retry backup, or explicitly continue without one."
+			$result = [pscustomobject]@{ Requested = $false; Verified = $false; SafeForWipe = $false; Unavailable = $true }
+			if ($Action -eq 'backup-only') { return $result }
+			return (Confirm-MeshCoreUsbBackupForAction -BackupResult $result -Action $Action)
+		}
+		$ComPort = $appPort
+		$Hardware.ComPort = $appPort
+		Write-Host 'The same radio returned in application mode. Taking a fresh settings backup next.'
 	}
 
 	Write-Host ''
@@ -8542,6 +8639,7 @@ function flashMeshCoreNrf52 {
 		-ComPort $runtimeComPort `
 		-UsbIdentity $usbIdentity `
 		-Action 'backup-only'
+	$runtimeComPort = $hw.ComPort
 	$action = Get-MeshCoreNrf52FlashAction -hw $hw
 	if ($action -eq 'backup-only') {
 		if ($backupResult.Verified) {

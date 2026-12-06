@@ -42,10 +42,64 @@ test('the full Companion backup ZIP contains an unchanged flash image and separa
     format:'meshfirmware-esp32-flash-backup/v1',mac,hardware,flashOffset:0,flashBytes:bytes.length,flashSha256:hash(bytes),
   });
 });
+
+function scopeReply(name,key,padding=0) {
+  const row=new Uint8Array(48);row[0]=28;row.fill(padding,1,32);row.set(enc(name),1);row[1+enc(name).length]=0;row.set(Buffer.from(key,'hex'),32);return row;
+}
+function scopeRestoreWorkbench(scope,readback=scope) {
+  const p=payload(),core=new MeshCore({}),commands=[];p.options.scope=hex(scope);
+  core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>Buffer.from(p.info,'hex');core.contacts=async()=>[];
+  core.cli=async command=>command==='get usb.logging'?'> usb.logging off':command==='get bluetooth'?'> bluetooth off':'Unknown command';
+  core.request=async command=>{commands.push(command);if(command[0]===31)return Buffer.from(p.channels[0],'hex');if(command[0]===59)return Uint8Array.of(25,1);if(command[0]===43)return Uint8Array.from([23,...words(1,2)]);if(command[0]===64)return readback;return Uint8Array.of(0);};
+  return {p,core,commands};
+}
 test('every optional binary record is prevalidated before any device access or write',async()=>{
   for(const [name,value] of [['autoadd','19000000'],['tuning','1700'],['scope','1c00'],['custom','15'+hex(enc('same:1,same:2'))]]) {
     const p=payload();p.options[name]=value;const core=new MeshCore({});let calls=0;core.self=async()=>{calls++;};
     await assert.rejects(()=>core.restore(sealBackup(p)),/Invalid|invalid/);assert.equal(calls,0);
+  }
+});
+
+test('T096 1.18.0.1 backup preserves display scope names and independent keys',async()=>{
+  for(const [name,key]of [['PNW',hash(enc('#PNW')).slice(0,32)],['#public','ab'.repeat(16)],['$private','42'.repeat(16)],['é'.repeat(15),'00'.repeat(16)]]){
+    const p=payload(),scope=scopeReply(name,key,0xff),core=new MeshCore({});
+    core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>Buffer.from(p.info,'hex');core.contacts=async()=>[];
+    core.cli=async command=>command==='version'?'Companion v1.18.0.1 (protocol 14)':'Unknown command';
+    core.request=async command=>{
+      if(command[0]===23)return Buffer.from(p.privateKey,'hex');if(command[0]===31)return Buffer.from(p.channels[0],'hex');
+      if(command[0]===59)return Uint8Array.of(25,1);if(command[0]===43)return Uint8Array.from([23,...words(1,2)]);
+      if(command[0]===40)return Uint8Array.of(21);if(command[0]===64)return scope;if(command[0]===20)return Uint8Array.of(12,0xa0,0x0f);
+      throw Error('Unexpected capture query');
+    };
+    const archive=await core.backup();assert.equal(verifyBackup(archive).options.scope,hex(scope));
+    const restored=scopeRestoreWorkbench(scope,scopeReply(name,key));await restored.core.restore(archive);
+    assert.deepEqual(restored.commands.find(command=>command[0]===63),[63,...scope.subarray(1)]);
+  }
+});
+
+test('malformed scope records fail before device access even when the archive is resealed',async()=>{
+  const unterminated=scopeReply('name','11'.repeat(16));unterminated.fill(0x61,1,32);
+  const invalidUtf8=scopeReply('name','11'.repeat(16));invalidUtf8.set([0xc3,0x28,0],1);
+  const wrongCode=scopeReply('name','11'.repeat(16));wrongCode[0]=29;
+  for(const scope of [unterminated,invalidUtf8,wrongCode,scopeReply('','11'.repeat(16)),scopeReply('','00'.repeat(16),0xff)]){
+    const p=payload(),core=new MeshCore({});p.options.scope=hex(scope);let accessed=false;
+    core.self=async()=>{accessed=true;throw Error('Device access');};
+    await assert.rejects(core.restore(sealBackup(p)),/scope|UTF-8/i);assert.equal(accessed,false);
+  }
+});
+
+test('empty scope sentinel and zero fields both restore through the short clear command',async()=>{
+  const sentinel=Uint8Array.of(28),empty=scopeReply('','00'.repeat(16));
+  for(const [scope,readback]of [[sentinel,empty],[empty,sentinel]]){
+    const {p,core,commands}=scopeRestoreWorkbench(scope,readback);await core.restore(sealBackup(p));
+    assert.deepEqual(commands.find(command=>command[0]===63),[63]);
+  }
+});
+
+test('scope restore still verifies the complete name and key',async()=>{
+  const scope=scopeReply('PNW','42'.repeat(16));
+  for(const readback of [scopeReply('other','42'.repeat(16)),scopeReply('PNW','43'.repeat(16)),Uint8Array.of(28)]){
+    const {p,core}=scopeRestoreWorkbench(scope,readback);await assert.rejects(core.restore(sealBackup(p)),/Default scope readback failed/);
   }
 });
 test('all identity, RF, contact and inventory fields are verified even with a recomputed archive checksum',()=>{

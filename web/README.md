@@ -845,6 +845,18 @@ selections. The usual backup, device checks and flash confirmation still apply.
    selected application, verify its startup, then choose **Restore saved
    settings**. If the radio already entered ROM/DFU or a backup fails, the
    flasher explains the available choices before proceeding.
+   Choose **Return to application & back up** to request a fresh backup.
+   With a compatible OTAFIX bootloader, **Quit DFU & back up** requests startup
+   of the existing application. It leaves all firmware and settings untouched
+   and refuses to exit during an update or when the application is invalid.
+   Older bootloaders may need RESET pressed once without holding a button,
+   or USB unplugged and reconnected once.
+   When the exact previously identified application port returns, the page
+   reconnects, checks its public identity and downloads a fresh backup.
+   A new interface needs **Rebooted · choose application USB port** and browser
+   permission. Reconnection does not resume a firmware write. If the radio
+   stays in DFU because no working application is installed, settings cannot
+   be read from the bootloader.
    If the radio restarts into a new USB mode, select the same physical radio's
    new port. The flasher retains the backup decision across the handoff.
    For ordinary updates, **Skip automatic backup** is available under
