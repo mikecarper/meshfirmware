@@ -3,9 +3,9 @@ name: Windows flasher regression tests
 on:
   push:
     branches: [main]
-    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', '.github/workflows/windows-flasher.yml']
+    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', 'tools/otafix_boot_app.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_mcfirmware_otafix_boot_app.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', 'tests/test_otafix_boot_app.py', '.github/workflows/windows-flasher.yml']
   pull_request:
-    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', '.github/workflows/windows-flasher.yml']
+    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', 'tools/otafix_boot_app.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_mcfirmware_otafix_boot_app.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', 'tests/test_otafix_boot_app.py', '.github/workflows/windows-flasher.yml']
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,7 @@ jobs:
             'tests/test_firmware_esp32_reboot.ps1',
             'tests/test_firmware_nrfutil_progress.ps1',
             'tests/test_firmware_nrf52_softdevice.ps1',
+            'tests/test_firmware_otafix_boot_app.ps1',
             'tests/test_firmware_station_recovery.ps1',
             'tests/test_firmware_bluetooth_usb_notice.ps1',
             'tests/test_firmware_esp32_bootloader.ps1',
@@ -67,3 +68,7 @@ jobs:
           bash tests/test_mcfirmware_esp32_post_reset_identity.sh
       - name: Hardware-free Bluetooth completion reminders
         run: bash tests/test_mcfirmware_bluetooth_usb_notice.sh
+      - name: Hardware-free OTAFIX application start and backup recovery
+        run: |
+          python3 -m unittest discover -s tests -p test_otafix_boot_app.py
+          bash tests/test_mcfirmware_otafix_boot_app.sh

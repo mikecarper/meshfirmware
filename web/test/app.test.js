@@ -7231,3 +7231,140 @@ test('startup verification retains the catalog role across reload and accepts ol
   await matching.evaluate('verifyApplication()');
   assert.equal(matching.evaluate('state.finishedFirmware.verified'), true);
 });
+
+async function automaticBackupReconnectWorkbench(){
+  const ui=await dfuBackupApplicationWorkbench({available:false});
+  assert.equal(await ui.evaluate('tryBackupApplication();'),false);
+  ui.context.staleBackup={port:ui.dfuPort,fixture:'stale'};ui.evaluate('state.backup=staleBackup;state.backupApproved={port:dfuPort,sha256:pkg.sha256};');
+  ui.context.captureBackup=async()=>{
+    assert.equal(ui.evaluate('state.port'),ui.appPort);assert.equal(ui.evaluate('state.device.publicKey'),ui.context.expectedBackupKey);
+    assert.equal(ui.evaluate('state.backupApplicationRequest'),null);assert.equal(ui.evaluate('state.backupApproved'),null);
+    ui.calls.push('capture-fresh-backup');ui.context.freshBackup={port:ui.appPort,fixture:'fresh'};ui.evaluate('state.backup=freshBackup;');return ui.context.freshBackup;
+  };
+  return ui;
+}
+
+test('automatic backup reconnect takes a fresh backup after checking the exact remembered application',async()=>{
+  const ui=await automaticBackupReconnectWorkbench();
+  ui.serialEvents.connect({port:ui.appPort});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['application-open','application-detect','application-close','capture-fresh-backup']);
+  assert.equal(ui.evaluate('state.port'),ui.appPort);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.evaluate('state.backup'),ui.context.freshBackup);
+  assert.equal(ui.evaluate('state.backupApplicationRequest'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.handoff'),false);
+  assert.equal(ui.elements.get('already-bootloader').checked,false);assert.equal(ui.elements.get('backup-application-help').hidden,true);
+});
+
+test('automatic backup reconnect handles duplicate connect events with one identity check and capture',async()=>{
+  const ui=await automaticBackupReconnectWorkbench();let finish;
+  ui.context.detectMeshCore=()=>{ui.calls.push('application-detect');return new Promise(resolve=>{finish=resolve;});};
+  ui.serialEvents.connect({port:ui.appPort});ui.serialEvents.connect({target:ui.appPort});
+  for(let i=0;i<20&&!finish;i++)await Promise.resolve();assert.ok(finish);
+  assert.equal(ui.evaluate('state.backupApplicationRequest.reconnectAttempted'),true);assert.equal(ui.evaluate('state.busy'),true);
+  ui.serialEvents.connect({port:ui.appPort});finish({...ui.context.backupApplicationDevice});await new Promise(resolve=>setImmediate(resolve));
+  ui.serialEvents.connect({port:ui.appPort});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['application-open','application-detect','application-close','capture-fresh-backup']);assert.equal(ui.evaluate('state.backup'),ui.context.freshBackup);
+});
+
+test('automatic backup reconnect waits for the active operation finally before reading or capturing',async()=>{
+  const ui=await automaticBackupReconnectWorkbench();let finish;
+  ui.context.activeWorkflow=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=ui.evaluate('operation(activeWorkflow);');assert.equal(ui.evaluate('state.busy'),true);
+  ui.serialEvents.connect({port:ui.appPort});ui.serialEvents.connect({port:ui.appPort});
+  assert.deepEqual(ui.calls,[]);assert.equal(ui.evaluate('state.backupApplicationRequest.reconnectPort'),ui.appPort);assert.notEqual(ui.evaluate('state.backupApplicationRequest.reconnectAttempted'),true);
+  finish();await pending;await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['application-open','application-detect','application-close','capture-fresh-backup']);assert.equal(ui.evaluate('state.backup'),ui.context.freshBackup);assert.equal(ui.evaluate('state.busy'),false);
+});
+
+test('automatic backup reconnect ignores cancelled requests, absent requests and same-ID substitute ports',async()=>{
+  for(const scenario of ['cancelled','no-request','same-ID-port','missing-key','changed-key']){
+    const ui=await automaticBackupReconnectWorkbench();let port=ui.appPort;
+    if(scenario==='cancelled')await ui.elements.get('cancel-backup-application').onclick();
+    if(scenario==='no-request')ui.evaluate('state.backupApplicationRequest=null;');
+    if(scenario==='same-ID-port')port={getInfo:ui.appPort.getInfo};
+    if(scenario==='missing-key')ui.evaluate('state.backupApplicationRequest.expectedPublicKey=null;');
+    if(scenario==='changed-key')ui.evaluate('state.backupApplicationRequest.expectedPublicKey="22".repeat(32);');
+    ui.serialEvents.connect({port});await new Promise(resolve=>setImmediate(resolve));await ui.evaluate('operation(async()=>{});');await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(ui.calls,[],scenario);assert.equal(ui.evaluate('state.port'),ui.dfuPort,scenario);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg,scenario);assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup,scenario);
+    if(scenario==='same-ID-port'){assert.equal(ui.evaluate('state.knownApplicationPort.available'),false);assert.equal(ui.evaluate('state.backupApplicationRequest.reconnectPort'),undefined);}
+  }
+});
+
+test('automatic backup reconnect rejects another identity and never retries from later connect events',async()=>{
+  const ui=await automaticBackupReconnectWorkbench();ui.context.backupApplicationDevice.publicKey='22'.repeat(32);
+  const request=ui.evaluate('state.backupApplicationRequest');
+  ui.serialEvents.connect({port:ui.appPort});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['application-open','application-detect','application-close']);assert.equal(ui.evaluate('state.port'),ui.dfuPort);assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup);
+  assert.equal(ui.evaluate('state.backupApplicationRequest'),request);assert.equal(request.reconnectAttempted,true);assert.match(ui.elements.get('notice').textContent,/different radio/);
+  ui.serialEvents.connect({port:ui.appPort});await ui.evaluate('operation(async()=>{});');await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['application-open','application-detect','application-close']);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);
+});
+
+test('automatic backup reconnect leaves protected write, migration, recovery and verification flows untouched',async()=>{
+  for(const field of ['migration','migrationApproval','recovery','espRecovery','verification','written-plan','esp','flashProgress']){
+    const ui=await automaticBackupReconnectWorkbench(),request=ui.evaluate('state.backupApplicationRequest');
+    if(field==='written-plan')ui.evaluate('state.plan={written:true};');else ui.evaluate(`state.${field}={};`);
+    ui.serialEvents.connect({port:ui.appPort});await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(ui.evaluate('requestAutomaticBackupReconnect();'),false,field);assert.deepEqual(ui.calls,[],field);assert.equal(ui.evaluate('state.port'),ui.dfuPort,field);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg,field);
+    assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup,field);assert.equal(ui.evaluate('state.backupApplicationRequest'),request,field);assert.notEqual(request.reconnectAttempted,true,field);
+  }
+});
+
+async function quitBackupDfuWorkbench(){
+  const ui=await automaticBackupReconnectWorkbench(),ApplicationLink=ui.context.SerialLink;
+  ui.context.SerialLink=class extends ApplicationLink{
+    constructor(port){if(port===ui.dfuPort)return {port,async open(baudRate,options){assert.equal(baudRate,115200);assert.equal(options,undefined);ui.calls.push('dfu-open');},async close(){ui.calls.push('dfu-close');}};super(port);}
+  };
+  ui.context.bootNrfApplication=async link=>{assert.equal(link.port,ui.dfuPort);ui.calls.push('quit-dfu');};
+  return ui;
+}
+
+test('Quit DFU requests only existing application startup and captures a fresh backup on return',async()=>{
+  const ui=await quitBackupDfuWorkbench();
+  ui.evaluate('controls();');assert.equal(ui.elements.get('quit-backup-dfu').hidden,false);
+  ui.context.bootNrfApplication=async link=>{
+    assert.equal(link.port,ui.dfuPort);ui.calls.push('quit-dfu');
+    ui.serialEvents.disconnect({port:ui.dfuPort});ui.serialEvents.connect({port:ui.appPort});
+  };
+  await ui.elements.get('quit-backup-dfu').onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['dfu-open','quit-dfu','dfu-close','application-open','application-detect','application-close','capture-fresh-backup']);
+  assert.equal(ui.evaluate('state.backup'),ui.context.freshBackup);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);
+  assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.evaluate('state.backupApplicationRequest'),null);
+});
+
+test('unsupported Quit DFU stays pending without retries, firmware writes or a fabricated backup',async()=>{
+  const ui=await quitBackupDfuWorkbench();
+  await ui.elements.get('quit-backup-dfu').onclick();
+  assert.deepEqual(ui.calls,['dfu-open','quit-dfu','dfu-close']);assert.equal(ui.evaluate('state.backupApplicationRequest.quitAttempted'),true);
+  assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.elements.get('quit-backup-dfu').hidden,true);
+  assert.match(ui.elements.get('backup-application-status').textContent,/older bootloaders.*not support/i);
+  await ui.elements.get('quit-backup-dfu').onclick();await ui.evaluate('operation(async()=>{});');
+  assert.deepEqual(ui.calls,['dfu-open','quit-dfu','dfu-close']);
+});
+
+test('Quit DFU is blocked for application ports and pending or interrupted firmware operations',async()=>{
+  for(const field of ['application-port','migration','migrationApproval','recovery','espRecovery','verification','written-plan','esp','flashProgress','last-attempt','dfu-error']){
+    const ui=await quitBackupDfuWorkbench();
+    if(field==='application-port')ui.evaluate('state.port=appPort;');
+    else if(field==='written-plan')ui.evaluate('state.plan={written:true};');
+    else if(field==='last-attempt')ui.evaluate('state.nrfLastAttempt={port:dfuPort,generation:state.generation,pkg,sha256:pkg.sha256};');
+    else if(field==='dfu-error')ui.evaluate('state.nrfDfuHelpVisible=true;');
+    else ui.evaluate(`state.${field}={};`);
+    assert.equal(ui.evaluate('canQuitDfuForBackup();'),false,field);
+    await assert.rejects(ui.evaluate('quitDfuForBackup();'),/pending|finish|Quit DFU|migration|recovery|verification/i,field);assert.deepEqual(ui.calls,[],field);
+  }
+});
+
+test('Quit DFU disconnect during write still waits for the exact application without a second request',async()=>{
+  const ui=await quitBackupDfuWorkbench();
+  ui.context.bootNrfApplication=async()=>{ui.calls.push('quit-dfu');ui.serialEvents.disconnect({port:ui.dfuPort});throw Object.assign(Error('Serial device disconnected'),{name:'NetworkError'});};
+  await ui.elements.get('quit-backup-dfu').onclick();assert.deepEqual(ui.calls,['dfu-open','quit-dfu','dfu-close']);
+  ui.serialEvents.connect({port:ui.appPort});await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ui.evaluate('state.backup'),ui.context.freshBackup);assert.equal(ui.calls.filter(call=>call==='quit-dfu').length,1);
+});
+
+test('an application disconnect during backup identity reading cannot adopt the stale result',async()=>{
+  const ui=await automaticBackupReconnectWorkbench();let finish;
+  ui.context.detectMeshCore=()=>{ui.calls.push('application-detect');return new Promise(resolve=>{finish=resolve;});};
+  ui.serialEvents.connect({port:ui.appPort});for(let i=0;i<12&&!finish;i++)await Promise.resolve();assert.ok(finish);
+  ui.serialEvents.disconnect({port:ui.appPort});finish({...ui.context.backupApplicationDevice});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['application-open','application-detect','application-close']);assert.equal(ui.evaluate('state.port'),ui.dfuPort);assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup);
+});

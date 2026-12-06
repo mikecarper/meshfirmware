@@ -29,6 +29,26 @@ test('browser native export seals with exact Python and round-trips through nati
   const damaged=structuredClone(native);damaged.payload.sections.self_info.data.tx_power=7;
   await assert.rejects(()=>parseBackup(JSON.stringify(damaged),{validatePython:args=>service.call('validateBackup',args)}),/digest mismatch/);
 });
+test('native scope round-trip preserves bare names and independently chosen keys',async()=>{
+  const scopeKey='000102030405060708090a0b0c0d0e0f';
+  for(const scopeName of ['north','#private']){
+    const p=structuredClone(snapshot().payload),scope=new Uint8Array(48);scope[0]=28;scope.set(enc(scopeName),1);scope.set(Buffer.from(scopeKey,'hex'),32);p.options.scope=hex(scope);
+    const native=await exportNativeBackup(sealBackup(p),options);
+    assert.deepEqual(native.payload.sections.default_flood_scope.data,{scope_name:scopeName,scope_key:scopeKey});
+    const imported=await parseBackup(JSON.stringify(native),{validatePython:args=>service.call('validateBackup',args)});
+    assert.equal(verifyBackup(imported).options.scope,p.options.scope);
+  }
+});
+
+test('native scope import rejects malformed key bytes before conversion can pad or truncate them',async()=>{
+  const p=snapshot().payload,native=await exportNativeBackup(sealBackup(p),options);
+  for(const scopeKey of ['00'.repeat(15),'00'.repeat(17),'zz'.repeat(16)]){
+    const payload=structuredClone(native.payload);payload.sections.default_flood_scope.data={scope_name:'north',scope_key:scopeKey};
+    const sealed=await service.call('sealBackup',{payload,privateHex:p.privateKey.slice(2),expectedPub:p.publicKey});
+    await assert.rejects(()=>parseBackup(JSON.stringify(sealed.archive),{validatePython:args=>service.call('validateBackup',args)}),/scope|hex/i);
+  }
+});
+
 test('partial CommonCLI native exports retain identity and configuration for an explicit supported-settings restore',async()=>{
   const input=snapshot(),p=input.payload,common=sealBackup({role:'common-cli',publicKey:p.publicKey,replies:{'get public.key':'> '+p.publicKey,'get prv.key':'> '+p.privateKey.slice(2),ver:'MeshCore Repeater test','get acl':'empty',region:'empty'},safeForWipe:false});
   const native=await exportNativeBackup(common,options);assert.equal(native.payload.completeness.status,'partial');assert.equal(native.payload.completeness.safe_for_wipe,false);

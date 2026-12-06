@@ -648,6 +648,8 @@ KEYMIND_CASCADE_LOGGING_FALLBACK_URL="${KEYMIND_RAW_BASE_URL}/mesh-america/keymi
 MESHCORE_BACKUP_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/meshcore_backup.py"
 MESHCORE_BACKUP_TOOL_VERSION="0.2.4"
 MESHCORE_BACKUP_TOOL_SHA256="5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7"
+OTAFIX_BOOT_APP_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/otafix_boot_app.py"
+OTAFIX_BOOT_APP_TOOL_SHA256="1749cfa5bd82526e04d7506f9bd47f093ee372f83deaf95282f248ac62b8b0c3"
 MESHCORE_USB_RESET_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/meshcore_usb_reset.py"
 MESHCORE_USB_RESET_TOOL_SHA256="31d11f95f9155a51b66bb0f650b332f386cc5d74562d043969255a2900bc4656"
 MESHCORE_ESP32_BOOTLOADER_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/meshcore_esp32_bootloader.py"
@@ -2189,8 +2191,78 @@ mark_meshcore_backup_unavailable_in_nrf52_dfu() {
 	echo "$MESHCORE_BACKUP_UNAVAILABLE_REASON" >&2
 }
 
+otafix_boot_app_tool_hash_matches() {
+	local tool=$1 actual_hash=""
+	[[ -f "$tool" ]] || return 1
+	actual_hash="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read().replace(b"\r\n", b"\n")).hexdigest())' "$tool" 2>/dev/null)" || return 1
+	[[ "$actual_hash" == "$OTAFIX_BOOT_APP_TOOL_SHA256" ]]
+}
+
+resolve_otafix_boot_app_tool() {
+	local local_tool="${PWD_SCRIPT}/tools/otafix_boot_app.py"
+	local tool_dir="${FIRMWARE_ROOT}/tools" cached_tool="${FIRMWARE_ROOT}/tools/otafix_boot_app.py" partial_tool=""
+	if [[ -f "$local_tool" ]]; then
+		otafix_boot_app_tool_hash_matches "$local_tool" || { echo "The bundled application-start helper does not match this script." >&2; return 1; }
+		printf '%s\n' "$local_tool"; return 0
+	fi
+	if otafix_boot_app_tool_hash_matches "$cached_tool"; then printf '%s\n' "$cached_tool"; return 0; fi
+	mkdir -p "$tool_dir" || return 1
+	partial_tool="$(mktemp "${cached_tool}.partial.XXXXXX")" || return 1
+	if ! curl -fL --retry 2 --connect-timeout 10 --max-time 30 -o "$partial_tool" "$OTAFIX_BOOT_APP_TOOL_URL" \
+		|| ! otafix_boot_app_tool_hash_matches "$partial_tool"; then
+		rm -f -- "$partial_tool"; echo "The application-start helper could not be downloaded and verified." >&2; return 1
+	fi
+	if ! mv -f -- "$partial_tool" "$cached_tool"; then rm -f -- "$partial_tool"; return 1; fi
+	printf '%s\n' "$cached_tool"
+}
+
+offer_otafix_application_for_backup() {
+	local port=$1 answer="" helper="" backup_helper="" backup_python="" output="" app_port="" app_link=""
+	local expected_serial="" actual_serial="" reported_ports="" interface=""
+	local -a matching_ports=()
+	[[ "${NRF52_DFU_TRANSFER_ACTIVE:-0}" == 0 && "${NRF52_RECOVERY_ACTIVE:-0}" == 0 ]] || {
+		echo "Finish the active nRF52 transfer or recovery before starting its application." >&2; return 2
+	}
+	echo "A running application is needed for settings backup. Compatible OTAFIX bootloaders can start it without flashing." >&2
+	read -r -p "Ask this DFU bootloader to start its application for backup? [y/N] " answer </dev/tty || return 1
+	[[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || return 1
+	expected_serial="$(udev_device_property "$port" ID_SERIAL_SHORT)"
+	[[ -n "$expected_serial" ]] || { echo "No USB serial was captured; no start command was sent." >&2; return 1; }
+	helper="$(resolve_otafix_boot_app_tool)" || return 1
+	backup_helper="$(resolve_meshcore_backup_tool)" || return 1
+	backup_python="$(ensure_meshcore_backup_python "$backup_helper")" || return 1
+	local -a args=(--port "$port" --expected-serial "$expected_serial" --wait-seconds 15)
+	if ! output="$("$backup_python" "$helper" "${args[@]}" 2>&1)"; then
+		printf '%s\n' "$output" >&2
+		echo "Application start was not confirmed. Older bootloaders may need one physical RESET; no firmware was written." >&2; return 1
+	fi
+	# pyserial and udev describe locations differently; compare the exact serial
+	# independently and select primary CDC00 when Full Companion has two ports.
+	reported_ports="$(printf '%s\n' "$output" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); assert r.get("ok") is True and r.get("state")=="application"; ps=[r["port"]] if r.get("port") else r.get("ports",[]); assert isinstance(ps,list) and ps and all(isinstance(p,str) and p.startswith("/dev/") and "\n" not in p for p in ps); print("\n".join(dict.fromkeys(ps)))' 2>/dev/null)" || return 2
+	while IFS= read -r app_port; do
+		actual_serial="$(udev_device_property "$app_port" ID_SERIAL_SHORT)"
+		[[ "${actual_serial,,}" == "${expected_serial,,}" ]] || { echo "The application USB serial changed; backup was stopped." >&2; return 2; }
+		interface="$(udev_device_property "$app_port" ID_USB_INTERFACE_NUM)"
+		[[ "$interface" != 02 ]] || continue
+		if nrf52_port_is_dfu_before_meshcore_backup "$app_port"; then continue; fi
+		matching_ports+=("$app_port")
+	done <<< "$reported_ports"
+	(( ${#matching_ports[@]} == 1 )) || { echo "The returned application has no unique primary USB port; backup was stopped." >&2; return 2; }
+	app_port="${matching_ports[0]}"
+	app_link="$(serial_by_id_link_for_port "$app_port" 2>/dev/null)" || return 1
+	if nrf52_port_is_dfu_before_meshcore_backup "$app_port"; then echo "The radio is still in DFU; no backup was attempted." >&2; return 1; fi
+	# Save only after the returned application independently matches the physical
+	# serial selected before the one-shot command. Later flash consent is separate.
+	canonicalize_meshcore_primary_usb_selection "$app_port" "$(basename -- "$app_link")" || return 1
+	printf '%s\n' "$DEVICE_PORT" > "$DEVICE_PORT_FILE" || return 1
+	printf '%s\n' "$DEVICE_BY_ID_NAME" > "$DEVICE_PORT_NAME_FILE" || return 1
+	echo "The same radio returned in application mode. Taking a fresh settings backup next." >&2
+	return 0
+}
+
 prepare_meshcore_usb_backup_before_flash() {
 	local action="$1"
+	local start_rc=0
 	local current_role="${ROLE:-auto}"
 	[[ -f "$SELECTED_ROLE_FILE" ]] && current_role="$(<"$SELECTED_ROLE_FILE")"
 	DEVICE_BY_ID_NAME=""
@@ -2199,8 +2271,12 @@ prepare_meshcore_usb_backup_before_flash() {
 	printf '%s\n' "$DEVICE_PORT" > "$DEVICE_PORT_FILE" || return 1
 	printf '%s\n' "$DEVICE_BY_ID_NAME" > "$DEVICE_PORT_NAME_FILE" || return 1
 	if nrf52_port_is_dfu_before_meshcore_backup "$DEVICE_PORT"; then
-		mark_meshcore_backup_unavailable_in_nrf52_dfu "$DEVICE_PORT"
-		return 0
+		if offer_otafix_application_for_backup "$DEVICE_PORT"; then :; else
+			start_rc=$?
+			(( start_rc == 2 )) && return 1
+			mark_meshcore_backup_unavailable_in_nrf52_dfu "$DEVICE_PORT"
+			return 0
+		fi
 	fi
 	# Releases serial owners without resetting the radio into ROM/DFU.
 	prepare_serial_port_for_flash "$DEVICE_PORT" || return 1
@@ -2316,8 +2392,10 @@ run_nrfutil_dfu_serial_checked() {
 	# after printing "Failed to upgrade target". Preserve its output, but also
 	# require the positive completion marker before reporting success ourselves.
 	set +e
+	NRF52_DFU_TRANSFER_ACTIVE=1
 	"${command[@]}" 2>&1 | tee "$output_file"
 	status=${PIPESTATUS[0]}
+	NRF52_DFU_TRANSFER_ACTIVE=0
 	set -e
 
 	if [[ "$status" -eq 0 ]] \

@@ -38,6 +38,7 @@ function Get-MeshCoreBootloaderHintText { param($hw) return '' }
 function Test-UsbComPortIdentityMatch { param($Expected, $Actual) return $Expected.SerialNumber -eq $Actual.SerialNumber }
 function Get-UsbComPortIdentity { param($ComPort) return $identity }
 function Test-UsbIdentityIsNrf52Dfu { param($Identity) return $script:dfuMode }
+function Request-OtafixApplicationForBackup { param($ComPort, $UsbIdentity) return '' }
 function Start-Sleep { param($Seconds) }
 function Cleanup-ScriptTempArtifacts { param([switch]$Quiet) }
 function Start-FirmwareToolUpdates { }

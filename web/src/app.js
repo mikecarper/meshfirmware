@@ -1,6 +1,6 @@
 import './style.css';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
-import { SerialLink, flashNrf, touch1200 } from './serial.js';
+import { SerialLink, flashNrf, touch1200, bootNrfApplication } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
@@ -811,7 +811,7 @@ function setNextAction(element=null){
 function nextFlasherControl(){
   if(state.busy)return state.earlyUsbBackup?.reading&&!$('flash').disabled?'flash':null;
   if(state.nrfDfuHelpVisible&&!$('nrf-dfu-help').hidden)return null;
-  if(state.backupApplicationRequest)return 'select-backup-application';
+  if(state.backupApplicationRequest)return canQuitDfuForBackup()?'quit-backup-dfu':'select-backup-application';
   if(state.nrfPrepareResume&&(!state.port||!dfuIds.has(portId(state.port))))return 'select-port';
   if(state.migrationApproval)return !state.port&&['waiting-rom','waiting-application'].includes(state.migrationApproval.phase)?'select-port':null;
   if(state.plan?.written)return state.esp?'finish':null;
@@ -874,6 +874,7 @@ function updateNextAction(){
   const messages={hardware:'Choose the exact hardware for this radio.',role:'Choose the firmware role.',artifact:'Choose a firmware build to continue.','firmware-file':'Choose a custom firmware file or load its URL.',finish:'Reset the radio to start the firmware. Keep USB and power connected.','verify-app':'Verify startup on the same radio.','wait-migration':'Wait for UART migration to finish. Do not reset an active bridge.','load-entry':'Load the archive entry for the exact board.','archive-entry':'Choose the exact board image from this release ZIP.','expert-offset':'Enter the documented flash offset for this component.','transport-mode':'Choose the bootloader connection method for this radio.'};
   if(id==='firmware-file')revealPanel('custom-firmware');
   if(id==='select-backup-application')$('step-guidance').textContent='Restart the radio, then choose its application USB port to back up. No firmware is written by this step.';
+  if(id==='quit-backup-dfu')$('step-guidance').textContent='Quit DFU to start the existing application and take a fresh backup. No firmware is written by this step.';
   if(messages[id])$('step-guidance').textContent=messages[id];
   if(id==='select-port'&&isBootloaderInfo()&&!state.verification)$('step-guidance').textContent='Next: select this same radio’s DFU serial port. INFO_UF2.TXT does not prove the current port is in DFU. For an unlisted bootloader, explicitly check Already in ROM/DFU.';
   if(id==='select-port'&&state.finishedFirmware?.verified&&!state.verification)$('step-guidance').textContent='Firmware startup verified. Next: Flash a new device — choose its USB port.';
@@ -903,6 +904,7 @@ function controls() {
   $('show-all-esp').disabled ||= continuingDeviceFlow()||!!state.plan?.written;
   $('inspect-esp-chip').disabled ||= !canInspectEspChip();
   $('backup-application-help').hidden=!state.backupApplicationRequest;
+  $('quit-backup-dfu').hidden=!canQuitDfuForBackup();
   syncSelectionLink();
   updateFirmwareInspection();
   const custom=$('provider').value==='Custom';$('artifact-field').hidden=custom;
@@ -1068,7 +1070,7 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
     if(resumeWorkflow&&outcome!==chooserCancelled){
       const pending=state.approvalResumeRequested;state.approvalResumeRequested=null;
       if(pending&&state.migrationApproval?.phase===pending.phase)void operation(()=>resumeApprovedPort(pending.port));
-      else requestAutomaticVerification();
+      else if(!requestAutomaticBackupReconnect())requestAutomaticVerification();
     }
   }
   return outcome;
@@ -2564,27 +2566,30 @@ for(const prefix of ['backup','question-backup']){
   $(`copy-${prefix}-json`).onclick=()=>copyBackupJson(prefix);
 }
 $('clear-backup-json').onclick=()=>{clearBackupJson();notice('Backup JSON boxes cleared. Existing downloaded files and your clipboard were not changed.');};
-const backupApplicationRebootAdvice='Unplug and reconnect USB once, or use the radio’s normal reset. Then choose the same radio’s application USB port — not DFU/ROM. If it returns to DFU, a working application must be installed before a settings backup is possible. No firmware was written by this backup attempt.';
+const backupApplicationRebootAdvice='Use Quit DFU & back up to start the existing application with a compatible OTAFIX bootloader. Older bootloaders may need RESET pressed once without holding a button, or USB unplugged and reconnected once. The flasher will reconnect and take a fresh backup if its previously identified application port returns. Otherwise, choose the same radio’s application USB port below. A working application must be installed before settings can be backed up.';
 function requireBackupReconnectAllowed(){
   if(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.verification||state.plan?.written||state.esp||state.flashProgress)throw Object.assign(new Error('Finish the pending write, recovery, migration or verification before returning to the application for backup. Do not reboot an active operation.'),{backupReconnectBlocked:true});
 }
 function recoverableBackupConnectionError(error){return !error.backupReconnectStale&&!error.backupReconnectBlocked&&!/permission|denied|not.?allowed|security|\b(?:EACCES|EPERM)\b/i.test(`${error.name} ${error.message}`);}
 function showBackupApplicationHelp(reason){
+  const previous=state.backupApplicationRequest;
   const key=state.backupApplicationRequest?.expectedPublicKey||state.knownApplicationPort?.publicKey;
-  state.backupApplicationRequest={expectedPublicKey:/^[a-f0-9]{64}$/i.test(key||'')?key:null};
+  const expectedPublicKey=/^[a-f0-9]{64}$/i.test(key||'')?key:null;
+  state.backupApplicationRequest=previous?.expectedPublicKey===expectedPublicKey?previous:{expectedPublicKey};
   $('backup-application-status').textContent=backupApplicationRebootAdvice;
   $('backup-application-help').hidden=false;
   log(`Application backup connection: ${reason}`);
-  notice('Backup needs the running application. Restart the radio, then use the highlighted application-port button.');
+  notice('Backup needs the running application. Use Quit DFU & back up, or restart the radio and choose its application port.');
 }
 function backupApplicationRequired(){
-  return Object.assign(new Error('Backup is unavailable in DFU/ROM. Restart the radio, then choose its application USB port using the highlighted button. No firmware was written by this attempt.'),{backupApplicationRequired:true});
+  const detail=state.backupApplicationRequest?.quitAttempted?'Application startup requested. Waiting for the same radio’s application port; older bootloaders may need a normal reset.':'Backup is unavailable in DFU/ROM. Use Quit DFU & back up, or restart the radio and choose its application USB port.';
+  return Object.assign(new Error(detail+' No firmware was written by this attempt.'),{backupApplicationRequired:true});
 }
 async function readBackupApplicationPort(port,{expectedPublicKey=null}={}){
   requireBackupReconnectAllowed();
   if(!port||dfuIds.has(portId(port))||(port===state.port&&(currentManualNrfDfu()||currentAcknowledgedNrfDfu())))fail('That is still a DFU port. Restart the radio and choose its application USB port for backup.');
-  const originalPort=state.port,generation=state.generation,pkg=state.pkg,request=state.backupApplicationRequest,known=state.knownApplicationPort;
-  const assertCurrent=()=>{if(state.port!==originalPort||state.generation!==generation||state.pkg!==pkg||state.backupApplicationRequest!==request||state.knownApplicationPort!==known)throw Object.assign(new Error('The selected radio or firmware changed while checking application mode. Choose the application port again.'),{backupReconnectStale:true});requireBackupReconnectAllowed();};
+  const originalPort=state.port,generation=state.generation,pkg=state.pkg,request=state.backupApplicationRequest,known=state.knownApplicationPort,wasAvailable=known?.available;
+  const assertCurrent=()=>{if(state.port!==originalPort||state.generation!==generation||state.pkg!==pkg||state.backupApplicationRequest!==request||state.knownApplicationPort!==known||known?.port===port&&wasAvailable!==false&&known.available===false)throw Object.assign(new Error('The selected radio or firmware changed or disconnected while checking application mode. Choose the application port again.'),{backupReconnectStale:true});requireBackupReconnectAllowed();};
   const link=new SerialLink(port);let opened=false,device;
   try{
     try{
@@ -2620,15 +2625,64 @@ async function readBackupApplicationPort(port,{expectedPublicKey=null}={}){
   notice('MeshCore application connected. Settings can now be backed up without a reset or firmware write.');
   return true;
 }
-async function tryBackupApplication(){
+async function tryBackupApplication({restartDfu=false}={}){
   requireBackupReconnectAllowed();
   const known=state.knownApplicationPort;
   if(!known||known.available===false||!/^[a-f0-9]{64}$/i.test(known.publicKey||'')||dfuIds.has(portId(known.port))||(known.port===state.port&&(currentManualNrfDfu()||currentAcknowledgedNrfDfu()))){
-    showBackupApplicationHelp('There is no available, previously identified application connection to reuse. This bootloader has no supported safe USB restart command.');return false;
+    showBackupApplicationHelp('There is no available, previously identified application connection to reuse.');
+    if(restartDfu&&canQuitDfuForBackup())await quitDfuForBackup();
+    return false;
   }
   progress(0,'Checking the previously authorized application connection for backup…');
   try{return await readBackupApplicationPort(known.port,{expectedPublicKey:known.publicKey});}
-  catch(error){if(!recoverableBackupConnectionError(error))throw error;showBackupApplicationHelp(`The application connection could not be reused: ${error.message} No DFU reset or activation command was sent.`);return false;}
+  catch(error){if(!recoverableBackupConnectionError(error))throw error;showBackupApplicationHelp(`The application connection could not be reused: ${error.message}`);}
+  if(restartDfu&&canQuitDfuForBackup())await quitDfuForBackup();
+  return false;
+}
+function canQuitDfuForBackup(){
+  if(!state.backupApplicationRequest||state.backupApplicationRequest.quitAttempted||!state.port||!dfuIds.has(portId(state.port))||currentNrfLastAttempt()||state.nrfDfuHelpVisible)return false;
+  try{requireBackupReconnectAllowed();return true;}catch{return false;}
+}
+async function quitDfuForBackup(){
+  requireBackupReconnectAllowed();
+  if(!canQuitDfuForBackup())fail('Quit DFU is unavailable. Finish any pending transfer or recovery before restarting the radio.');
+  const port=state.port,generation=state.generation,pkg=state.pkg,request=state.backupApplicationRequest;
+  const assertCurrent=()=>{
+    const selected=state.port===port&&state.generation===generation;
+    const disconnected=request.quitDisconnected&&state.port===null&&state.generation===generation+1;
+    if((!selected&&!disconnected)||state.pkg!==pkg||state.backupApplicationRequest!==request)throw Object.assign(new Error('The radio or firmware changed while requesting application startup. No second request was sent.'),{backupReconnectStale:true});
+    requireBackupReconnectAllowed();
+  };
+  request.quitAttempted=true;request.quitPort=port;
+  state.backupApproved=null;state.plan=null;state.nrfPrepareResume=null;
+  const link=new SerialLink(port);let opened=false,writeAttempted=false;
+  try{
+    await link.open(115200);opened=true;assertCurrent();
+    writeAttempted=true;await bootNrfApplication(link);
+  }catch(error){
+    assertCurrent();
+    if(!writeAttempted||!recoverableBackupConnectionError(error)||!/disconnect|network|device.*lost|not.*open/i.test(`${error.name} ${error.message}`))throw error;
+    log('Application-start request may have reached the bootloader before USB disconnected. No second request was sent.');
+  }finally{if(opened)await link.close();}
+  assertCurrent();
+  $('backup-application-status').textContent='Application startup requested. Keep the radio powered. The flasher will check its previously identified application port and take a fresh backup when it returns. If a new interface needs permission, choose its application USB port. If it stays in DFU, use a normal reset; older bootloaders may not support this command.';
+  notice('Quit DFU requested; application startup and backup are still pending. No firmware was written.');
+}
+function requestAutomaticBackupReconnect(){
+  const request=state.backupApplicationRequest,known=state.knownApplicationPort;
+  if(state.busy||!request||request.reconnectAttempted||!known?.available||request.reconnectPort!==known.port)return false;
+  // A connect event is eligible only for the exact application object and
+  // public key already read in this tab. Shared USB IDs cannot identify it.
+  if(!/^[a-f0-9]{64}$/i.test(request.expectedPublicKey||'')||request.expectedPublicKey!==known.publicKey||dfuIds.has(portId(known.port)))return false;
+  try{requireBackupReconnectAllowed();}catch{return false;}
+  request.reconnectAttempted=true;
+  void operation(async()=>{
+    if(state.backupApplicationRequest!==request||state.knownApplicationPort!==known||!known.available)return;
+    progress(0,'Application port returned. Checking the radio before a fresh backup…');
+    await readBackupApplicationPort(known.port,{expectedPublicKey:request.expectedPublicKey});
+    await captureBackup();
+  },{resumeWorkflow:false});
+  return true;
 }
 function saveRippleBackup(payload) {
   const archive=sealBackup(payload);verifyBackup(archive);
@@ -2888,10 +2942,10 @@ async function ensureBackup() {
   }
   if(bootloader) {
     const port=state.port,generation=state.generation,pkg=state.pkg;
-    const answer=await choose('Backup needs application mode','Settings cannot be read from DFU/ROM. Try the previously authorized application connection, or continue without backup. If it stays in DFU, restart the radio and choose its application USB port. No firmware is written to attempt a backup.',[['cancel','Stop'],['application','Try application connection'],['skip','Continue without backup']]);
+    const answer=await choose('Backup needs application mode','Settings cannot be read from DFU/ROM. Return to the running application to take a fresh backup, or continue without backup. If the application is not available, the flasher will guide a normal reset and reconnect. No firmware is written to attempt a backup.',[['cancel','Stop'],['application','Return to application & back up'],['skip','Continue without backup']]);
     if(state.port!==port||state.generation!==generation||state.pkg!==pkg)fail('The selected radio or firmware changed while the DFU backup question was open. Prepare again; no backup approval was retained.');
     if(answer==='application'){
-      if(!await tryBackupApplication())throw backupApplicationRequired();
+      if(!await tryBackupApplication({restartDfu:true}))throw backupApplicationRequired();
       return ensureBackup();
     }
     if(answer!=='skip')fail('Cancelled before bootloader commands.');
@@ -5125,6 +5179,7 @@ $('backup').onclick = () => operation(async () => {
   await captureBackup();
 });
 $('retry-backup-application').onclick=()=>operation(async()=>{if(await tryBackupApplication())await captureBackup();});
+$('quit-backup-dfu').onclick=()=>operation(()=>quitDfuForBackup());
 // Forward the real click immediately: the chooser needs fresh user activation.
 $('select-backup-application').onclick=()=>state.backupApplicationRequest?$('select-port').onclick():undefined;
 $('cancel-backup-application').onclick=()=>{
@@ -5748,7 +5803,11 @@ if ('serial' in navigator) {
   navigator.serial.addEventListener('connect',event=>{
     const port=event.port||event.target;
     if(openingApplication?.port===port)openingApplication.disconnected=false;
-    if(state.knownApplicationPort?.port===port){state.knownApplicationPort.available=true;requestAutomaticVerification();}
+    if(state.knownApplicationPort?.port===port){
+      state.knownApplicationPort.available=true;
+      if(state.backupApplicationRequest)state.backupApplicationRequest.reconnectPort=port;
+      if(!requestAutomaticBackupReconnect())requestAutomaticVerification();
+    }
     // Only the exact already user-granted object can resume itself. A changed
     // interface needs requestPort from a user click; never enumerate/guess a radio.
     if(state.migrationApproval&&port===state.approvalPort&&['waiting-rom','waiting-application'].includes(state.migrationApproval.phase)){
@@ -5758,6 +5817,7 @@ if ('serial' in navigator) {
   });
   navigator.serial.addEventListener('disconnect',event => {
     const disconnected=event.port||event.target;
+    if(state.backupApplicationRequest?.quitPort===disconnected)state.backupApplicationRequest.quitDisconnected=true;
     if(state.espChipFilter?.port===disconnected&&!(state.chipInspection?.port===disconnected&&state.chipInspection.finishing))state.espChipFilter=null;
     if(state.knownApplicationPort?.port===disconnected)state.knownApplicationPort.available=false;
     if(disconnected!==state.port)return;

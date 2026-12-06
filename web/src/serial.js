@@ -123,6 +123,15 @@ function parseDfuStatus(frame){
   return dfuStatuses[status-0x30]??null;
 }
 
+// OTAFIX extension: return to an already valid application only while all
+// update transports are idle. Sequence zero leaves older idle bootloaders'
+// expected sequence (one) untouched. The extension never advances it either.
+// No ACK can prove support or startup; the caller must read the returning app.
+export async function bootNrfApplication(link) {
+  await link.port.setSignals({dataTerminalReady:true,requestToSend:false});
+  const command=Uint8Array.from([...words(6),...new TextEncoder().encode('OTAFIX-EXIT1')]);
+  await link.write(hciPacket(command,0));
+}
 export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null} = {}) {
   if(!Number.isInteger(ackTimeoutMs)||ackTimeoutMs<1||ackTimeoutMs>60000)fail('DFU acknowledgement timeout must be 1–60000 ms.');
   if(activationCheck!==null&&typeof activationCheck!=='function')fail('DFU activation check must be a function or null.');
