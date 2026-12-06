@@ -3863,24 +3863,29 @@ test('an oversized Bluetooth build stops after saving settings and before any sl
   assert.ok(ui.context.session.backup);
 });
 
-test('USB Update Firmware stages a compatible Companion and keeps a reconnect record across a lost final reply',async()=>{
-  for(const outcome of ['ok','lost reply','different radio']){
+test('USB Update Firmware stages a compatible Companion, uses in-place DFU when full and preserves trial verification',async()=>{
+  for(const outcome of ['ok','lost reply','different radio','storage full']){
     const ui=await wirelessUpdateWorkbench({trial:true,desktopPlatform:'Win32'});
     const key='11'.repeat(32),ops=[];
     const item=ui.evaluate('state.items[0]');
     const pkg=inspectFirmwareBytes(item.name,ui.firmwareBytes);
     const device={publicKey:key,role:'companion',protocol:14,model:'Heltec T096',bootSlots:{active:'-'}};
+    if(outcome==='storage full')device.bootSlots={storage:'unchecked',loader:true};
     const port={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x8029})};
     Object.assign(ui.context,{usbRadio:device,usbPort:port,trialPackage:pkg,
       currentApplicationEvidence:()=>true,applicationBoard:()=>({hardware:item.hardware}),
       canPrepareSelectedFirmware:()=>true,resolveNrfPortMode:async()=>{},ensureBackup:async()=>{ops.push('backup');},
       linkOperation:callback=>callback({}),detectMeshCoreCompanion:async()=>({publicKey:outcome==='different radio'?'22'.repeat(32):key}),
       acknowledgeFirmwareBoard:async()=>({status:'match'}),firmwareBoardAssessment:()=>({status:'match'}),
+      bootSlotCommand:async(_link,_device,command)=>{
+        ops.push(command);return 'SLOTSPACE1 state=full capacity=8388608 free=0 slot=1000000 loader=1';
+      },
       requestNrf52Handoff:async()=>{ops.push('DFU');},connectionMode:()=>'nrf52'});
     ui.evaluate('state.port=usbPort;state.device=usbRadio;state.pkg=trialPackage;state.item=state.items[0];state.detectedHardware=state.item.hardware;');
     ui.context.MeshCore=class{
       async request(frame){
         const op=frame[1];ops.push(op);
+        if(outcome==='storage full')throw Object.assign(Error('Slot unavailable'),{meshcoreCommand:0x4b,meshcoreResponseCode:1,meshcoreErrorCode:4});
         if(op===0x20)return Uint8Array.of(0,op,1);
         const ack=new Uint8Array(6);ack[1]=op;
         if(op===0x22)new DataView(ack.buffer).setUint32(2,new DataView(Uint8Array.from(frame).buffer).getUint32(2,true)+frame.length-6,true);
@@ -3893,26 +3898,37 @@ test('USB Update Firmware stages a compatible Companion and keeps a reconnect re
       }
     };
     const update=ui.evaluate('reviewAndFlashSelectedFirmware()');
-    if(outcome==='ok')await update;
+    if(outcome==='ok'||outcome==='storage full')await update;
     else await assert.rejects(update,outcome==='lost reply'?/disconnected/:/same Companion/);
-    assert.deepEqual(ops,outcome==='different radio'?['backup']:['backup',32,33,34,34,34,35]);
-    assert.equal(!!ui.evaluate('state.verification'),outcome!=='different radio');
+    const trial=outcome==='ok'||outcome==='lost reply';
+    assert.deepEqual(ops,trial?['backup',32,33,34,34,34,35]:outcome==='storage full'?['backup',32,'ota slots check','DFU']:['backup']);
+    assert.equal(!!ui.evaluate('state.verification'),trial);
   }
 });
 
-test('slot setup uses verified free storage and asks before an in-place update when storage is occupied',async()=>{
-  for(const storage of ['ready','occupied','full','connection lost','unsupported']){
+test('Bluetooth uses in-place DFU for confirmed missing slots and stops on busy, mismatched or unreadable storage',async()=>{
+  for(const [storage,expected] of [
+    ['ready',['probe','ota slots check','ota slots setup','ota slots','probe']],
+    ['occupied',['probe','ota slots check','start ota']],
+    ['full',['probe','ota slots check','start ota']],
+    ['unsupported',['probe','start ota']],
+    ['connection lost',['probe','ota slots check']],
+    ['busy',['probe','ota slots check']],
+    ['unavailable',['probe','ota slots check']],
+    ['mismatch',[]],
+  ]){
     const ui=await wirelessUpdateWorkbench({trial:true});
     const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey:'11'.repeat(32),
-      bootSlots:{storage:'unchecked',loader:true}}};
+      bootSlots:storage==='mismatch'?{unavailable:'layout'}:{storage:storage==='busy'?'occupied':'unchecked',loader:true}}};
     const commands=[];
     ui.context.session=session;
     ui.evaluate('state.bluetooth=session;controls();');
     ui.context.verifyBackup=archive=>archive.payload;
-    ui.context.requestLocalBackupDownload=async()=>true;
+    ui.context.requestLocalBackupDownload=async(name,json)=>{ui.downloads.push({name,json});return true;};
     ui.context.bootSlotCommand=async(_link,_device,command)=>{
       commands.push(command);
       if(storage==='connection lost')throw Error('Lost the radio');
+      if(storage==='busy')return 'ERR OTA busy or staged';
       if(command==='ota slots')return 'DUALBOOT1 active=- a=- b=-';
       const state=command==='ota slots setup'?'owned':storage;
       return 'SLOTSPACE1 state='+state+' capacity=8388608 free=7300000 slot=1000000 loader=1';
@@ -3924,16 +3940,64 @@ test('slot setup uses verified free storage and asks before an in-place update w
         if(commands.length===1)throw Object.assign(Error('Slot probe rejected'),{meshcoreCommand:0x4b,meshcoreResponseCode:1,meshcoreErrorCode:storage==='unsupported'?6:4});
         throw Error('Stop after probe');
       }
-      async cli(){assert.fail('Unexpected DFU restart');}
+      async cli(command){
+        assert.equal(ui.downloads.length,1);
+        commands.push(command);
+        return 'OK - Bluetooth DFU scheduled';
+      }
     };
-    ui.context.confirm=async(title,detail,warning)=>{
-      assert.match(title,/without a recovery copy/);assert.match(warning,/settings backup is ready/);
-      commands.push('cancel');return false;
-    };
+    ui.context.confirm=async()=>{commands.push('unexpected confirmation');return false;};
     await ui.elements.get('update-firmware').onclick();
-    assert.deepEqual(commands,storage==='ready'?['probe','ota slots check','ota slots setup','ota slots','probe']
-      :storage==='unsupported'?['probe']:storage==='connection lost'?['probe','ota slots check']:['probe','ota slots check','cancel']);
+    assert.deepEqual(commands,expected,storage);
+    assert.equal(ui.downloads.length,1);
+    if(expected.includes('start ota'))assert.equal(ui.evaluate('state.wirelessDfuRequested'),true);
+    else assert.equal(ui.evaluate('state.wirelessDraft'),null);
     assert.ok(session.backup);
+  }
+});
+
+test('an ambiguous slot probe only takes the in-place path when the live radio confirms no external staging',async()=>{
+  const status=backend=>'OTA | this fw deadbeef (600K) hw=T096 | target:12345678 | maxblk:2048 | '+backend+' | no download | online';
+  const noStore='DUALBOOT1 unavailable',loaderMissing='SLOTSPACE1 state=owned capacity=8388608 free=7300000 slot=1000000 loader=0';
+  for(const [slotReply,otaReply,handoff,cache] of [
+    [noStore,status('bl:internal blrc:AA'),true],
+    [noStore,status('bl:internal blup:AA'),true],
+    [noStore,status('bl:QSPI blrc:00'),false],
+    [noStore,status('bl:storage-ERR blrc:00'),false],
+    [noStore,'OTA | bl:internal | no download',false],
+    [noStore,'Unknown command',false],
+    ['ERR OTA busy or staged',null,false],
+    [loaderMissing,null,true,{storage:'owned',loader:false}],
+  ]){
+    const ui=await wirelessUpdateWorkbench({trial:true});
+    const commands=[],publicKey='11'.repeat(32);
+    const session={link:{connected:true},device:{role:'companion',model:'Heltec T096',publicKey,bootSlots:cache}};
+    ui.context.session=session;
+    ui.evaluate('state.bluetooth=session;controls();');
+    ui.context.verifyBackup=archive=>archive.payload;
+    ui.context.requestLocalBackupDownload=async(name,json)=>{ui.downloads.push({name,json});return true;};
+    ui.context.bootSlotCommand=async(_link,_device,command)=>{
+      commands.push(command);
+      if(command==='ota slots')return slotReply;
+      if(command==='ota status')return otaReply;
+      throw Error('Unexpected command '+command);
+    };
+    ui.context.MeshCore=class{
+      async backup(){return {payload:{role:'companion',publicKey}};}
+      async request(frame){
+        assert.equal(ui.downloads.length,1);
+        commands.push(frame[1]);
+        throw Object.assign(Error('Slot probe rejected'),{meshcoreCommand:0x4b,meshcoreResponseCode:1,meshcoreErrorCode:4});
+      }
+      async cli(command){commands.push(command);return 'OK - Bluetooth DFU scheduled';}
+    };
+    ui.context.confirm=async()=>{commands.push('unexpected confirmation');return false;};
+    await ui.elements.get('update-firmware').onclick();
+    const expected=[0x20,'ota slots'];
+    if(otaReply!==null)expected.push('ota status');
+    if(handoff)expected.push('start ota');
+    assert.deepEqual(commands,expected,slotReply+' / '+otaReply);
+    assert.equal(!!ui.evaluate('state.wirelessDfuRequested'),handoff);
   }
 });
 

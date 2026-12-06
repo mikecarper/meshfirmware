@@ -44,7 +44,7 @@ import { createNextStepScroller } from './next-step-scroll.js';
 import { recoverEspRomAfterSignalError, serialControlSignalError, tryNativeUsbFallback, xiaoS3ManualBootAdvice } from './connection-fallback.js';
 import { MigrationApproval } from './migration-approval.js';
 import { assessBootloaderVersion } from './bootloader-version.js';
-import { canReadBootSlots, readBootSlots, canChangeBootSlot, changeBootSlot, checkSlotStorage, completeBootSlotReply } from './dual-boot.js';
+import { canReadBootSlots, readBootSlots, parseBootSlots, canChangeBootSlot, changeBootSlot, checkSlotStorage, completeBootSlotReply } from './dual-boot.js';
 import { slotTrialImage, supportsBluetoothSlotTrial, sendBluetoothSlotTrial } from './bluetooth-slot-update.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { firmwareFilesLinks } from './firmware-links.js';
@@ -1485,12 +1485,17 @@ function checkBackedUpAppSpace(pkg,backup,device){
   if(pkg.payload.length>limit-start)fail('This build would extend past the radio’s application space. Your settings backup is available. Choose a smaller build.');
 }
 
-async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish,backupSaved}){
+async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish}){
   if(!candidate)return false;
   current();
   if(device.bootSlots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
   const radio=new MeshCore(link,{timeoutMs:10000});
   const probe=()=>supportsBluetoothSlotTrial((frame,code)=>radio.request(frame,code));
+  const sendSlotCommand=async command=>{
+    const reply=await bootSlotCommand(link,device,command);
+    current();
+    return cleanCliReply(reply,command);
+  };
   let needsStorage=false;
   try{
     const supported=await probe();
@@ -1499,27 +1504,34 @@ async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeF
   }catch(error){
     current();
     if(error.meshcoreCommand!==0x4b||error.meshcoreErrorCode!==4)throw error;
-    if(!device.bootSlots?.storage||!device.bootSlots.loader)
-      fail('The radio is busy or could not reserve enough space. Let any transfer finish, then retry or select a smaller build.');
+    // The binary probe uses the same error for no store and an active transfer.
+    if(!device.bootSlots?.storage||!device.bootSlots.loader){
+      const reply=await sendSlotCommand('ota slots');
+      if(reply==='DUALBOOT1 unavailable'){
+        const status=await sendSlotCommand('ota status');
+        if(status.startsWith('OTA | ')&&/\| bl:internal bl(?:rc|up):[0-9a-f]{2} \|/i.test(status))return false;
+      }
+      const slots=parseBootSlots(reply);
+      if(slots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
+      if(!slots?.storage)fail(/^ERR\b/i.test(reply)?reply:'The radio could not confirm space for a firmware update. Reconnect and try again.');
+      if(!slots.loader&&slots.storage!=='unavailable')return false;
+      device.bootSlots=slots;
+    }
     needsStorage=true;
   }
-  if(device.bootSlots?.storage && device.bootSlots.loader){
+  if(device.bootSlots?.storage){
     progress(0,'Checking space for the update…');
     const storageAction=action=>checkSlotStorage({action,expected:device.bootSlots,current,
       send:command=>bootSlotCommand(link,device,command),observed:slots=>{device.bootSlots=slots;}});
-    if(device.bootSlots.storage==='unchecked')await storageAction('check');
-    if(device.bootSlots.storage==='ready')await storageAction('setup');
-    current();
-    if(['occupied','full'].includes(device.bootSlots.storage)){
-      const approved=await confirm('Update without a recovery copy?',
-        'There is no free space for a second copy of the firmware.',
-        (backupSaved?'Your settings backup is ready. ':'')+'If the transfer is interrupted, you may need to reinstall the firmware over USB.',
-        'UPDATE IN PLACE',{primaryAction:true});
-      current();
-      if(!approved)notice('Update cancelled. Your radio can keep running its current firmware.');
-      return approved?false:'cancelled';
+    await storageAction('check');
+    if(device.bootSlots.storage==='ready'&&device.bootSlots.loader){
+      await storageAction('setup');
+      if(device.bootSlots.storage==='owned'||device.bootSlots.unavailable)fail('The radio could not verify its reserved firmware slots. Reconnect and try again.');
     }
-    if(device.bootSlots.storage)fail('The radio could not verify its firmware storage. Reconnect and try again.');
+    current();
+    if(['occupied','full'].includes(device.bootSlots.storage))return false;
+    if(device.bootSlots.storage&&!device.bootSlots.loader&&device.bootSlots.storage!=='unavailable')return false;
+    if(device.bootSlots.storage&&device.bootSlots.storage!=='owned')fail('The radio could not verify its firmware storage. Reconnect and try again.');
   }
   const request=async(frame,code)=>{
     // The first snapshot and the final readback can each take minutes on NOR or SD.
@@ -1575,7 +1587,7 @@ async function tryUsbSlotUpdate(pkg){
     const live=await detectMeshCoreCompanion(link,{timeoutMs:7000});
     current();
     if(!live||live.publicKey!==device.publicKey)fail('Reconnect the same Companion before starting its update.');
-    return tryCompanionSlotUpdate({link,device,candidate,pkg,current,backupSaved:!!state.backupApproved?.filename,
+    return tryCompanionSlotUpdate({link,device,candidate,pkg,current,
       beforeFinish:trialImageHash=>{
         // A reboot can drop USB before the last reply. Keep proof for reconnect.
         state.verification={...verificationRecord(pkg),trialImageHash};
@@ -1621,11 +1633,10 @@ async function updateOverSecureBluetooth() {
     };
     let trialDraft;
     const staged=await tryCompanionSlotUpdate({link:session.link,device:session.device,candidate:companionTrialCandidate(item,pkg),pkg,current,
-      backupSaved:!!session.backup,beforeFinish:async trialImageHash=>{
+      beforeFinish:async trialImageHash=>{
         trialDraft={...wirelessDraftFor('bluetooth',item,session.device,'unconfirmed',digest),backupSaved:!!session.backup,trialImageHash};
         await rememberWirelessUpdate(trialDraft,bytes,session.backup?.archive);
       }});
-    if(staged==='cancelled')return;
     if(staged){
       await rememberWirelessUpdate({...trialDraft,phase:'transferred'});
       if(state.flashResult)state.flashResult.wireless=true;

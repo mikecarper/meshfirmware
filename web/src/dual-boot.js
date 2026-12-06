@@ -26,7 +26,11 @@ export function canReadBootSlots(device, architecture) {
 }
 
 export async function readBootSlots(send) {
-  const reply = cleanCliReply(await send(statusCommand), statusCommand);
+  return parseBootSlots(await send(statusCommand));
+}
+
+export function parseBootSlots(raw) {
+  const reply = cleanCliReply(raw, statusCommand);
   if (reply.startsWith('SLOTSPACE1 ')) return storageReport(reply);
   if (reply === 'DUALBOOT1 unavailable layout') return {unavailable:'layout'};
   const match = slots.exec(reply);
