@@ -36,5 +36,11 @@ test('only an explicit unsupported capability permits a different update method'
   for(const failure of [[15],[1,1],[1,6]])assert.equal(await supportsBluetoothSlotTrial(reject(...failure)),false);
   await assert.rejects(supportsBluetoothSlotTrial(reject(1,4)),/probe rejected/);
   await assert.rejects(supportsBluetoothSlotTrial(respond([0])),/unrecognized/);
+  const limited = respond([0,0x20,2,0,0xc0,0x0a,0]);
+  assert.equal(await supportsBluetoothSlotTrial(limited,704512),false);
+  await assert.rejects(supportsBluetoothSlotTrial(limited,704513),/protected application space/);
+  await assert.rejects(supportsBluetoothSlotTrial(limited),/unrecognized/);
+  for(const raw of [[0,32,2],[0,32,2,0,0,0,0],[0,32,2,1,0xc0,0x0a,0],[0,32,2,0,0,0x10,0],[0,32,3,0,0xc0,0x0a,0]])
+    await assert.rejects(supportsBluetoothSlotTrial(respond(raw),1000),/unrecognized/);
   await assert.rejects(supportsBluetoothSlotTrial(async()=>{throw new Error('disconnected');}),/disconnected/);
 });

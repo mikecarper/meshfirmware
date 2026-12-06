@@ -3864,7 +3864,7 @@ test('an oversized Bluetooth build stops after saving settings and before any sl
 });
 
 test('USB Update Firmware stages a compatible Companion, uses in-place DFU when full and preserves trial verification',async()=>{
-  for(const outcome of ['ok','lost reply','different radio','storage full']){
+  for(const outcome of ['ok','lost reply','different radio','storage full','protected page']){
     const ui=await wirelessUpdateWorkbench({trial:true,desktopPlatform:'Win32'});
     const key='11'.repeat(32),ops=[];
     const item=ui.evaluate('state.items[0]');
@@ -3885,6 +3885,7 @@ test('USB Update Firmware stages a compatible Companion, uses in-place DFU when 
     ui.context.MeshCore=class{
       async request(frame){
         const op=frame[1];ops.push(op);
+        if(outcome==='protected page'&&op===0x20)return Uint8Array.of(0,op,2,0,0xc0,0x0a,0);
         if(outcome==='storage full')throw Object.assign(Error('Slot unavailable'),{meshcoreCommand:0x4b,meshcoreResponseCode:1,meshcoreErrorCode:4});
         if(op===0x20)return Uint8Array.of(0,op,1);
         const ack=new Uint8Array(6);ack[1]=op;
@@ -3898,10 +3899,11 @@ test('USB Update Firmware stages a compatible Companion, uses in-place DFU when 
       }
     };
     const update=ui.evaluate('reviewAndFlashSelectedFirmware()');
-    if(outcome==='ok'||outcome==='storage full')await update;
+    if(outcome==='ok'||outcome==='storage full'||outcome==='protected page')await update;
     else await assert.rejects(update,outcome==='lost reply'?/disconnected/:/same Companion/);
     const trial=outcome==='ok'||outcome==='lost reply';
-    assert.deepEqual(ops,trial?['backup',32,33,34,34,34,35]:outcome==='storage full'?['backup',32,'ota slots check','DFU']:['backup']);
+    assert.deepEqual(ops,trial?['backup',32,33,34,34,34,35]:outcome==='storage full'?['backup',32,'ota slots check','DFU']:
+      outcome==='protected page'?['backup',32,'DFU']:['backup']);
     assert.equal(!!ui.evaluate('state.verification'),trial);
   }
 });
@@ -3915,6 +3917,7 @@ test('Bluetooth uses in-place DFU for confirmed missing slots and stops on busy,
     ['connection lost',['probe','ota slots check']],
     ['busy',['probe','ota slots check']],
     ['unavailable',['probe','ota slots check']],
+    ['protected page',['probe','start ota']],
     ['mismatch',[]],
   ]){
     const ui=await wirelessUpdateWorkbench({trial:true});
@@ -3937,6 +3940,7 @@ test('Bluetooth uses in-place DFU for confirmed missing slots and stops on busy,
       async backup(){return {payload:{role:'companion',publicKey:session.device.publicKey}};}
       async request(){
         commands.push('probe');
+        if(storage==='protected page')return Uint8Array.of(0,0x20,2,0,0xc0,0x0a,0);
         if(commands.length===1)throw Object.assign(Error('Slot probe rejected'),{meshcoreCommand:0x4b,meshcoreResponseCode:1,meshcoreErrorCode:storage==='unsupported'?6:4});
         throw Error('Stop after probe');
       }
@@ -3965,6 +3969,8 @@ test('an ambiguous slot probe only takes the in-place path when the live radio c
     [noStore,status('bl:QSPI blrc:00'),false],
     [noStore,status('bl:storage-ERR blrc:00'),false],
     [noStore,'OTA | bl:internal | no download',false],
+    [noStore,status('bl:internal blrc:00').replace('no download','download: direct240'),false],
+    [noStore,'OTA seeder | install:disabled | target:00000000 | maxblk:2048 | folder:not connected | serving:0 dg=00000000 (source only)',false],
     [noStore,'Unknown command',false],
     ['ERR OTA busy or staged',null,false],
     [loaderMissing,null,true,{storage:'owned',loader:false}],

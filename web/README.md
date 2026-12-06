@@ -947,6 +947,8 @@ Connect to the running Full Companion and choose **Update Firmware**. When the i
 
 Keep the radio powered and any slot storage attached through the restart. **Reconnect & check settings** shows which build started. A radio that is already advertising its Nordic DFU service uses its ordinary bootloader update flow.
 
+Some nRF52 radios already have data on the flash page used for slot recovery. A compatible Full Companion can report how much space is safe for an in-place update. **Update Firmware** checks the entire application against that limit and continues over USB or Bluetooth DFU. If an older Companion cannot confirm whether recovery is active, finish any current update before entering DFU manually.
+
 ### Start a saved nRF52 build from USB DFU
 
 Select the radio’s idle DFU port and open **Advanced options & troubleshooting**. The flasher asks the installed bootloader which commands it supports. **Start firmware from USB DFU** appears when it reports current-firmware startup support. Saved slot A/B and the four-tap shortcut appear only when the bootloader reports those features. Older bootloaders that stay silent leave the section hidden. Restoring a different build rewrites the application. Keep the radio powered until the application returns. Reconnect to see which build is running under **Dual boot**.

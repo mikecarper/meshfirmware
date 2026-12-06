@@ -1486,11 +1486,11 @@ function checkBackedUpAppSpace(pkg,backup,device){
 }
 
 async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish}){
-  if(!candidate)return false;
+  if(!candidate&&!canReadBootSlots(device,pkg.architecture))return false;
   current();
   if(device.bootSlots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
   const radio=new MeshCore(link,{timeoutMs:10000});
-  const probe=()=>supportsBluetoothSlotTrial((frame,code)=>radio.request(frame,code));
+  const probe=request=>supportsBluetoothSlotTrial(request,pkg.payload.length);
   const sendSlotCommand=async command=>{
     const reply=await bootSlotCommand(link,device,command);
     current();
@@ -1498,9 +1498,9 @@ async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeF
   };
   let needsStorage=false;
   try{
-    const supported=await probe();
+    const supported=await probe((frame,code)=>radio.request(frame,code));
     current();
-    if(!supported)return false;
+    if(!supported||!candidate)return false;
   }catch(error){
     current();
     if(error.meshcoreCommand!==0x4b||error.meshcoreErrorCode!==4)throw error;
@@ -1509,7 +1509,9 @@ async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeF
       const reply=await sendSlotCommand('ota slots');
       if(reply==='DUALBOOT1 unavailable'){
         const status=await sendSlotCommand('ota status');
-        if(status.startsWith('OTA | ')&&/\| bl:internal bl(?:rc|up):[0-9a-f]{2} \|/i.test(status))return false;
+        if(status.startsWith('OTA | ')&&/\| bl:internal bl(?:rc|up):[0-9a-f]{2} \| no download \|/i.test(status))return false;
+        if(status.startsWith('OTA seeder | install:disabled |'))
+          fail('This firmware cannot confirm that its recovery slot is idle. Let any update finish. To update manually, enter DFU and select the bootloader.');
       }
       const slots=parseBootSlots(reply);
       if(slots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
@@ -1524,6 +1526,7 @@ async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeF
     const storageAction=action=>checkSlotStorage({action,expected:device.bootSlots,current,
       send:command=>bootSlotCommand(link,device,command),observed:slots=>{device.bootSlots=slots;}});
     await storageAction('check');
+    if(!candidate&&['ready','owned','occupied','full'].includes(device.bootSlots.storage))return false;
     if(device.bootSlots.storage==='ready'&&device.bootSlots.loader){
       await storageAction('setup');
       if(device.bootSlots.storage==='owned'||device.bootSlots.unavailable)fail('The radio could not verify its reserved firmware slots. Reconnect and try again.');
@@ -1546,7 +1549,7 @@ async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeF
     }
   };
   if(needsStorage){
-    const supported=await supportsBluetoothSlotTrial(request);
+    const supported=await probe(request);
     current();
     if(!supported)return false;
   }
@@ -1572,7 +1575,7 @@ async function tryUsbSlotUpdate(pkg){
   if(!currentApplicationEvidence()||device?.role!=='companion'||!device.publicKey||!item||
       applicationBoard(device)?.hardware!==item.hardware||state.radioDefaults?.provenance)return false;
   const candidate=companionTrialCandidate(item,pkg);
-  if(!candidate)return false;
+  if(!candidate&&!canReadBootSlots(device,pkg.architecture))return false;
   const current=()=>{
     if(state.port!==port||state.generation!==generation||state.pkg!==pkg||state.device!==device||
         state.item!==item||state.installMode!=='update'||$('artifact').value===''||state.items[Number($('artifact').value)]!==item)

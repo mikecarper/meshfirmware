@@ -84,7 +84,12 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
-for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot trial and checks promotion on reconnect':'Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings', {timeout: 30000}, async t => {
+for (const [mode,title] of [
+  ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
+  ['trial','Bluefy automatically stages a slot trial and checks promotion on reconnect'],
+  ['protected','Bluefy backs up the T1000-E and uses in-place DFU below an occupied recovery page'],
+]) test(title, {timeout: 30000}, async t => {
+  const trial=mode==='trial',protectedPage=mode==='protected';
   const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
   const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
   payload.writeUInt32LE(0x20020000,0);
@@ -117,7 +122,7 @@ for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot
   await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,imageHash})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -195,6 +200,11 @@ for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot
         case 31: send(channel);break;
         case 32: window.channelWrites++;channel.set(frame.subarray(1),1);send([0]);break;
         case 0x4b:{
+          if(protectedPage){
+            if(frame[1]!==0x20)throw Error('Unexpected slot write with a protected page');
+            window.checkedProtectedPage=true;
+            send([0,0x20,2,0,0xc0,0x0a,0]);break;
+          }
           if(!trial){send([1,1]);break;}
           const op=frame[1],ack=new Uint8Array(6),view=new DataView(frame.buffer,frame.byteOffset,frame.byteLength);
           ack[1]=op;
@@ -215,6 +225,7 @@ for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot
           const command=decoder.decode(frame.subarray(1));
           if(command==='start ota')window.dfuRequested=true;
           const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`
+            :command==='start ota'&&protectedPage?'OK - Bluetooth DFU scheduled'
             :command==='ota slots'&&trial?`DUALBOOT1 active=A a=${result.activated&&window.healthyTrial?imageHash.slice(0,8):'11223344'} b=${result.activated&&!window.healthyTrial?imageHash.slice(0,8):'-'}`:'Unknown command';
           send([29,...encoder.encode(reply)]);break;
         }
@@ -242,7 +253,7 @@ for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot
       companion.chooser++;
       return app;
     }}});
-  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,imageHash:createHash('sha256').update(payload).digest('hex')});
+  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex')});
   await visit(page,address);
   const connect=page.locator('#update-firmware.next-action');
   assert.equal(await connect.textContent(),'Connect & back up');
@@ -267,13 +278,19 @@ for (const trial of [false,true]) test(trial?'Bluefy automatically stages a slot
     verifyTraffic();
     return;
   }
-  await page.locator('#wireless-dfu-step.next-action').waitFor({timeout:10000}).catch(async error=>{
+  const nextDfu=protectedPage?page.getByRole('button',{name:'Select Bluetooth bootloader',exact:true}).first():page.locator('#wireless-dfu-step.next-action');
+  await nextDfu.waitFor({timeout:10000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });
   assert.equal(await page.evaluate(()=>window.dfuRequested),true);
   assert.equal(await page.evaluate(()=>window.dfuFixture.connections),0);
-  assert.match(await page.locator('#wireless-dfu-title').innerText(),/Restart the radio into Bluetooth DFU/);
-  assert.match(await page.locator('#wireless-dfu-instructions').innerText(),/turn the tracker off.*hold its button for three seconds.*T1KE_DFU/);
+  if(protectedPage){
+    assert.equal(await page.evaluate(()=>window.checkedProtectedPage),true);
+    assert.match(await page.locator('#wireless-dfu-title').innerText(),/Choose T1KE_DFU/);
+  }else{
+    assert.match(await page.locator('#wireless-dfu-title').innerText(),/Restart the radio into Bluetooth DFU/);
+    assert.match(await page.locator('#wireless-dfu-instructions').innerText(),/turn the tracker off.*hold its button for three seconds.*T1KE_DFU/);
+  }
   assert.doesNotMatch(await page.locator('#wireless-update-status').innerText(),/hold its button/);
   await page.getByRole('button',{name:'Select Bluetooth bootloader',exact:true}).first().click({timeout:5000});
   await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{

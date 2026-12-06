@@ -26,7 +26,7 @@ export function slotTrialImage(pkg) {
   return null;
 }
 
-export async function supportsBluetoothSlotTrial(request) {
+export async function supportsBluetoothSlotTrial(request, payloadBytes) {
   let reply;
   try {
     reply = await request([command, probe], 0);
@@ -35,10 +35,18 @@ export async function supportsBluetoothSlotTrial(request) {
         (error.meshcoreResponseCode === 1 && [1, 6].includes(error.meshcoreErrorCode)))) return false;
     throw error;
   }
-  if (reply.length !== 3 || reply[0] !== 0 || reply[1] !== probe || reply[2] !== 1) {
-    throw new Error('The radio returned an unrecognized firmware-slot capability. Reconnect before updating.');
+  if (reply[0] === 0 && reply[1] === probe) {
+    if (reply.length === 3 && reply[2] === 1) return true;
+    if (reply.length === 7 && reply[2] === 2) {
+      const limit = new DataView(reply.buffer, reply.byteOffset, reply.byteLength).getUint32(3, true);
+      // The nRF52 replies with the space between the app base and its protected page.
+      if (limit && limit < 1024 * 1024 && limit % 4096 === 0 && Number.isSafeInteger(payloadBytes) && payloadBytes > 0) {
+        if (payloadBytes > limit) throw new Error('This build would extend past the radio’s protected application space. Choose a smaller build.');
+        return false;
+      }
+    }
   }
-  return true;
+  throw new Error('The radio returned an unrecognized firmware-slot capability. Reconnect before updating.');
 }
 
 function word(value) {
