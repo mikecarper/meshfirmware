@@ -46,6 +46,16 @@ test('preview discovery rejects a mismatched source commit or an asset from anot
   assert.match(wrongRelease.warnings[0], /verified release asset/);
 });
 
+test('hyphenated Wio-E5 build targets keep their exact name and download action', async () => {
+  const target = 'wio-e5-mini_companion_radio_usb';
+  const name = target + '-v1.19.0.2-halo-keymind-cascade-dev-aaaaaaaa.bin';
+  const input = { ...manifest, builds: [{ hardware: 'Seeed Studio Wio-E5', architecture: 'noflash',
+    role: 'companionUsb', target, name, hardwareId: 'wio-e5-mini' }] };
+  const { items, warnings } = await fetchPreview([{ ...release, assets: [manifestAsset, asset(name)] }], () => input);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(items.map(item => [item.name,item.action]), [[name,'download']]);
+});
+
 test('previews are opt-in, with stable and preview downloads both mirrored', async () => {
   const { items: [preview] } = await fetchPreview([release]);
   const stable = { ...preview, version: 'v1.19.0.1-halo-keymind-cascade-dev-01234567',

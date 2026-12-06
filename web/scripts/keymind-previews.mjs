@@ -26,7 +26,7 @@ function previewItems(release, version, manifest) {
   const names = new Set();
   return manifest.builds.map(({ hardware, architecture, role, target, name, hardwareId }) => {
     if (typeof hardware !== 'string' || !/^[ -~]{1,120}$/.test(hardware) || !roles.has(role) ||
-        !/^[A-Za-z0-9_]+$/.test(target || '') || !/^[A-Za-z0-9_.+-]+$/.test(name || '') ||
+        !/^[A-Za-z0-9_-]+$/.test(target || '') || !/^[A-Za-z0-9_.+-]+$/.test(name || '') ||
         !name.startsWith(target + '-') || !name.includes('-' + manifest.sourceCommit.slice(0, 8)) ||
         names.has(name) || (hardwareId !== undefined && !/^[A-Za-z0-9_.-]+$/.test(hardwareId))) {
       throw new Error('Invalid exact-board preview build');
