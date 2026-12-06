@@ -260,6 +260,20 @@
           <button id="discard-bootloader-backup" class="secondary" type="button" data-lock>Clear browser backup</button>
         </div>
       </div>
+      <section id="dual-boot" class="bootloader-offer" aria-labelledby="dual-boot-title" hidden>
+        <h3 id="dual-boot-title">Dual boot</h3>
+        <p id="dual-boot-current"></p>
+        <div id="boot-slot-row-A" class="inline-actions">
+          <strong id="boot-slot-A"></strong>
+          <button id="save-slot-A" type="button" class="secondary" data-lock>Save running firmware to A</button>
+          <button id="start-slot-A" type="button" class="secondary" data-lock>Restart into A</button>
+        </div>
+        <div id="boot-slot-row-B" class="inline-actions">
+          <strong id="boot-slot-B"></strong>
+          <button id="save-slot-B" type="button" class="secondary" data-lock>Save running firmware to B</button>
+          <button id="start-slot-B" type="button" class="secondary" data-lock>Restart into B</button>
+        </div>
+      </section>
       <details id="firmware-details"><summary>Firmware details</summary>
         <p id="workflow-guidance" class="hint">Review &amp; flash backs up supported radios, checks the firmware, and asks for confirmation before writing.</p>
         <p id="install-mode-hint" class="hint" role="status" aria-live="polite">Update preserves settings. Erase &amp; new install deletes them.</p>

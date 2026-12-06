@@ -72,20 +72,23 @@ export class SerialLink {
   async write(data) { const writer = this.port.writable.getWriter(); try { await writer.write(data); } finally { writer.releaseLock(); } }
   async read(ms = 500, maxBytes = Infinity) { const until = Date.now() + ms; while (!this.buffer.length && !this.error && Date.now() < until) await sleep(10); if (this.error && !this.buffer.length) throw this.error; return Uint8Array.from(this.buffer.splice(0,maxBytes)); }
   async close() { if (this.reader) await this.reader.cancel().catch(() => {}); await this.readTask; await this.port.close().catch(() => {}); }
-  async command(command, ms = 800, {framedReply=false,onWritten}={}) {
+  async command(command, ms = 800, {framedReply=false,onWritten,replyComplete}={}) {
     this.buffer.length=0;
     await this.write(new TextEncoder().encode(command+'\r\n'));
     onWritten?.();
     const decoder=new TextDecoder();
     if(framedReply){
-      // Only opt in for reviewed single-line getters. An echo by itself,
+      // Only opt in for commands with a known, single-line reply. An echo by itself,
       // an incomplete reply or an unknown format uses the original timeout.
       const deadline=Date.now()+ms;
       let seen=0;
       for(let remaining=ms;remaining>0;remaining=deadline-Date.now()){
         const length=this.buffer.length;
-        if(length!==seen&&length<=8192&&this.buffer[length-1]===10&&
-          completeFramedReply(decoder.decode(Uint8Array.from(this.buffer)),command))return decoder.decode(await this.read(0));
+        if(length!==seen&&length<=8192&&this.buffer[length-1]===10){
+          const reply=decoder.decode(Uint8Array.from(this.buffer));
+          if((replyComplete || completeFramedReply)(reply,command))return decoder.decode(await this.read(0));
+        }
+        if(this.error)break;
         seen=length;
         await sleep(Math.min(10,remaining));
       }

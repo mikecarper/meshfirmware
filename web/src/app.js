@@ -44,6 +44,7 @@ import { createNextStepScroller } from './next-step-scroll.js';
 import { recoverEspRomAfterSignalError, serialControlSignalError, tryNativeUsbFallback, xiaoS3ManualBootAdvice } from './connection-fallback.js';
 import { MigrationApproval } from './migration-approval.js';
 import { assessBootloaderVersion } from './bootloader-version.js';
+import { canReadBootSlots, readBootSlots, canChangeBootSlot, changeBootSlot, completeBootSlotReply } from './dual-boot.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { firmwareFilesLinks } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
@@ -970,6 +971,7 @@ function controls() {
   syncInstallMode();
   updateStepGuidance(updateArtifactChoiceHighlight());
   updateBootloaderOffer();
+  updateDualBootControls();
   // Extras stay collapsed for ordinary updates, but never conceal a required
   // recovery/migration step or a deliberately selected destructive action.
   if(state.espRecovery)revealPanel('esp-retry-options');
@@ -1571,6 +1573,7 @@ function renderBluetoothStatus(session,compact=false){
   if($('bluetooth-status').textContent!==message)$('bluetooth-status').textContent=message;
 }
 function bluetoothStatus(session){
+  updateDualBootControls();
   if(!session.link.connected)renderBluetoothStatus(session);
   const summarized=updateBluetoothControls();
   syncRadioCheck();
@@ -1625,6 +1628,10 @@ async function connectBluetoothRadio({verification=false}={}){
     if(appleMobile)void prepareLocalBackupDownloads()?.catch(()=>{});
     const backup=previous&&device.publicKey&&previous.link.device.id===selected.id&&previous.device.publicKey===device.publicKey?previous.backup:null;
     state.bluetooth={link,device,backup};
+    if (bluetoothNrfCompanion(device) && canReadBootSlots(device, 'nrf52')) {
+      await probeBootSlots(link, device);
+      if (!link.connected) throw link.error || new Error('The radio disconnected while reading its firmware slots.');
+    }
     if(!verification){state.wifiCompanionUpdate=null;state.wifiCompanionExpansion=null;}
     const hardware=bluetoothBoard(device)?.hardware;
     if(!verification&&$('auto-detect-board').checked&&!state.pkg&&!$('artifact').value&&!$('hardware').value&&(!state.port||state.applicationProbeFailed)&&hardware&&Array.from($('hardware').options).some(option=>option.value===hardware)){
@@ -2263,6 +2270,9 @@ async function readApplication(link,{verification=null,reportOnly=false,expected
     if(!reportOnly&&board.hardware==='Seeed Studio Xiao nRF52 WIO'&&device.role==='common-cli'){
       try{const command='ota bootloader status',reply=await link.command(command,1500);device.xiaoBootloaderProfile=/^(?:R|TEST)_/i.test(device.bootloaderVersion||'')?null:xiaoInstalledStatus(cleanCliReply(reply,command));}catch{device.xiaoBootloaderProfile=null;}
       if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while checking the bootloader identity. Re-select and detect again.');
+    }
+    if (!reportOnly && canReadBootSlots(device, device.architecture)) {
+      await probeBootSlots(link, device);
     }
   }
   assertCurrent();
@@ -5123,6 +5133,98 @@ $('cancel-backup-application').onclick=()=>{
   notice('Backup attempt cancelled. No firmware was written. You can choose another port or explicitly continue without backup.');controls();
 };
 function restoreWorkflowBlocked(){return !!(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.esp||state.plan?.written||state.handoff);}
+function bootSlotCommand(link, device, command) {
+  const timeoutMs = command.startsWith('ota slot save ') ? 120000 : command === 'ota slots' ? 8000 : 30000;
+  return device.role === 'common-cli'
+    ? link.command(command, timeoutMs, {framedReply:true, replyComplete:completeBootSlotReply})
+    : new MeshCore(link, {timeoutMs}).cli(command);
+}
+
+async function probeBootSlots(link, device) {
+  try {
+    device.bootSlots = await readBootSlots(command => bootSlotCommand(link, device, command));
+  } catch {
+    device.bootSlots = null;
+  }
+}
+
+function dualBootDevice() {
+  if (continuingDeviceFlow() || restoreWorkflowBlocked() || state.wirelessDraft || state.backupApplicationRequest) return null;
+  if (state.port) {
+    if (dfuIds.has(portId(state.port)) || $('already-bootloader').checked || currentManualNrfDfu() || currentAcknowledgedNrfDfu()) return null;
+    return state.device?.bootSlots ? state.device : null;
+  }
+  const session = state.bluetooth;
+  return session?.link.connected && session.device.bootSlots ? session.device : null;
+}
+
+function updateDualBootControls() {
+  const device = dualBootDevice();
+  $('dual-boot').hidden = !device;
+  if (!device) return;
+  const slots = device.bootSlots;
+  const layoutMismatch = slots.unavailable === 'layout';
+  for (const slot of ['A', 'B']) $(`boot-slot-row-${slot}`).hidden = layoutMismatch;
+  if (layoutMismatch) {
+    $('dual-boot-current').textContent = 'These firmware slots were saved with a different flash layout. Reinstall the firmware that created them to use them again.';
+    return;
+  }
+  const otherSlot = slots.active === 'A' ? 'B' : 'A';
+  $('dual-boot-current').textContent = slots.active === '-'
+    ? 'Save the running firmware to a slot before switching versions.'
+    : `Running firmware matches slot ${slots.active}.${slots[otherSlot] === '-' ? ` After installing another version, save it to slot ${otherSlot}.` : ''}`;
+  for (const slot of ['A', 'B']) {
+    const occupied = slots[slot] !== '-';
+    $(`boot-slot-${slot}`).textContent = `Slot ${slot} · ${occupied ? slots[slot] : 'Empty'}`;
+    const save = $(`save-slot-${slot}`), start = $(`start-slot-${slot}`);
+    save.hidden = !canChangeBootSlot(slots, 'save', slot);
+    start.hidden = !canChangeBootSlot(slots, 'boot', slot);
+    save.disabled = start.disabled = state.busy;
+  }
+}
+
+async function handleBootSlot(action, slot) {
+  const device = dualBootDevice();
+  if (!device) fail('Reconnect to a radio with available firmware slots.');
+  const expected = device.bootSlots, port = state.port, generation = state.generation;
+  const session = port ? null : state.bluetooth;
+  const current = () => {
+    if ((port ? state.port !== port || state.generation !== generation : state.bluetooth !== session || !session.link.connected) ||
+        continuingDeviceFlow() || restoreWorkflowBlocked() || state.wirelessDraft || state.backupApplicationRequest) {
+      fail('The radio connection changed. Reconnect and review its firmware slots.');
+    }
+  };
+  const observed = slots => { device.bootSlots = slots; updateDualBootControls(); };
+  const execute = async link => {
+    current();
+    if (port) {
+      const identified = await readApplication(link, {reportOnly:true});
+      current();
+      if (identified.publicKey !== device.publicKey || identified.role !== device.role) fail('The radio identity changed. Reconnect and review its firmware slots.');
+    }
+    return changeBootSlot({
+      action, slot, expected, current, observed,
+      confirmReplace: async () => (await choose(`Replace firmware in slot ${slot}?`,
+        `The running firmware will replace image ${expected[slot]} saved in slot ${slot}.`,
+        [['cancel','Cancel'],['continue','Replace saved firmware']])) === 'continue',
+      send: command => {
+        if (command.startsWith('ota slot save ')) notice(`Saving the running firmware to slot ${slot}…`);
+        return bootSlotCommand(link, device, command);
+      },
+    });
+  };
+  const result = await (port ? linkOperation(execute) : execute(session.link));
+  if (result === 'saved') notice(`Running firmware saved to slot ${slot}.`);
+  if (result === 'rebooting') {
+    observed(null);
+    notice(`Restart requested for slot ${slot}. Reconnect once the radio starts.`);
+  }
+}
+
+for (const slot of ['A', 'B']) {
+  $(`save-slot-${slot}`).onclick = () => operation(() => handleBootSlot('save', slot), {scrollNextStep:false});
+  $(`start-slot-${slot}`).onclick = () => operation(() => handleBootSlot('boot', slot), {scrollNextStep:false});
+}
 function quickSettingsBlocked(){return restoreWorkflowBlocked()||!!state.verification;}
 let commonPresetsLoaded=false,commonPresetChosen=false,nodeLocationMap=null;
 function selectedCommonPreset(){

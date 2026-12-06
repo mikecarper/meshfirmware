@@ -19,6 +19,7 @@ import {rememberPagerVariant,recallPagerVariant,forgetPagerVariant,PAGER_VARIANT
 import {chooseConnection,parseUsbMode,captureNrfDfuEvidence,nrfDfuEvidenceCurrent} from '../src/connection-choice.js';
 import {lookupUsbConnectionMap} from '../src/usb-connection-map.js';
 import {createNextStepScroller} from '../src/next-step-scroll.js';
+import * as dualBoot from '../src/dual-boot.js';
 import {recoverEspRomAfterSignalError,serialControlSignalError,tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
 import {catalogProvider,catalogItemKey} from '../src/catalog.js';
 import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from '../src/catalog-choices.js';
@@ -107,6 +108,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
     companionBackupProof:archive=>({publicKey:archive.payload.publicKey})});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
   Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
+  Object.assign(context,dualBoot);
   context.petPanel=()=>({controls(){}});
   context.readerPanel=()=>({controls(){}});
   Object.assign(context,{advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSetupValue,saveCompanionLocation});
@@ -726,7 +728,7 @@ test('observed restart readiness remains adaptive beyond five seconds and finish
     report({stage:'startup',elapsedSeconds:5,timeoutSeconds:25});assert.equal(ui.evaluate('state.busy'),true);assert.equal(ui.evaluate('state.device'),null);assert.equal(ui.elements.get('detection-timer').textContent,'5s / 25s');
     report({stage:'startup',elapsedSeconds:Math.floor(readyAt),timeoutSeconds:25});assert.equal(ui.elements.get('detection-stage').textContent,'Waiting for radio startup…');assert.match(ui.elements.get('notice').textContent,/Opening USB restarted the radio.*Read-only checks stop as soon as it answers/);assert.doesNotMatch(ui.elements.get('detection-stage').textContent,/Meshtastic/);
     release({firmwareFamily:'meshcore',role:'common-cli',model:'Heltec T114',publicKey:'11'.repeat(32),version:'v1.18.0.2'});await connecting;assert.equal(ui.elements.get('detection-status').hidden,true);assert.equal(ui.elements.get('detection-timer').textContent,'');assert.match(ui.elements.get('progress-label').textContent,/USB API answered/);
-    report({stage:'startup',elapsedSeconds:25,timeoutSeconds:25});assert.equal(ui.elements.get('detection-status').hidden,true);assert.deepEqual(ui.calls,['chooser','open','get bootloader.ver','close']);
+    report({stage:'startup',elapsedSeconds:25,timeoutSeconds:25});assert.equal(ui.elements.get('detection-status').hidden,true);assert.deepEqual(ui.calls,['chooser','open','get bootloader.ver','ota slots','close']);
   }
 });
 
@@ -1991,7 +1993,7 @@ test('a real startup check accepts new Wio E-Ink reporting after a legacy-model 
   ui.evaluate('state.items=inventory;state.port=selectedPort;state.pkg=pkg;state.verification=expected;');
   ui.context.detectMeshCore=async()=>({model:'Seeed Wio Tracker L1 E-Ink',publicKey:ui.context.expected.publicKey,role:'common-cli',version:'v1.18.0.1'});
   ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){ui.calls.push('close');}async command(command){ui.calls.push(command);return command==='ver'?'MeshCore v1.18.0.1':'Unknown command';}};
-  await ui.elements.get('verify-app').onclick();assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);assert.match(ui.elements.get('notice').textContent,/Application startup verified/);assert.deepEqual(ui.calls,['open','get bootloader.ver','ver','close']);
+  await ui.elements.get('verify-app').onclick();assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);assert.match(ui.elements.get('notice').textContent,/Application startup verified/);assert.deepEqual(ui.calls,['open','get bootloader.ver','ota slots','ver','close']);
 });
 
 test('successful startup replaces pre-flash Meshtastic, downgrade and reset-pending messages without changing the selected image',async()=>{
@@ -3526,7 +3528,7 @@ async function dfuBackupApplicationWorkbench({known=true,available=true,publicKe
   return {...ui,dfuPort,appPort};
 }
 
-async function bluetoothWorkbench(firmwareFamily){
+async function bluetoothWorkbench(firmwareFamily,{slotReply}={}){
   const item=t114MeshtasticItem({hardware:'LilyGo T-Echo'});
   const ui=workbench({catalogPromise:Promise.resolve({items:[item],warnings:[],generatedAt:new Date().toISOString()})});
   await new Promise(resolve=>setImmediate(resolve));
@@ -3541,6 +3543,13 @@ async function bluetoothWorkbench(firmwareFamily){
     close(){this.connected=false;}
   };
   ui.context.detectMeshCoreCompanion=async()=>{assert.equal(firmwareFamily,'meshcore');return device;};
+  if(slotReply){
+    device.protocol=14;
+    ui.context.MeshCore=class{
+      constructor(link){assert.equal(link.connected,true);}
+      async cli(command){ui.calls.push(command);return slotReply(command);}
+    };
+  }
   ui.context.detectMeshtasticBluetooth=async()=>{assert.equal(firmwareFamily,'meshtastic');return device;};
   ui.evaluate('controls()');
   assert.equal(ui.elements.get('connect-bluetooth').hidden,false);
@@ -3548,6 +3557,25 @@ async function bluetoothWorkbench(firmwareFamily){
   await ui.elements.get('connect-bluetooth').onclick();
   return {...ui,device};
 }
+
+test('paired Companion offers a saved firmware over Bluetooth and checks its fingerprint again before reboot',async()=>{
+  const ui=await bluetoothWorkbench('meshcore',{slotReply:command=>command==='ota slots'
+    ?'DUALBOOT1 active=A a=abcd1234 b=87654321':'OK rebooting'});
+  assert.equal(ui.elements.get('dual-boot').hidden,false);
+  assert.equal(ui.elements.get('start-slot-A').hidden,true);
+  await ui.elements.get('start-slot-B').onclick();
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','ota slots','ota slots','ota boot B 87654321']);
+  assert.equal(ui.elements.get('dual-boot').hidden,true);
+  assert.match(ui.elements.get('notice').textContent,/Reconnect/);
+});
+
+test('a saved catalog from another layout explains how to regain access and hides slot actions',async()=>{
+  const ui=await bluetoothWorkbench('meshcore',{slotReply:()=>'DUALBOOT1 unavailable layout'});
+  assert.equal(ui.elements.get('dual-boot').hidden,false);
+  assert.equal(ui.elements.get('boot-slot-row-A').hidden,true);
+  assert.equal(ui.elements.get('boot-slot-row-B').hidden,true);
+  assert.match(ui.elements.get('dual-boot-current').textContent,/Reinstall the firmware that created them/);
+});
 
 test('Meshtastic Bluetooth identifies its catalog board without opening USB or offering a MeshCore backup',async()=>{
   const ui=await bluetoothWorkbench('meshtastic');
@@ -5285,7 +5313,7 @@ test('XIAO bootloader recommendation follows the connected repeater status, not 
     ui.context.testLink={command:async command=>{ui.calls.push(command);return command==='get bootloader.ver'?'0.11.0-OTAFIX2.4.10':`BL board=${board} target=${board} name=XIAO_DFU crc=6F9BE280 abi=3 caps=0E | staged:none mid=-- hash=--`;}};
     await ui.evaluate('readApplication(testLink);');ui.evaluate('updateDownload();controls();');
     assert.equal(ui.evaluate('bootloaderItem().bootloaderInfo.profile'),profile);assert.match(ui.elements.get('bootloader-detail').textContent,/not proof of the physical module/i);
-    assert.equal(ui.elements.get('prepare-bootloader-update').hidden,true);assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,['get bootloader.ver','ota bootloader status']);
+    assert.equal(ui.elements.get('prepare-bootloader-update').hidden,true);assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,['get bootloader.ver','ota bootloader status','ota slots']);
     ui.evaluate('state.port={getInfo:()=>({})};updateDownload();');assert.equal(ui.elements.get('bootloader-source').value,'');
   }
 });
@@ -5751,13 +5779,13 @@ test('T096 Repeater exposes both advanced bootloader options without a startup p
   assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,true);
   assert.equal(ui.elements.get('bootloader-options').hidden,false);
   assert.equal(ui.elements.get('dfu-key-options').hidden,false);
-  assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close']);
+  assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ota slots','application-query:ver','application-close']);
 });
 
 test('current, unknown, newer and custom bootloaders do not prompt after successful application startup',async()=>{
   for(const reported of ['0.11.0-OTAFIX2.4.12','0.11.0-OTAFIX2.4.13','0.11.0 (base)','unknown command','OTAFIX2.4.12-custom']){
     const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui,{reported});ui.context.choose=async()=>{ui.calls.push('unexpected-offer');return 'prepare';};ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-load');await ui.evaluate('verifyApplication();');
-    assert.equal(ui.evaluate('state.verification'),null,reported);assert.match(ui.elements.get('notice').textContent,/startup verified/i,reported);assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ver','application-close'],reported);
+    assert.equal(ui.evaluate('state.verification'),null,reported);assert.match(ui.elements.get('notice').textContent,/startup verified/i,reported);assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ota slots','application-query:ver','application-close'],reported);
   }
 });
 
@@ -5770,7 +5798,7 @@ test('a pending ESP write blocks stale nRF52 application verification before ope
 
 test('an application identity mismatch never reaches the optional bootloader update prompt',async()=>{
   const ui=await bootloaderOfferWorkbench();prepareNrfStartup(ui,{publicKey:'22'.repeat(32)});ui.context.choose=async()=>ui.calls.push('unexpected-offer');ui.context.loadBootloaderFirmware=async()=>ui.calls.push('unexpected-load');
-  await assert.rejects(ui.evaluate('verifyApplication();'),/identity differs/i);assert.ok(ui.evaluate('state.verification'));assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-close']);
+  await assert.rejects(ui.evaluate('verifyApplication();'),/identity differs/i);assert.ok(ui.evaluate('state.verification'));assert.deepEqual(ui.calls,['application-open','application-query:get bootloader.ver','application-query:ota slots','application-close']);
 });
 
 test('the primary action reports erase when the advanced install mode is selected',async()=>{

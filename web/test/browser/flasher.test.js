@@ -834,6 +834,58 @@ test('built Chromium flasher derives, reopens, and restores a signing key locall
   restored.verifyTraffic(secrets);
 });
 
+test('dual boot offers only radio-reported slots and confirms the image before restarting', {timeout: 40000}, async t => {
+  const {page, context, verifyTraffic} = await openSite(t);
+  await context.route('https://www.cloudflare.com/cdn-cgi/trace*', route => route.fulfill({status:503}));
+  const hardware = 'Seeed Studio SenseCAP T1000-E';
+  await context.route('**/catalog.json', route => route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',
+    warnings:[],items:[{hardware, project:'MeshCore', provider:'Keymind Cascade', role:'repeater', architecture:'nrf52',
+      action:'flash', version:'1.20-test', name:'fixture.zip', url:'https://example.test/fixture.zip'}]}}));
+  await page.addInitScript(() => {
+    const key = 'ab'.repeat(32);
+    const radio = window.slotFixture = {active:'-', A:'-', B:'55443322', commands:[]};
+    const replies = {'get public.key':key, 'get name':'Test radio', ver:'MeshCore test', board:'Seeed Tracker T1000-E', 'get role':'repeater'};
+    const port = {
+      getInfo:()=>({usbVendorId:0x239a,usbProductId:0x8029}),
+      async open() {
+        let receive;
+        this.readable = new ReadableStream({start(controller) { receive = controller; }});
+        this.writable = new WritableStream({write(bytes) {
+          const command = new TextDecoder().decode(bytes).trim();
+          radio.commands.push(command);
+          let response = replies[command] || 'Unknown command';
+          if (command === 'ota slots') response = `DUALBOOT1 active=${radio.active} a=${radio.A} b=${radio.B}`;
+          if (command === 'ota slot save A') { radio.A = '11223344'; radio.active = 'A'; response = 'OK saved'; }
+          if (command === 'ota boot B 55443322') response = 'OK rebooting';
+          receive.enqueue(new TextEncoder().encode(`${command}\r\n  -> ${response}\r\n`));
+        }});
+      },
+      async close() {}, async setSignals() {},
+    };
+    const serial = new EventTarget();
+    serial.requestPort = async () => port;
+    Object.defineProperty(navigator, 'serial', {value:serial});
+  });
+  await visit(page);
+  await page.locator('#backup-role').evaluate(select => { select.value = 'common-cli'; });
+  assert.equal(await page.locator('#dual-boot').isHidden(),true);
+  await page.locator('#select-port').click();
+  await page.locator('#save-slot-A').waitFor({state:'visible'});
+  assert.equal(await page.locator('#start-slot-A').isHidden(),true);
+  assert.equal(await page.locator('#start-slot-B').isHidden(),true);
+  await page.locator('#save-slot-B').click();
+  await page.getByRole('button',{name:'Cancel',exact:true}).last().click();
+  assert.equal(await page.evaluate(()=>window.slotFixture.commands.includes('ota slot save B')),false);
+  await page.locator('#save-slot-A').click();
+  await page.waitForFunction(() => document.getElementById('dual-boot-current').textContent.includes('slot A'));
+  assert.match(await page.locator('#boot-slot-A').textContent(),/11223344/);
+  assert.equal(await page.locator('#save-slot-B').isHidden(),true);
+  await page.locator('#start-slot-B').click();
+  await page.waitForFunction(()=>window.slotFixture.commands.includes('ota boot B 55443322'));
+  await page.locator('#dual-boot').waitFor({state:'hidden'});
+  verifyTraffic();
+});
+
 test('built radio check uses read-only serial commands and shares only support fields', {timeout: 30000}, async t => {
   const {page, context, verifyTraffic} = await openSite(t);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
