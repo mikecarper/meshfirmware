@@ -7,7 +7,7 @@ import { petPanel } from './pet-panel.js';
 import { readerPanel } from './reader-panel.js';
 import { EspSession, validateEspWriteRecovery } from './esp.js';
 import {espSlotChoices} from './esp-slots.js';
-import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions } from './catalog.js';
+import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions, isPreviewVersion, latestStableFirmwareVersion } from './catalog.js';
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
 import { chooseSecureDfuDevice, uploadSecureDfu } from './secure-ble-dfu.js';
@@ -4015,7 +4015,15 @@ function options(id, values, placeholder) {
   // Keep a detected target visible when the selected provider offers it.
   // A provider with no build for that target must not offer it as a choice.
   if(id==='hardware'&&state.detectedHardware&&(!$('provider').value||$('provider').value==='Custom'||state.items.some(item=>item.provider===$('provider').value&&item.hardware===state.detectedHardware))&&(!catalogArchitecture()||catalogHardwareAllowed(state.detectedHardware)))values=[...values,state.detectedHardware];
-  select.replaceChildren(new Option(placeholder,''),...Array.from(new Set(values)).filter(Boolean).sort(id==='version'?compareVersions:undefined).map(v => new Option(id==='provider'&&v==='MeshCore'?'MeshCore (stock)':id==='provider'&&v==='Custom'?'Custom firmware':id==='role'&&isWadamesh($('provider').value)&&v==='gui'?'Standalone (GUI)':v,v)));
+  const choices=Array.from(new Set(values)).filter(Boolean).sort(id==='version'?compareVersions:undefined);
+  const previewChoices=id==='version'?choices.filter(isPreviewVersion):[];
+  const options=choices.filter(value=>!previewChoices.includes(value)).map(v=>new Option(id==='provider'&&v==='MeshCore'?'MeshCore (stock)':id==='provider'&&v==='Custom'?'Custom firmware':id==='role'&&isWadamesh($('provider').value)&&v==='gui'?'Standalone (GUI)':v,v));
+  if(previewChoices.length){
+    const previews=document.createElement('optgroup');previews.label='Previews';
+    previews.append(...previewChoices.map(value=>new Option(value.replace(/^v/, '').replace('-preview.', ' Preview '),value)));
+    options.splice(1,0,previews);
+  }
+  select.replaceChildren(new Option(placeholder,''),...options);
   if ([...select.options].some(o => o.value === prior)) select.value = prior;
 }
 // The chip family and installed-loader hints narrow choices, never prove the
@@ -4107,8 +4115,10 @@ function filterCatalog(changed = 'project',{preserveArtifact=false,suggestedBuil
   let selected=items.includes(suggestedBuild)?suggestedBuild:null;
   if(suggestedBuild===undefined&&['provider','hardware','role'].every(id=>$(id).value)&&
     !state.pkg&&!state.plan&&!state.recovery&&!state.espRecovery&&!state.migration&&!state.migrationApproval&&!state.verification){
-    const newest=$('version').value||items.map(item=>item.version).sort(compareVersions)[0];
-    selected=items.length===1?items[0]:recommendedBuild(items.filter(item=>item.version===newest));
+    const version=$('version').value;
+    const eligible=version?items:items.filter(item=>!isPreviewVersion(item.version));
+    const newest=version||latestStableFirmwareVersion(eligible.map(item=>item.version));
+    selected=eligible.length===1?eligible[0]:recommendedBuild(eligible.filter(item=>item.version===newest));
   }
   const labelOptions={showHardware:!$('hardware').value,showVersion:!$('version').value};
   const buildOptions=items.map(item=>new Option(firmwareChoiceLabel(item,labelOptions),String(state.items.indexOf(item))));
@@ -4695,7 +4705,7 @@ for (const id of ['project','provider','hardware','role','version']) $(id).oncha
   if(['hardware','role'].includes(id)&&!Object.hasOwn(state.manualSelections,'version'))$('version').value='';
   filterCatalog(id);
   if(['hardware','role'].includes(id)&&!Object.hasOwn(state.manualSelections,'version')&&$('provider').value==='Keymind Cascade'&&$('hardware').value&&$('role').value){
-    const newest=[...$('version').options].map(o=>o.value).filter(Boolean).sort(compareVersions)[0];
+    const newest=latestStableFirmwareVersion([...$('version').options].map(option=>option.value));
     if(newest){$('version').value=newest;filterCatalog('version');}
   }
   // The previous application's role can be stale during a DFU handoff.
@@ -6182,8 +6192,9 @@ getCatalog().then(async catalog => {
   // well as manual ones. When a newer exact board/role Keymind build exists,
   // use it rather than treating the stale automatic selection as deliberate.
   if(!installModeLocked()&&saved.provider==='Keymind Cascade'&&saved.versionExplicit!==true&&saved.hardware&&saved.role){
-    const newest=state.items.filter(item=>item.provider===saved.provider&&item.hardware===saved.hardware&&item.role===saved.role).map(item=>item.version).filter(Boolean).sort(compareVersions)[0];
-    if(newest&&(!saved.version||compareVersions(newest,saved.version)<0))saved.version=newest;
+    const newest=latestStableFirmwareVersion(state.items.filter(item=>item.provider===saved.provider&&item.hardware===saved.hardware&&item.role===saved.role).map(item=>item.version));
+    if(isPreviewVersion(saved.version))saved.version=newest||'';
+    else if(newest&&(!saved.version||compareVersions(newest,saved.version)<0))saved.version=newest;
   }
   const linked=installModeLocked()?{}:linkedCatalogSelections(),hasLinked=Object.keys(linked).length>0;
   if(linked.build&&!linked.provider){

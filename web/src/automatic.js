@@ -1,6 +1,6 @@
 // Selection suggestions only. This module never fetches firmware, opens USB,
 // resets a device, or authorizes a write. Byte/chip/partition checks still run.
-import {catalogProvider,catalogItemKey,compareVersions} from './catalog.js';
+import {catalogProvider,catalogItemKey,compareVersions,isPreviewVersion} from './catalog.js';
 import {recommendedBuild} from './catalog-choices.js';
 import {canonicalHardware} from './hardware-aliases.js';
 import {isWadamesh,wadameshDisplayAssessment} from './wadamesh.js';
@@ -98,7 +98,8 @@ export function defaultFirmwareProvider({items=[],device={},hardware='',role='',
 // bootloader updates have their own exact-board, separately confirmed workflow.
 export function matchesCatalogInstallMode(item,installMode='update'){
   if(matchesInstallMode(item,installMode))return true;
-  if(!['update','install'].includes(installMode)||!item||item.project!=='MeshCore'||!applicationRoles.has(item.role))return false;
+  if(!['update','install'].includes(installMode)||!item||item.project!=='MeshCore')return false;
+  if(!applicationRoles.has(item.role)&&!(item.architecture==='noflash'&&item.role==='companionWifi'))return false;
   if(![item.name,item.version,item.url].every(value=>typeof value==='string'&&value.trim()))return false;
   if(installMode!=='update'||/(?:^|[_.\s-])(?:merged|bootloader|softdevice|erase|formatter|format)(?:[_.\s-]|$)|^R_/i.test(item.name))return false;
   if(item.architecture==='noflash')return item.action==='download'&&/\.(?:bin|zip|uf2)$/i.test(item.name);
@@ -168,7 +169,7 @@ export function chooseFirmware({items=[],device={},hardware='',provider='',role=
   if(!selections.hardware)return result(installMode==='install'?'Detect or choose exact hardware before selecting an erase/new install.':'Detect or choose exact hardware before selecting an application update.');
   // Keep catalog indices stable while excluding other connected-device
   // architectures from both the preferred provider and stock fallback.
-  const available=items.map((item,index)=>({item,index})).filter(({item})=>(architecture===''||item.architecture===architecture)&&matchesInstallMode(item,installMode)&&canonicalHardware(item.hardware)===selections.hardware);
+  const available=items.map((item,index)=>({item,index})).filter(({item})=>(architecture===''||item.architecture===architecture)&&matchesInstallMode(item,installMode)&&canonicalHardware(item.hardware)===selections.hardware&&(!isPreviewVersion(item.version)||item.version===selections.version));
   let candidates=available.filter(({item})=>catalogProvider(item.provider)===selections.provider);
   if(migrating&&!standalone&&!text(provider)&&!candidates.length){
     const stock=available.filter(({item})=>catalogProvider(item.provider)==='MeshCore');

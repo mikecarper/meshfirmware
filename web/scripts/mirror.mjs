@@ -5,7 +5,7 @@ import {pathToFileURL,fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {matchesCatalogInstallMode} from '../src/automatic.js';
-import {catalogProvider,compareVersions} from '../src/catalog.js';
+import {catalogProvider,compareVersions,isPreviewVersion} from '../src/catalog.js';
 import {validateMirrorIndex,mirrorParts,MAX_MIRROR_INDEX_BYTES} from '../src/downloads.js';
 import {publicEraseUtility} from '../src/public-erase-utilities.js';
 import {migrationMetadataSource,isMigrationArchive} from '../src/migration-sources.js';
@@ -68,10 +68,11 @@ function verifyPinnedEraseBytes(source,raw){
 }
 export function selectMirrorSources(catalog){
   invariant(catalog&&Array.isArray(catalog.items)&&catalog.items.length<=50000,'Invalid public mirror catalog.');
-  const newest=new Map();
+  const newest=new Map(),previews=[];
   for(const item of catalog.items){
     if(historicalKeymind(item))continue;
     if(!matchesCatalogInstallMode(item,'update')&&!matchesCatalogInstallMode(item,'install'))continue;
+    if(isPreviewVersion(item.version)){previews.push(item);continue;}
     const key=profileKey(item),previous=newest.get(key),order=previous?compareVersions(item.version,previous[0].version):-1;
     if(!previous||order<0)newest.set(key,[item]);else if(order===0)previous.push(item);
   }
@@ -120,7 +121,9 @@ export function selectMirrorSources(catalog){
   // This exact shared set is needed by reviewed older migration archives.
   if(utilityReleases.size)add(reference('https://github.com/mikecarper/MeshCore/releases/download/utility-usb-partition-v1-3d3d5827/meshcore-usb-partition-bridges.zip','usb-bridge',0,{sha256:'187cac4f3f716d5df50e123a03ba51da637356874a434a72a60d9eb99d988ed8'}));
   let skippedHistorySources=0;
-  for(const item of history.sort((a,b)=>a.url.localeCompare(b.url))){
+  const optional=[...previews.sort((a,b)=>compareVersions(a.version,b.version)||a.url.localeCompare(b.url)),
+    ...history.sort((a,b)=>a.url.localeCompare(b.url))];
+  for(const item of optional){
     // Older application bytes are optional. Do not expand historical utility
     // discovery or let them displace the latest profiles' required utilities.
     const source=reference(item.url,item.action==='flash-wipe'?'merged-install':'application',2,{sha256:item.sha256});

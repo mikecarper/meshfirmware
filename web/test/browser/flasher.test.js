@@ -70,6 +70,29 @@ async function visit(page, address = site) {
   await page.waitForFunction(() => /artifacts.*snapshot/.test(document.getElementById('catalog-status').textContent));
 }
 
+test('the version picker offers previews alongside the stable default', {timeout: 15000}, async t => {
+  const {page,verifyTraffic}=await openSite(t);
+  const hardware='Seeed Studio SenseCAP T1000-E';
+  const stable='v1.19.0.1-halo-keymind-cascade-dev-01234567', preview='v1.19.0.2-preview.2';
+  const items=[stable,preview].map(version=>{
+    const name=`t1000e_companion_radio_full-${version}.zip`;
+    return {project:'MeshCore',provider:'Keymind Cascade',hardware,role:'companionFull',architecture:'nrf52',
+      action:'flash',version,name,url:`https://example.test/${name}`};
+  });
+  await page.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:new Date().toISOString(),warnings:[],items}}));
+  await visit(page);
+  await page.locator('#hardware').selectOption(hardware);
+  await page.locator('#role').selectOption('companionFull');
+  const versions=page.locator('#version');
+  assert.equal(await versions.inputValue(),stable);
+  assert.equal(await versions.locator('optgroup[label="Previews"] option').textContent(),'1.19.0.2 Preview 2');
+  await page.locator('#advanced-options > summary').click();
+  await versions.selectOption(preview);
+  assert.equal(await versions.inputValue(),preview);
+  assert.match(await page.locator('#artifact option:checked').textContent(),/preview\.2/);
+  verifyTraffic();
+});
+
 async function loadApplicationZip(page, payload) {
   await page.locator('#provider').selectOption('Custom');
   await page.locator('#firmware-file').setInputFiles({

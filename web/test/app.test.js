@@ -22,7 +22,7 @@ import {createNextStepScroller} from '../src/next-step-scroll.js';
 import * as dualBoot from '../src/dual-boot.js';
 import * as bluetoothSlots from '../src/bluetooth-slot-update.js';
 import {recoverEspRomAfterSignalError,serialControlSignalError,tryNativeUsbFallback,xiaoS3ManualBootAdvice} from '../src/connection-fallback.js';
-import {catalogProvider,catalogItemKey} from '../src/catalog.js';
+import {catalogProvider,catalogItemKey,isPreviewVersion,latestStableFirmwareVersion} from '../src/catalog.js';
 import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from '../src/catalog-choices.js';
 import {rakCatalogItems,rakHardware,rakVersion,rakLegacy} from './fixtures/rak-catalog.js';
 import {hash as firmwareHash,md5hex,partitionTable as parsePartitionTable,crc32,inspectFirmware as inspectFirmwareBytes,nrfSoftDeviceWarning} from '../src/firmware.js';
@@ -86,7 +86,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   });
   context.assessFirmwareBoard=()=>({status:'match',requiresOverride:false,reason:'Test board identity.'});context.espSlotChoices=espSlotChoices;context.isRunningWadameshTak=isRunningWadameshTak;context.rememberPagerVariant=rememberPagerVariant;context.recallPagerVariant=recallPagerVariant;context.forgetPagerVariant=forgetPagerVariant;
   context.quickHotspotUrl=quickHotspotUrl;context.postFlashBleAdvice=postFlashBleAdvice;context.createNrfActivationCheck=()=>null;context.captureNrfDfuEvidence=captureNrfDfuEvidence;context.nrfDfuEvidenceCurrent=nrfDfuEvidenceCurrent;
-  Object.assign(context,{isRecommendedBuild,recommendedBuild});
+  Object.assign(context,{isRecommendedBuild,recommendedBuild,isPreviewVersion,latestStableFirmwareVersion});
   context.inspectRadioDefaults=inspectRadioDefaults;context.customizeRadioDefaults=customizeRadioDefaults;
   context.browserTimezonePresetSuggestions=browserTimezonePresetSuggestions;
   context.ipLocationPresetSuggestions=ipLocationPresetSuggestions;

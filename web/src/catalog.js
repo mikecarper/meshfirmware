@@ -32,6 +32,8 @@ export function compareVersions(a,b) {
   if(x&&y) {for(let i=0;i<Math.max(x.numbers.length,y.numbers.length);i++){const delta=(y.numbers[i]||0)-(x.numbers[i]||0);if(delta)return delta;}if(!x.suffix&&y.suffix)return -1;if(x.suffix&&!y.suffix)return 1;}
   return String(b).localeCompare(String(a),undefined,{numeric:true,sensitivity:'base'});
 }
+export const isPreviewVersion=version=>/^v\d+(?:\.\d+){2,3}-preview\.[1-9]\d*$/.test(version||'');
+export const latestStableFirmwareVersion=versions=>versions.filter(version=>version&&!isPreviewVersion(version)).sort(compareVersions)[0];
 export const MINIMUM_OTAFIX_VERSION='2.4.13';
 export const supportsOtafixCatalogVersion=version=>/^\d+\.\d+\.\d+$/.test(version)&&compareVersions(version,MINIMUM_OTAFIX_VERSION)<=0;
 function assets(value,config) {return (Array.isArray(value)?value:value?[value]:[]).map(name=>artifactUrl(/^[a-z][a-z0-9+.-]*:|^\/|^releases\/download\//i.test(name)?name:`${config.staticPath||'/firmware'}/${name}`));}

@@ -1,7 +1,8 @@
-import {catalogItems,catalogProvider,combineProviderItems,compareVersions,validateCatalog,inheritOfficialUtilities,MINIMUM_OTAFIX_VERSION,supportsOtafixCatalogVersion} from '../src/catalog.js';
+import {catalogItems,catalogProvider,combineProviderItems,compareVersions,isPreviewVersion,validateCatalog,inheritOfficialUtilities,MINIMUM_OTAFIX_VERSION,supportsOtafixCatalogVersion} from '../src/catalog.js';
 import {BOOTLOADER_LATEST_URL,bootloaderManifestAsset,validateBootloaderSnapshot,applyBootloaderCatalog,signedOnlyReleaseUrl} from '../src/bootloader-catalog.js';
 import {recoveryBundleAsset,createRecoveryCatalog,validateRecoveryCatalog} from '../src/bootloader-recovery.js';
 import {WADAMESH_PROVIDER,WADAMESH_LATEST_URL,wadameshBoardsUrl,wadameshCatalog} from './wadamesh-catalog.mjs';
+import {keymindPreviews} from './keymind-previews.mjs';
 
 const raw='https://raw.githubusercontent.com/mikecarper/MeshCore/keymindCascade/';
 const treeURL='https://api.github.com/repos/mikecarper/MeshCore/git/trees/keymindCascade?recursive=1';
@@ -31,7 +32,7 @@ export async function buildCatalog({readJson,readBytes,previous=async()=>null,no
     for(const url of urls)try{const value=await readJson(url);if(!validate(value))throw new Error('invalid metadata');if(failures.length)warnings.push(`${label}: primary source unavailable; using fallback.`);return value;}catch(error){failures.push(error.message);}
     throw new Error(`${label}: ${failures.join('; ')}`);
   }
-  async function reuse(provider,error) {warnings.push(`${provider}: ${error.message}`);const old=(await prior())?.items.filter(item=>catalogProvider(item.provider)===catalogProvider(provider))||[];if(old.length){items.push(...old);warnings.push(`${provider}: retained last known public entries.`);}}
+  async function reuse(provider,error) {warnings.push(`${provider}: ${error.message}`);const old=(await prior())?.items.filter(item=>catalogProvider(item.provider)===catalogProvider(provider)&&!isPreviewVersion(item.version))||[];if(old.length){items.push(...old);warnings.push(`${provider}: retained last known public entries.`);}}
   await Promise.all([
     (async()=>{try{const [config,releases]=await Promise.all([
       source(['https://flasher.meshcore.io/config.json','https://apps.meshamerica.com/proxy/flasher/config.json'],v=>Array.isArray(v?.device)&&v.device.length>0,'MeshCore config'),
@@ -39,6 +40,15 @@ export async function buildCatalog({readJson,readBytes,previous=async()=>null,no
     ]);items.push(...catalogItems(config,releases));}catch(error){await reuse('MeshCore',error);}})(),
     (async()=>{let tree;try{tree=await readJson(treeURL);if(!Array.isArray(tree?.tree)||tree.truncated)throw new Error('incomplete tree');}catch(error){warnings.push(`Keymind provider discovery: ${error.message}; trying published fallback paths.`);}
       await Promise.all([['Keymind Cascade','cascade'],['Keymind Cascade Logging','logging']].map(async([provider,variant])=>{try{const paths=keymindProviderPaths(tree,variant),config=await source(paths.map(path=>raw+path),v=>Array.isArray(v?.device)&&v.device.length>0,provider);items.push(...catalogItems(config,[],provider));}catch(error){await reuse(provider,error);}}));
+    })(),
+    (async()=>{
+      try {
+        const previews=await keymindPreviews(readJson);
+        items.push(...previews.items);warnings.push(...previews.warnings);
+      } catch(error) {
+        warnings.push(`Keymind Cascade previews: ${error.message}`);
+        items.push(...((await prior())?.items.filter(item=>item.provider==='Keymind Cascade'&&isPreviewVersion(item.version))||[]));
+      }
     })(),
     (async()=>{try{
       const config=await readJson(KEYMIND_11801.url,{sha256:KEYMIND_11801.sha256,size:KEYMIND_11801.size,maxSize:2<<20});

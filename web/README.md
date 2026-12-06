@@ -583,6 +583,10 @@ exact build selection. Omit `version` for a link that remains useful as releases
 change, or include both `version` and `build` to identify a particular artifact.
 The `#firmware-choices` fragment opens the selection section.
 
+Keymind Cascade prereleases appear under **Previews** in the **Version** picker
+for boards with a published preview. Open **Advanced options & troubleshooting**
+to choose one. Automatic selection uses the latest matching stable build.
+
 Refreshing the page clears remembered catalog choices and returns to Keymind
 Cascade with no board, role, version or build selected. Browsers report normal
 and hard refreshes as the same `reload` navigation, so both reset the selection.
