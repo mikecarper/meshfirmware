@@ -2,10 +2,21 @@ import { cleanCliReply } from './meshcore.js';
 
 const statusCommand = 'ota slots';
 const slots = /^DUALBOOT1 active=([AB-]) a=([a-f\d]{8}|-) b=([a-f\d]{8}|-)$/i;
+const space = /^SLOTSPACE1 state=(unavailable|unchecked|ready|owned|occupied|full) capacity=(\d{1,10}) free=(\d{1,10}) slot=(\d{1,10}) loader=([01])$/;
+
+function storageReport(line) {
+  const match = space.exec(line);
+  if (!match) return null;
+  const [capacity, free, slotBytes] = match.slice(2, 5).map(Number);
+  if (capacity > 0xffffffff || free > capacity || slotBytes > 0xffffffff) return null;
+  const storage = match[1];
+  if (['ready', 'owned'].includes(storage) && (!slotBytes || 2 * slotBytes > capacity)) return null;
+  return {storage, capacity, free, slotBytes, loader: match[5] === '1'};
+}
 
 export function completeBootSlotReply(reply, command) {
   const line = cleanCliReply(reply, command);
-  return slots.test(line) || /^(?:DUALBOOT1 unavailable(?: layout)?|unknown command|unsupported|(?:ERR(?:OR)?|OK)\b[^\n]*)$/i.test(line);
+  return slots.test(line) || space.test(line) || /^(?:DUALBOOT1 unavailable(?: layout)?|unknown command|unsupported|(?:ERR(?:OR)?|OK)\b[^\n]*)$/i.test(line);
 }
 
 export function canReadBootSlots(device, architecture) {
@@ -16,6 +27,7 @@ export function canReadBootSlots(device, architecture) {
 
 export async function readBootSlots(send) {
   const reply = cleanCliReply(await send(statusCommand), statusCommand);
+  if (reply.startsWith('SLOTSPACE1 ')) return storageReport(reply);
   if (reply === 'DUALBOOT1 unavailable layout') return {unavailable:'layout'};
   const match = slots.exec(reply);
   if (!match) return null;
@@ -25,9 +37,32 @@ export async function readBootSlots(send) {
 }
 
 export function canChangeBootSlot(slots, action, slot) {
-  if (!slots || slots.unavailable || !['A', 'B'].includes(slot)) return false;
+  if (!slots || slots.storage || slots.unavailable || !['A', 'B'].includes(slot)) return false;
   if (action === 'save') return slots.active === '-';
   return action === 'boot' && slots.active !== '-' && slots.active !== slot && slots[slot] !== '-';
+}
+
+export async function checkSlotStorage({action, expected, send, current, observed}) {
+  if (!expected?.storage || !['check','setup'].includes(action)) throw new Error('Reconnect to check storage.');
+  const request = async command => {
+    current();
+    const line = cleanCliReply(await send(command),command);
+    current();
+    const report = storageReport(line);
+    if (!report) throw new Error(/^ERR\b/i.test(line) ? line : 'Could not read the storage report. Reconnect and check again.');
+    observed(report);
+    return report;
+  };
+  if (action === 'check') return request('ota slots check');
+  if (expected.storage !== 'ready') throw new Error('Check the available space before reserving slots.');
+  // The device repeats the complete media check before performing its first write.
+  const result = await request('ota slots setup');
+  if (result.storage === 'owned' && result.loader) {
+    const slots = await readBootSlots(send);
+    current();
+    if (slots) observed(slots);
+  }
+  return result;
 }
 
 export async function changeBootSlot({ send, expected, slot, action, current, observed, confirmReplace }) {

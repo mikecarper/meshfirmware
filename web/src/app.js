@@ -44,7 +44,7 @@ import { createNextStepScroller } from './next-step-scroll.js';
 import { recoverEspRomAfterSignalError, serialControlSignalError, tryNativeUsbFallback, xiaoS3ManualBootAdvice } from './connection-fallback.js';
 import { MigrationApproval } from './migration-approval.js';
 import { assessBootloaderVersion } from './bootloader-version.js';
-import { canReadBootSlots, readBootSlots, canChangeBootSlot, changeBootSlot, completeBootSlotReply } from './dual-boot.js';
+import { canReadBootSlots, readBootSlots, canChangeBootSlot, changeBootSlot, checkSlotStorage, completeBootSlotReply } from './dual-boot.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { firmwareFilesLinks } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
@@ -5134,7 +5134,7 @@ $('cancel-backup-application').onclick=()=>{
 };
 function restoreWorkflowBlocked(){return !!(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.esp||state.plan?.written||state.handoff);}
 function bootSlotCommand(link, device, command) {
-  const timeoutMs = command.startsWith('ota slot save ') ? 120000 : command === 'ota slots' ? 8000 : 30000;
+  const timeoutMs = command.startsWith('ota slot save ') || command.startsWith('ota slots ') ? 120000 : command === 'ota slots' ? 8000 : 30000;
   return device.role === 'common-cli'
     ? link.command(command, timeoutMs, {framedReply:true, replyComplete:completeBootSlotReply})
     : new MeshCore(link, {timeoutMs}).cli(command);
@@ -5164,7 +5164,23 @@ function updateDualBootControls() {
   if (!device) return;
   const slots = device.bootSlots;
   const layoutMismatch = slots.unavailable === 'layout';
-  for (const slot of ['A', 'B']) $(`boot-slot-row-${slot}`).hidden = layoutMismatch;
+  for (const slot of ['A', 'B']) $(`boot-slot-row-${slot}`).hidden = layoutMismatch || !!slots.storage;
+  $('slot-storage-actions').hidden = !slots.storage;
+  if (slots.storage) {
+    const mib = bytes => `${Number((bytes / 1048576).toFixed(2))} MiB`;
+    const messages = {
+      unchecked: 'Check the external storage for space to save two firmware builds.',
+      ready: `${mib(slots.free)} available. Reserve ${mib(slots.slotBytes)} per slot for stored firmware.`,
+      owned: slots.loader ? 'Firmware storage is reserved. Reconnect to read the saved builds.' : 'Firmware storage is reserved. Install a slot-capable bootloader to switch builds.',
+      occupied: 'The chip contains existing data. The flasher preserved it.',
+      full: 'There is too little free space for two firmware slots.',
+      unavailable: 'The radio could not verify usable external storage.',
+    };
+    $('dual-boot-current').textContent = messages[slots.storage];
+    $('slot-storage-setup').hidden = slots.storage !== 'ready';
+    $('slot-storage-check').disabled = $('slot-storage-setup').disabled = state.busy;
+    return;
+  }
   if (layoutMismatch) {
     $('dual-boot-current').textContent = 'These firmware slots were saved with a different flash layout. Reinstall the firmware that created them to use them again.';
     return;
@@ -5202,6 +5218,10 @@ async function handleBootSlot(action, slot) {
       current();
       if (identified.publicKey !== device.publicKey || identified.role !== device.role) fail('The radio identity changed. Reconnect and review its firmware slots.');
     }
+    if (action === 'check' || action === 'setup') {
+      notice(action === 'check' ? 'Checking external storage…' : 'Reserving firmware slots…');
+      return checkSlotStorage({action, expected, current, observed, send:command => bootSlotCommand(link,device,command)});
+    }
     return changeBootSlot({
       action, slot, expected, current, observed,
       confirmReplace: async () => (await choose(`Replace firmware in slot ${slot}?`,
@@ -5214,11 +5234,15 @@ async function handleBootSlot(action, slot) {
     });
   };
   const result = await (port ? linkOperation(execute) : execute(session.link));
+  if (result?.storage) notice(result.storage === 'owned' ? 'Firmware slots reserved.' : 'Storage check complete.');
   if (result === 'saved') notice(`Running firmware saved to slot ${slot}.`);
   if (result === 'rebooting') {
     observed(null);
     notice(`Restart requested for slot ${slot}. Reconnect once the radio starts.`);
   }
+}
+for (const action of ['check', 'setup']) {
+  $(`slot-storage-${action}`).onclick = () => operation(() => handleBootSlot(action), {scrollNextStep:false});
 }
 
 for (const slot of ['A', 'B']) {

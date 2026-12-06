@@ -1,9 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canReadBootSlots, changeBootSlot, completeBootSlotReply, readBootSlots } from '../src/dual-boot.js';
+import { canReadBootSlots, changeBootSlot, checkSlotStorage, completeBootSlotReply, readBootSlots } from '../src/dual-boot.js';
 
 const empty = {active:'-', A:'-', B:'-'};
 const two = {active:'A', A:'edcb1234', B:'78787878'};
+test('storage checks are read-only and setup requires a successful capacity report', async () => {
+  const reply = state => `SLOTSPACE1 state=${state} capacity=8388608 free=7300000 slot=704512 loader=0`;
+  const commands = [];
+  const options = {expected:{storage:'unchecked'},current(){},observed(){},send:cmd=>{
+    commands.push(cmd);
+    return reply(cmd === 'ota slots setup' ? 'owned' : 'ready');
+  }};
+  await assert.rejects(checkSlotStorage({...options,action:'setup'}), /Check the available space/);
+  const ready = await checkSlotStorage({...options,action:'check'});
+  assert.equal(ready.free,7300000);
+  const owned = await checkSlotStorage({...options,action:'setup',expected:ready});
+  assert.equal(owned.loader,false);
+  assert.deepEqual(commands,['ota slots check','ota slots setup']);
+  for (const state of ['occupied','unavailable','full']) {
+    const report = await readBootSlots(()=>reply(state));
+    assert.equal(report.storage,state);
+    await assert.rejects(checkSlotStorage({...options,action:'setup',expected:report}));
+  }
+  // A previous setup attempt may already have allocated one of the files.
+  assert.equal((await readBootSlots(()=>reply('ready').replace('free=7300000','free=900000'))).storage,'ready');
+  assert.equal(await readBootSlots(()=>reply('ready').replace('free=7300000','free=9000000')),null);
+});
 function radio(initial) {
   let state = {...initial};
   let observed = null;

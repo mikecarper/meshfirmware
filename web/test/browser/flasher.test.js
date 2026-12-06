@@ -854,7 +854,10 @@ test('dual boot offers only radio-reported slots and confirms the image before r
           const command = new TextDecoder().decode(bytes).trim();
           radio.commands.push(command);
           let response = replies[command] || 'Unknown command';
-          if (command === 'ota slots') response = `DUALBOOT1 active=${radio.active} a=${radio.A} b=${radio.B}`;
+          const space = state => `SLOTSPACE1 state=${state} capacity=8388608 free=7000000 slot=1048576 loader=1`;
+          if (command === 'ota slots') response = radio.reserved ? `DUALBOOT1 active=${radio.active} a=${radio.A} b=${radio.B}` : space('unchecked');
+          if (command === 'ota slots check') response = space('ready');
+          if (command === 'ota slots setup') { radio.reserved = true; response = space('owned'); }
           if (command === 'ota slot save A') { radio.A = '11223344'; radio.active = 'A'; response = 'OK saved'; }
           if (command === 'ota boot B 55443322') response = 'OK rebooting';
           receive.enqueue(new TextEncoder().encode(`${command}\r\n  -> ${response}\r\n`));
@@ -870,6 +873,12 @@ test('dual boot offers only radio-reported slots and confirms the image before r
   await page.locator('#backup-role').evaluate(select => { select.value = 'common-cli'; });
   assert.equal(await page.locator('#dual-boot').isHidden(),true);
   await page.locator('#select-port').click();
+  await page.locator('#slot-storage-check').waitFor({state:'visible'});
+  assert.equal(await page.locator('#slot-storage-setup').isHidden(),true);
+  await page.locator('#slot-storage-check').click();
+  await page.locator('#slot-storage-setup').waitFor({state:'visible'});
+  assert.equal(await page.evaluate(()=>window.slotFixture.commands.includes('ota slots setup')),false);
+  await page.locator('#slot-storage-setup').click();
   await page.locator('#save-slot-A').waitFor({state:'visible'});
   assert.equal(await page.locator('#start-slot-A').isHidden(),true);
   assert.equal(await page.locator('#start-slot-B').isHidden(),true);
