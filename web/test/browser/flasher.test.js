@@ -154,7 +154,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
       new DataView(self.buffer).setUint32(48,910525,true);
       new DataView(self.buffer).setUint32(52,62500,true);
       self.set([7,5],56);
-      self.set(encoder.encode('Heltec V4'),58);
+      self.set(encoder.encode('Test node'),58);
       deviceInfo.set([13,14,100,1]);
       deviceInfo.set(encoder.encode(mode==='legacy'?'Heltec V4.3 OLED':'Heltec v3'),20);
       deviceInfo.set(encoder.encode('v1.18.0.1'),60);
@@ -211,6 +211,9 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     await page.waitForFunction(()=>document.getElementById('artifact').value==='0',{},{timeout:5000});
     assert.deepEqual(await page.locator('#artifact option').evaluateAll(options=>options.map(option=>option.value)),['0']);
     if(!guided){
+      assert.equal(await page.locator('#bluetooth-status').textContent(),'Bluetooth connected: Test node.');
+      assert.match(await page.locator('#wireless-update-status').textContent(),/^Heltec v[34] · Companion v?1\.18\.0\.1.* → v1\.18\.0\.2/);
+      assert.equal(await page.locator('#notice').isHidden(),true);
       const prepare=section.getByRole('button',{name:'Prepare Wi-Fi update'});
       assert.ok(await prepare.isVisible(),await section.locator('#wifi-companion-status').textContent());
       await prepare.click();

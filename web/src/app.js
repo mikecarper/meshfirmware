@@ -1318,16 +1318,22 @@ function updateWirelessControls(){
   const blocked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest||state.installMode!=='update';
   const usb=useUsbUpdateButton();
   panel.hidden=blocked||(!draft&&!wifi&&!usb&&!(wifiItem&&wifiCompanionReady(wifiItem))&&!canUseBluetooth);
-  if(panel.hidden)return;
+  const target=wifi?.item||bleItem||wifiItem||draft?.item||(usb&&$('artifact').value!==''?state.items[Number($('artifact').value)]:null);
+  const bluetooth=state.bluetooth?.link.connected?state.bluetooth:null;
+  const device=usb?state.device:bluetooth?.device||state.device;
+  const installed=draft?.installed||device?.version;
+  const version=target?.version&&target.hardware?`${target.hardware} · ${installed||'Installed version unavailable'} → ${target.version}${usb?' · USB':''}`:'';
+  const summarizesBluetooth=!panel.hidden&&!usb&&!!version&&bluetooth?.device.role==='companion'&&
+    installed===device.version&&(!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware;
+  if(bluetooth)renderBluetoothStatus(bluetooth,summarizesBluetooth);
+  $('bluetooth-radio').hidden=!$('bluetooth-status').textContent;
+  if(panel.hidden)return false;
   const result=wirelessResultAvailable(),verified=draft?.phase==='verified';
   const pickingBootloader=wirelessDraftMatches('bluetooth',bleItem)&&draft.phase==='handoff';
   button.hidden=result;
   if(usb)button.disabled=!canQueueUsbBackupReview()&&(state.busy||(!state.plan&&!canPrepareSelectedFirmware())||missingCatalogErase());
   button.textContent=wifi?.url?'Continue Wi-Fi update':pickingBootloader?'Select Bluetooth bootloader':'Update Firmware';
-  const target=wifi?.item||bleItem||wifiItem||draft?.item||(usb&&$('artifact').value!==''?state.items[Number($('artifact').value)]:null);
-  const device=usb?state.device:state.bluetooth?.link.connected?state.bluetooth.device:state.device;
-  const version=target?.version&&target.hardware?`${target.hardware} · ${draft?.installed||device?.version||'Installed version unavailable'} → ${target.version}${usb?' · USB':''}`:'';
-  const downgrade=target?.version?firmwareVersionWarning(draft?.installed||device?.version,target.version):'';
+  const downgrade=target?.version?firmwareVersionWarning(installed,target.version):'';
   const instruction=verified?[`Installed version verified: ${draft.reportedVersion}.`,draft.settingsCheck].filter(Boolean).join(' ')
     :result?(state.wirelessVerifyMessage||(draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
@@ -1339,6 +1345,7 @@ function updateWirelessControls(){
   $('dismiss-wireless').hidden=!draft;
   $('dismiss-wireless').textContent=result?'Done':'Discard prepared update';
   syncWirelessRestore();
+  return summarizesBluetooth;
 }
 function updateBluetoothControls(){
   const session=state.bluetooth,connected=session?.link.connected===true,board=bluetoothBoard();
@@ -1346,7 +1353,6 @@ function updateBluetoothControls(){
   $('connect-bluetooth').hidden=!navigator.bluetooth?.requestDevice;
   $('connect-bluetooth').disabled ||= locked&&!connected;
   $('connect-bluetooth').textContent=connected?'Disconnect Bluetooth':'Connect via Bluetooth';
-  $('bluetooth-radio').hidden=!$('bluetooth-status').textContent;
   $('bluetooth-hardware').hidden=!board?.hardware||$('hardware').value===board.hardware||!Array.from($('hardware').options).some(option=>option.value===board.hardware);
   $('bluetooth-hardware').disabled ||= locked;
   $('backup-bluetooth').hidden=!connected||isMeshtastic(session?.device);
@@ -1372,7 +1378,7 @@ function updateBluetoothControls(){
         :bluetoothDfuInstruction(wireless.bootloaderInfo);
   }
   updateWifiCompanionControls();
-  updateWirelessControls();
+  return updateWirelessControls();
 }
 
 function selectedSecureBleItem() {
@@ -1515,15 +1521,21 @@ function bluetoothUpdateNeedsBackup(item){
   const session=state.bluetooth;
   return session?.link.connected&&session.device.role==='companion'&&bluetoothBoard()?.hardware===item.hardware&&!session.backup&&session.reviewedUpdate!==item;
 }
-function bluetoothStatus(session){
+function renderBluetoothStatus(session,compact=false){
   const {device,link,backup}=session;
-  const board=bluetoothBoard(device),meshtastic=isMeshtastic(device),family=meshtastic?'Meshtastic':'MeshCore';
-  const identity=meshtastic?`!${device.nodeNum.toString(16).padStart(8,'0')}`:device.publicKey.slice(0,12);
-  const details=[family,board?.hardware||board?.model||device.model,device.name,device.version,identity].filter(Boolean);
+  const meshtastic=isMeshtastic(device),family=meshtastic?'Meshtastic':'MeshCore';
+  const identity=meshtastic?`!${device.nodeNum.toString(16).padStart(8,'0')}`:device.publicKey?.slice(0,12);
+  const board=compact?null:bluetoothBoard(device);
+  const details=(compact?[device.name||identity]:[family,board?.hardware||board?.model||device.model,device.name,device.version,identity]).filter(Boolean).join(' / ');
   const next=meshtastic?'Export settings with a Meshtastic client before changing firmware.':backup?'Settings backup available.':session.pendingBackup?'Settings backup kept in this tab.':'';
-  $('bluetooth-status').textContent=`${link.connected?'Bluetooth connected':'Bluetooth disconnected'}: ${details.join(' / ')}. ${next}`;
-  updateBluetoothControls();
+  const message=`${link.connected?'Bluetooth connected':'Bluetooth disconnected'}${details?': '+details:''}.${next?' '+next:''}`;
+  if($('bluetooth-status').textContent!==message)$('bluetooth-status').textContent=message;
+}
+function bluetoothStatus(session){
+  if(!session.link.connected)renderBluetoothStatus(session);
+  const summarized=updateBluetoothControls();
   syncRadioCheck();
+  return summarized;
 }
 async function connectBluetoothRadio({verification=false}={}){
   const previous=state.bluetooth;
@@ -1551,8 +1563,8 @@ async function connectBluetoothRadio({verification=false}={}){
       filterCatalog('hardware');
       applyAutomaticSelections(device);
     }
-    bluetoothStatus(state.bluetooth);
-    notice(bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.'
+    const summarized=bluetoothStatus(state.bluetooth);
+    notice(summarized?'':bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.'
       :wifiCompanionHardware(hardware)&&device.role==='companion'?'Bluetooth Companion identified. Select its Keymind Full Companion build to prepare a Wi-Fi update.'
       :'Bluetooth radio identified. Firmware installation uses the USB bootloader.');
     return state.bluetooth;
