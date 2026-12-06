@@ -145,8 +145,14 @@ test('resumes a matching partial command, partial data, boundary or final object
   for (const [commandOffset, dataOffset, committed] of [[17, 0, 0], [75, 0, 0], [75, 853, 800], [75, 800, 400],
     [75, 800, 800], [75, 1300, 1200], [75, 1300, 1300]]) {
     const radio = new Radio({ commandOffset, dataOffset, committed });
-    const result = await uploadSecureDfu(radio, { command, image });
+    const confirmed = [];
+    const result = await uploadSecureDfu(radio, { command, image, onBytesConfirmed: (offset, total) => {
+      assert.equal(total, image.length);
+      confirmed.push(offset);
+    } });
     assert.equal(result.resumedFrom, dataOffset);
+    assert.equal(confirmed[0], dataOffset);
+    assert.equal(confirmed.at(-1), image.length);
     assert.deepEqual(Uint8Array.from(radio.data[2]), image);
     assert.equal(radio.operations.some(([op, kind]) => op === 1 && kind === 1), false);
   }

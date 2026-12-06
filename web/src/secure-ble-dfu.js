@@ -239,7 +239,7 @@ async function transferApplication(link, command, image, { interval, tryFast }, 
   return resumedFrom;
 }
 
-export async function uploadSecureDfu(device, { command, image, onProgress = () => {} }) {
+export async function uploadSecureDfu(device, { command, image, onProgress = () => {}, onBytesConfirmed = () => {} }) {
   if (!(command instanceof Uint8Array) || !command.length || command.length > 256 ||
       !(image instanceof Uint8Array) || image.length < 8 || image.length > 1024 * 1024 || image.length % 4) {
     throw new Error('Choose a valid nRF52840 application package.');
@@ -251,6 +251,7 @@ export async function uploadSecureDfu(device, { command, image, onProgress = () 
   const report = stage => onProgress(Math.min(received / image.length, .99), stage);
   const onReceipt = offset => {
     received = offset;
+    onBytesConfirmed(offset, image.length);
     report('Sending application over Bluetooth');
   };
   let profile = { interval: receiptInterval, tryFast: true };

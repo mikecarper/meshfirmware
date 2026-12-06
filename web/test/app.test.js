@@ -101,6 +101,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.selectionLink=selectionLink;context.nrfBoardCandidates=nrfBoardCandidates;context.espBoardCandidates=espBoardCandidates;context.isWadamesh=isWadamesh;context.wadameshDisplayAssessment=wadameshDisplayAssessment;context.isWadameshProtocolProfile=isWadameshProtocolProfile;context.isWadameshTakTouchProfile=isWadameshTakTouchProfile;context.WADAMESH_STARTUP_NOTICE=WADAMESH_STARTUP_NOTICE;context.defaultFirmwareProvider=defaultFirmwareProvider;
   context.nrfApplicationUsbIds=nrfApplicationUsbIds;
   context.isSharedPagerModel=isSharedPagerModel;
+  Object.assign(context,{performance,setInterval,clearInterval});
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   Object.assign(context,{loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
@@ -1108,6 +1109,30 @@ test('bootloader-file source cannot count as running MeshCore during post-flash 
 test('every UI id exists once and all wired controls have matching HTML',()=>{
   assert.equal(new Set(ids).size,ids.length);
   for(const match of source.matchAll(/\$\('([^']+)'\)/g))assert.ok(ids.includes(match[1]),match[1]);
+});
+
+test('Bluetooth speed excludes previously received bytes and the ETA counts down from receipts',()=>{
+  const ui=workbench(),rate=ui.elements.get('flash-progress-rate');
+  let now=0,tick,stopped=false;
+  ui.context.performance={now:()=>now};
+  ui.context.setInterval=(callback,delay)=>{tick=callback;assert.equal(delay,1000);return 9;};
+  ui.context.clearInterval=id=>{assert.equal(id,9);stopped=true;};
+  const stats=ui.evaluate('flashTransferStats()');
+  stats.record(4000,10000);
+  assert.equal(rate.hidden,true);
+  now=2000;stats.record(6000,10000);
+  assert.equal(rate.textContent,'8.0 kbps average · About 4s left');
+  now=3000;tick();
+  assert.equal(rate.textContent,'8.0 kbps average · About 3s left');
+  now=11000;tick();
+  assert.equal(rate.textContent,'8.0 kbps average');
+  now=12000;stats.record(10000,10000);
+  assert.equal(rate.textContent,'4.0 kbps average');
+  now=14000;stats.stop();
+  assert.equal(rate.textContent,'3.4 kbps average');
+  assert.equal(stopped,true);
+  ui.evaluate('flashTransferStats()');
+  assert.equal(rate.hidden,true);
 });
 
 test('large flashing progress appears only for the scoped write and waits for final checks before 100%',async()=>{

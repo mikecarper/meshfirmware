@@ -130,6 +130,7 @@ for (const [mode,title] of [
     const radio=Object.assign(new EventTarget(),{name:'T1KE_DFU',id:'fixture-t1000-dfu'}),control=new EventTarget();
     const objects=[null,{maximum:256,offset:0,crc:0},{maximum:4096,offset:0,crc:0}];
     const result=window.dfuFixture={chooser:0,connections:0,rejections:0,resumedAt:null,firstRetryReceiptInterval:null,received:[],packetLengths:[],activated:false};
+    const continueTransfer=new Promise(resolve=>{window.continueDfuTransfer=resolve;});
     let selected,interval,packetCount;
     const notify=(op,status,...words)=>{
       const value=new DataView(new ArrayBuffer(3+4*words.length));
@@ -155,6 +156,8 @@ for (const [mode,title] of [
       if(!protectedPage&&bytes.length>20)throw new Error('Invalid Bluefy packet size');
       const object=objects[selected];
       if(selected===2){
+        if(protectedPage&&object.offset===0)await new Promise(resolve=>setTimeout(resolve,1100));
+        if(protectedPage&&object.offset===180)await continueTransfer;
         if(!protectedPage&&result.connections===2&&object.offset===160){result.rejections++;notify(8,8);return;}
         if(result.connections===3&&result.resumedAt===null){result.resumedAt=object.offset;result.firstRetryReceiptInterval=interval;}
         result.packetLengths.push(bytes.length);
@@ -271,6 +274,7 @@ for (const [mode,title] of [
     await page.locator('#flash-progress-reconnect.next-action').waitFor({timeout:8000});
     assert.deepEqual(await page.evaluate(()=>({dfu:!!window.dfuRequested,chooser:window.dfuFixture.chooser})),{dfu:false,chooser:0});
     assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),payload);
+    assert.match(await page.locator('#flash-progress-rate').innerText(),/^\d+\.\d kbps average$/);
     await page.locator('#flash-progress-reconnect').click();
     await page.locator('#wireless-update-status').getByText(/previous firmware is running/).waitFor({timeout:5000});
     await page.evaluate(()=>window.healthyTrial=true);
@@ -297,6 +301,18 @@ for (const [mode,title] of [
   await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });
+  if(protectedPage){
+    const rate=page.locator('#flash-progress-rate');
+    await rate.waitFor({state:'visible'});
+    const first=await rate.innerText();
+    assert.match(first,/^\d+\.\d kbps average · About (?:\d+m )?\d+s left$/);
+    await page.waitForFunction(previous=>{
+      const text=document.getElementById('flash-progress-rate').textContent;
+      return text!==previous&&text.endsWith(' left');
+    },first,{timeout:2500});
+    assert.equal(await page.locator('#flash-progress-title').innerText(),'Flashing firmware');
+    await page.evaluate(()=>window.continueDfuTransfer());
+  }
   await page.waitForFunction(()=>document.getElementById('flash-progress-title').textContent==='DONE'||
     document.getElementById('notice').classList.contains('error'),{},{timeout:5000});
   assert.equal(await page.locator('#flash-progress-title').textContent(),'DONE',await page.locator('#notice').textContent());
@@ -306,6 +322,7 @@ for (const [mode,title] of [
     :{chooser:1,connections:3,rejections:1,resumedAt:160,firstRetryReceiptInterval:1,activated:true});
   assert.deepEqual(Buffer.from(received),payload);
   assert.equal(await page.locator('#flash-progress-percent').textContent(),'100%');
+  assert.match(await page.locator('#flash-progress-rate').innerText(),/^\d+\.\d kbps average$/);
   if(protectedPage){
     assert.equal(packetLengths[0],180);
     assert.equal(packetLengths.length,47);

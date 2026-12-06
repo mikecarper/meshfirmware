@@ -67,6 +67,7 @@ export async function sendBluetoothSlotTrial(candidate, {request, current, progr
   try {
     checkOffset(await request([command, begin, ...word(image.length), ...digest], 0), begin, 0);
     started = true;
+    progress(0, image.length);
     for (let offset = 0; offset < image.length;) {
       current();
       const end = Math.min(offset + chunkSize, image.length);

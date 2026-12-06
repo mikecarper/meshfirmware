@@ -500,9 +500,54 @@ function markFlashResultStartupVerified(expected){
   $('flash-progress-warning').textContent='Firmware transfer and application startup verified. Close this window to continue.';
   const advice=flashCompletionAdvice(result);$('flash-progress-advice').textContent=advice;$('flash-progress-advice').hidden=!advice;
 }
+function flashTransferStats(){
+  const output=$('flash-progress-rate');
+  output.hidden=true;output.textContent='';
+  let startedAt,firstOffset,offset,total,acknowledgedAt,timer,lastRender=-Infinity;
+  function render(finished=false){
+    const now=performance.now(),elapsed=(finished?now:acknowledgedAt)-startedAt;
+    const sent=offset-firstOffset;
+    if(!(sent>0&&elapsed>0)){
+      output.hidden=true;output.textContent='';
+      return;
+    }
+    let estimate='';
+    if(!finished&&offset<total&&elapsed>=1000&&now-acknowledgedAt<8000){
+      // Count down from the last measured rate, and recompute on each receipt.
+      const seconds=Math.ceil(((total-offset)*elapsed/sent-(now-acknowledgedAt))/1000);
+      if(seconds>0){
+        const minutes=Math.floor(seconds/60);
+        const remaining=minutes?`${minutes}m ${seconds%60}s`:`${seconds}s`;
+        estimate=` · About ${remaining} left`;
+      }
+    }
+    output.textContent=`${(sent*8/elapsed).toFixed(1)} kbps average${estimate}`;
+    output.hidden=false;
+    lastRender=now;
+  }
+  return {record(confirmedBytes,totalBytes){
+    const now=performance.now();
+    if(startedAt===undefined){
+      startedAt=now;firstOffset=confirmedBytes;
+      timer=setInterval(render,1000);
+    }
+    total=totalBytes;
+    if(confirmedBytes!==offset){
+      firstOffset=Math.min(firstOffset,confirmedBytes);
+      offset=confirmedBytes;acknowledgedAt=now;
+    }
+    if(offset===total||now-lastRender>=250)render();
+  },stop(){
+    if(timer!==undefined){
+      clearInterval(timer);
+      render(true);
+    }
+  }};
+}
 async function withFlashProgress(name,initialStage,callback,{keepOpen=true,completionAdvice='',failureAdvice='',startupAdvice='',completionPhase='transfer',nextFirmwareName='',sha256=null,reconnect=null}={}){
   if(state.flashProgress)fail('Another firmware transfer is already active.');
   const transfer={name,completionAdvice,startupAdvice,reconnect,completionPhase:completionPhase==='erase'?'erase':'transfer',sha256:typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)?sha256:null},dialog=$('flash-progress-dialog');state.flashProgress=transfer;state.flashResult=null;let complete=false;
+  const stats=flashTransferStats();
   try{
     dialog.classList.toggle('flash-complete',false);dialog.classList.toggle('flash-result-error',false);dialog.setAttribute('closedby','none');
     $('flash-progress-title').textContent='Flashing firmware';$('flash-progress-warning').textContent='Keep this tab open. Do not unplug the radio or turn off power.';
@@ -511,7 +556,7 @@ async function withFlashProgress(name,initialStage,callback,{keepOpen=true,compl
     syncFlashReconnect();
     $('flash-progress-file').textContent=name;progress(0,initialStage);setNextAction(null);
     if(!dialog.open)dialog.showModal();syncFlashConsole({follow:true});
-    const result=await callback();
+    const result=await callback(stats.record);
     $('progress').value=1;renderFlashProgress(1,'',{complete:true});complete=true;
     if(transfer.dismissed)notice($('flash-progress-stage').textContent);
     else if(keepOpen){
@@ -537,6 +582,7 @@ async function withFlashProgress(name,initialStage,callback,{keepOpen=true,compl
     }
     throw error;
   }finally{
+    stats.stop();
     if(state.flashProgress===transfer){
       state.flashProgress=null;syncFlashStop();
       if((!complete&&!transfer.failed)||!keepOpen){state.flashResult=null;try{if(dialog.open)dialog.close();}catch(error){log(`Progress window close: ${error.message}`);}}
@@ -1485,7 +1531,7 @@ function checkBackedUpAppSpace(pkg,backup,device){
   if(pkg.payload.length>limit-start)fail('This build would extend past the radio’s application space. Your settings backup is available. Choose a smaller build.');
 }
 
-async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish}){
+async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish,bluetooth=false}){
   if(!candidate&&!canReadBootSlots(device,pkg.architecture))return false;
   current();
   if(device.bootSlots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
@@ -1553,10 +1599,11 @@ async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeF
     current();
     if(!supported)return false;
   }
-  await withFlashProgress(pkg.name,'Saving the running firmware for recovery…',async()=>{
+  await withFlashProgress(pkg.name,'Saving the running firmware for recovery…',async recordBytes=>{
     $('flash-progress-warning').textContent='Keep this page open while the firmware is sent to the radio.';
     let lastPercent=-1;
     await sendBluetoothSlotTrial(candidate,{request,current,progress:(sent,total)=>{
+      if(bluetooth)recordBytes(sent,total);
       const percent=Math.floor(100*sent/total);
       if(percent===lastPercent)return;
       lastPercent=percent;
@@ -1635,7 +1682,7 @@ async function updateOverSecureBluetooth() {
         fail('The radio disconnected or the selected firmware changed. Reconnect to check the radio.');
     };
     let trialDraft;
-    const staged=await tryCompanionSlotUpdate({link:session.link,device:session.device,candidate:companionTrialCandidate(item,pkg),pkg,current,
+    const staged=await tryCompanionSlotUpdate({link:session.link,device:session.device,candidate:companionTrialCandidate(item,pkg),pkg,current,bluetooth:true,
       beforeFinish:async trialImageHash=>{
         trialDraft={...wirelessDraftFor('bluetooth',item,session.device,'unconfirmed',digest),backupSaved:!!session.backup,trialImageHash};
         await rememberWirelessUpdate(trialDraft,bytes,session.backup?.archive);
@@ -1677,9 +1724,9 @@ async function updateOverSecureBluetooth() {
     'FLASH BLUETOOTH',{detailLines:true,primaryAction:true});
   if (!approved) return;
   if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Review the update again.');
-  await withFlashProgress(pkg.name,'Connecting to the Bluetooth bootloader…',async () => {
+  await withFlashProgress(pkg.name,'Connecting to the Bluetooth bootloader…',async recordBytes => {
     $('flash-progress-warning').textContent = 'Keep this page open and the radio powered until the Bluetooth transfer finishes.';
-    await uploadSecureDfu(device,{...packet,onProgress:progress});
+    await uploadSecureDfu(device,{...packet,onProgress:progress,onBytesConfirmed:recordBytes});
   },{completionAdvice:'The Bluetooth bootloader accepted the application. Reconnect to the running radio to check its version.',
     failureAdvice:`If ${target.deviceName} is still available, close this window and select that same bootloader again to resume. If the radio has restarted into the app, use Connect via Bluetooth to check its installed version.`});
   const draft=prepared||wirelessDraftFor('bluetooth',item,appDevice,'transferred',digest);
