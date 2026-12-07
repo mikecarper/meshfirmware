@@ -1,30 +1,4 @@
-import {activeOta,crc32,fail} from './firmware.js';
-
-export const otaSectorBytes=4096;
-
-export function otaSlotAUpdate(parts,data,slotA){
-  const sectors=[0,otaSectorBytes].map(offset=>{
-    const view=new DataView(data.buffer,data.byteOffset+offset,32);
-    const sequence=view.getUint32(0,true),state=view.getUint32(24,true);
-    const valid=sequence!==0xffffffff&&state!==3&&state!==4&&view.getUint32(28,true)===crc32(data.subarray(offset,offset+4),0xffffffff);
-    return {offset,sequence:valid?sequence:0};
-  });
-  const slots=parts.filter(part=>part.type===0&&part.subtype>=0x10&&part.subtype<=0x1f).length;
-  const active=sectors[1].sequence>sectors[0].sequence?sectors[1]:sectors[0];
-  if(activeOta(parts,data,{allowUnknown:true})===slotA&&(!active.sequence||(active.sequence-1)%slots===0))return null;
-  const offset=active.sequence?otaSectorBytes-active.offset:0;
-  const sequence=Math.ceil(active.sequence/slots)*slots+1;
-  if(sequence>=0xffffffff)fail('OTA boot metadata has no higher sequence available for slot A.');
-  // Keep the previously selected sector intact until the new entry is verified.
-  const bytes=new Uint8Array(otaSectorBytes).fill(255),view=new DataView(bytes.buffer);
-  view.setUint32(0,sequence,true);
-  view.setUint32(24,2,true); // ESP_OTA_IMG_VALID for a verified serial write.
-  view.setUint32(28,crc32(bytes.subarray(0,4),0xffffffff),true);
-  const updated=data.slice();
-  updated.set(bytes,offset);
-  if(activeOta(parts,updated)!==slotA)fail('The inspected OTA metadata cannot safely select slot A.');
-  return {offset,bytes};
-}
+import {fail} from './firmware.js';
 
 const choices=new Set(['a','b','both']);
 const address=value=>'0x'+value.toString(16);
@@ -40,7 +14,7 @@ export function espSlotChoices(pkg,plan){
   const apps=parts.filter(part=>part?.type===0),a=apps.find(part=>part.subtype===0x10),b=apps.find(part=>part.subtype===0x11);
   // A write-order convention is not evidence of the board's boot selection.
   // Preserve an explicit unknown rather than guessing from the last address.
-  const bootAddress=plan?.bootSlotA??(Number.isSafeInteger(plan?.slotBootAddress)?plan.slotBootAddress:Number.isSafeInteger(plan?.active_offset)?plan.active_offset:null);
+  const bootAddress=Number.isSafeInteger(plan?.slotBootAddress)?plan.slotBootAddress:Number.isSafeInteger(plan?.active_offset)?plan.active_offset:null;
   const bootKnown=bootAddress!==null;
   let reason='',canSelect=true;
   if(pkg?.architecture!=='esp32'||!plan){canSelect=false;reason='Slot selection is available only for an inspected ESP32 application.';}
@@ -59,8 +33,7 @@ export function espSlotChoices(pkg,plan){
   const bothLabel=canSelect?'Both slots':selected==='both'?'Required targets (fixed)':'Both slots (unavailable)';
   const options=['both','a','b'].map(value=>immutable({value,label:value==='both'?bothLabel:`Slot ${value.toUpperCase()}${targets[value].length?` · ${address(targets[value][0])}`:''}`,addresses:immutable(targets[value]),available:canSelect||value===selected,writesBootSlot:writesBootSlot(value)}));
   const selectedAddresses=selected==='both'?[...all]:[...targets[selected]];
-  const bootNote=plan?.bootSlotA===undefined?'Boot selection stays as it is.':'The board is set to boot from A after flashing.';
-  return immutable({visible:pkg?.architecture==='esp32',selected,canSelect,reason:reason||bootNote,bootAddress,bootKnown,writesBootSlot:writesBootSlot(selected),selectedAddresses:immutable(selectedAddresses),options:immutable(options)});
+  return immutable({visible:pkg?.architecture==='esp32',selected,canSelect,reason:reason||'A is ota_0; B is ota_1. Boot selection is not changed.',bootAddress,bootKnown,writesBootSlot:writesBootSlot(selected),selectedAddresses:immutable(selectedAddresses),options:immutable(options)});
 }
 
 // This only narrows a previously inspected ordinary app plan. The session

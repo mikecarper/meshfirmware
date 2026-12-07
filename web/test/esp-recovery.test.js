@@ -22,18 +22,18 @@ function session(memory=new Uint8Array(4<<20).fill(255),{failWrite=false,failEra
 function ordinary(){const memory=new Uint8Array(4<<20).fill(255);memory.set(table(),0x8000);return memory;}
 async function interrupted(pkg,options={}){const fixture=session(pkg.merged?undefined:ordinary(),{failWrite:true,...options});await fixture.s.prepare(pkg,pkg.expert?{expertOffset:0}:{});let error;try{await fixture.s.flash(pkg,()=>{},{allowRevisionMismatch:true});}catch(e){error=e;}assert.ok(error?.recovery);await assert.rejects(fixture.s.finish(false),/verified/);assert.equal(fixture.signals.length,0);return {...fixture,recovery:JSON.parse(JSON.stringify(error.recovery))};}
 
-test('interrupted updates resume as independently verified 16 KiB operations, in slot A, without reset or erase',async()=>{
+test('interrupted updates resume as independently verified 16 KiB operations, inactive slot first, without reset or erase',async()=>{
   const pkg=inspectFirmware('app.bin',image()),first=await interrupted(pkg),retry=session(first.memory),plan=await retry.s.prepare(pkg,{recovery:first.recovery});assert.equal(plan.chunkedRecovery,true);validateEspWriteRecovery(first.recovery);
   await assert.rejects(retry.s.flash(pkg,()=>{}),/RETRY IN CHUNKS/);assert.equal(retry.calls.length,0);
   await retry.s.flash(pkg,()=>{},{chunkedRecovery:true});assert.ok(retry.securityReads>0);assert.equal(retry.signals.length,0);
-  assert.deepEqual(retry.calls.map(c=>c.fileArray[0].address),[0x14000,0x18000]);
-  assert.ok(retry.calls.every(c=>c.eraseAll===false&&c.fileArray[0].data.length<=16384));assert.equal(md5hex(retry.memory.subarray(0x10000,0x1b000)),md5hex(pkg.payload));assert.equal(md5hex(retry.memory.subarray(0x110000,0x11b000)),md5hex(new Uint8Array(pkg.payload.length).fill(255)));
+  assert.deepEqual(retry.calls.map(c=>c.fileArray[0].address),[0x114000,0x118000,0x10000,0x14000,0x18000]);
+  assert.ok(retry.calls.every(c=>c.eraseAll===false&&c.fileArray[0].data.length<=16384));assert.equal(md5hex(retry.memory.subarray(0x10000,0x1b000)),md5hex(pkg.payload));assert.equal(md5hex(retry.memory.subarray(0x110000,0x11b000)),md5hex(pkg.payload));
   await retry.s.finish(false);assert.equal(retry.signals.length,2);await assert.rejects(retry.s.finish(false),/once/);
 });
 
 test('recovery binds the exact chip, image, layout, segment ordering and explicit no-reset session',async()=>{
   const pkg=inspectFirmware('app.bin',image()),first=await interrupted(pkg);
-  for(const change of [r=>r.mac='11:22:33:44:55:66',r=>r.sha256='0'.repeat(64),r=>r.stage='bridge',r=>r.bootSlotA=0x110000,r=>r.segments[0].address+=4096,r=>r.partitionHash='0'.repeat(64),r=>r.revisionProof='0'.repeat(64)]){
+  for(const change of [r=>r.mac='11:22:33:44:55:66',r=>r.sha256='0'.repeat(64),r=>r.stage='bridge',r=>r.segments.reverse(),r=>r.segments[0].address+=4096,r=>r.partitionHash='0'.repeat(64),r=>r.revisionProof='0'.repeat(64)]){
     const retry=session(first.memory),record=structuredClone(first.recovery);change(record);await assert.rejects(retry.s.prepare(pkg,{recovery:record}));assert.equal(retry.calls.length,0);
   }
   const resetting=session(first.memory);resetting.s.connectMode='default_reset';await assert.rejects(resetting.s.prepare(pkg,{recovery:first.recovery}),/no-reset/);
@@ -66,7 +66,7 @@ test('a legacy merged retry with a second-slot mirror is refused without writing
 test('every interrupted chunk retry stops for a new explicit session, bounded to three recovery rounds',async()=>{
   const pkg=inspectFirmware('app.bin',image()),first=await interrupted(pkg);let recovery=first.recovery;
   for(let attempt=1;attempt<=3;attempt++){
-    const retry=session(first.memory,{failWrite:true});retry.s.loader.flashMd5sum=async()=> '0'.repeat(32);await retry.s.prepare(pkg,{recovery});let error;try{await retry.s.flash(pkg,()=>{},{chunkedRecovery:true});}catch(e){error=e;}assert.equal(error.recovery.attempts,attempt);assert.equal(retry.calls.length,1);assert.equal(retry.signals.length,0);recovery=JSON.parse(JSON.stringify(error.recovery));
+    const retry=session(first.memory,{failWrite:true});await retry.s.prepare(pkg,{recovery});let error;try{await retry.s.flash(pkg,()=>{},{chunkedRecovery:true});}catch(e){error=e;}assert.equal(error.recovery.attempts,attempt);assert.equal(retry.calls.length,1);assert.equal(retry.signals.length,0);recovery=JSON.parse(JSON.stringify(error.recovery));
   }
   const exhausted=session(first.memory);await assert.rejects(exhausted.s.prepare(pkg,{recovery}),/Three interrupted/);assert.equal(exhausted.calls.length,0);
 });

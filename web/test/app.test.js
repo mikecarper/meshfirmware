@@ -174,7 +174,6 @@ async function espSlotWorkbench({selection='both',boot=0x210000}={}){
   ui.context.openSlots=()=>ui.evaluate('flashSlotControls(state.pkg,state.plan,state.radioDefaults?.postFlashPlan)');
   return ui;
 }
-function pickModalSlot(ui,value){for(const choice of ['a','b'])ui.elements.get('confirm-esp-slot-'+choice).checked=choice===value;ui.elements.get('confirm-esp-slot-'+value).onchange();}
 function closeConfirm(ui,value='confirm'){const dialog=ui.elements.get('confirm-dialog');dialog.returnValue=value;dialog.emit('close');}
 
 test('nRF DFU acknowledgement failures display recovery guidance without resetting or changing recovery state',async()=>{
@@ -270,104 +269,77 @@ test('DFU evidence blocks settings and never reopens the same port for backup',a
   assert.deepEqual(ui.calls,[]);
 });
 
-test('ESP32 final modal defaults to A with a collapsed option to write B',async()=>{
-  for(const boot of [0x10000,0x210000]){
-    const ui=await espSlotWorkbench({boot});ui.evaluate('state.plan.bootSlotA=0x10000');ui.context.slotControls=ui.context.openSlots();
-    const pending=ui.evaluate('confirm("Write this firmware?","file","warning","FLASH",{espSlots:slotControls})');
-    assert.equal(ui.elements.get('confirm-esp-slots').hidden,false);assert.equal(ui.elements.get('confirm-esp-slot-options').open,false);
-    assert.equal(ui.elements.get('confirm-esp-slot-a').checked,true);assert.equal(ui.elements.get('confirm-esp-slot-heading').textContent,'Flash slot A');
-    pickModalSlot(ui,'b');assert.match(ui.elements.get('confirm-esp-slot-summary').textContent,/boot existing firmware in A/);
-    assert.equal(ui.elements.get('confirm-esp-slot-heading').textContent,'Flash slot B');
-    assert.equal(ui.evaluate('state.plan.slotSelection'),'both');assert.equal(ui.context.slotControls.selection,'a');
-    closeConfirm(ui);assert.equal(await pending,true);assert.equal(ui.context.slotControls.selection,'b');assert.equal(ui.elements.get('confirm-esp-slots').hidden,true);assert.deepEqual(ui.calls,[]);
+test('automatic ESP32 USB flashing prefers the currently boot-selected slot',async()=>{
+  for(const [boot,selection] of [[0x10000,'a'],[0x210000,'b'],[null,'a']]){
+    const ui=await espSlotWorkbench({boot});
+    assert.equal(ui.context.openSlots().selection,selection);
+    assert.deepEqual(ui.calls,[]);
   }
 });
 
-test('ESP32 final modal defaults to slot A when the boot slot cannot be established',async()=>{
-  const ui=await espSlotWorkbench();ui.evaluate('delete state.plan.slotBootAddress;delete state.plan.active_offset');ui.context.slotControls=ui.context.openSlots();
-  const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');
-  assert.equal(ui.elements.get('confirm-esp-slots').hidden,false);assert.equal(ui.elements.get('confirm-esp-slot-a').checked,true);
-  assert.match(ui.elements.get('confirm-esp-slot-reason').textContent,/unknown|not (?:known|verified)|(?:cannot|could not) (?:be )?(?:identified|determined)/i);
-  closeConfirm(ui,'cancel');assert.equal(await pending,false);assert.deepEqual(ui.calls,[]);
-});
-
-test('cancel, stale scope and forged radio combinations cannot approve a slot change',async()=>{
-  for(const outcome of ['cancel','generation','image','plan','multiple','none']){
-    const ui=await espSlotWorkbench();ui.context.slotControls=ui.context.openSlots();const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');pickModalSlot(ui,'b');
-    if(outcome==='generation')ui.evaluate('state.generation++');if(outcome==='image')ui.evaluate('state.pkg={...state.pkg}');if(outcome==='plan')ui.evaluate('state.plan={...state.plan}');
-    if(outcome==='multiple')ui.elements.get('confirm-esp-slot-a').checked=true;if(outcome==='none')ui.elements.get('confirm-esp-slot-b').checked=false;
-    closeConfirm(ui,outcome==='cancel'?'cancel':'confirm');assert.equal(await pending,false,outcome);assert.equal(ui.context.slotControls.selection,'a',outcome);assert.deepEqual(ui.calls,[]);
+test('the Advanced ESP32 slot override appears for an application update',async()=>{
+  const ui=await espSlotWorkbench();
+  ui.evaluate('controls()');
+  assert.equal(ui.elements.get('esp-write-slot-setting').hidden,false);
+  for(const pkg of [{architecture:'esp32',merged:true},{architecture:'esp32',expert:true},{architecture:'nrf52'}]){
+    ui.context.ineligible={...ui.context.pkg,...pkg};
+    ui.evaluate('state.pkg=ineligible;controls();');
+    assert.equal(ui.elements.get('esp-write-slot-setting').hidden,true);
   }
 });
 
-test('slot controls reset for each ordinary final approval and stay hidden in unrelated confirmations',async()=>{
-  const ui=await espSlotWorkbench({selection:'a'});ui.context.slotControls=ui.context.openSlots();assert.equal(ui.context.slotControls.selection,'a');
-  const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');assert.equal(ui.elements.get('confirm-esp-slot-a').checked,true);closeConfirm(ui,'cancel');await pending;
-  const other=ui.evaluate('confirm("Board warning","file","warning","FLASH UNVERIFIED BOARD")');assert.equal(ui.elements.get('confirm-esp-slots').hidden,true);closeConfirm(ui,'cancel');await other;
-  ui.evaluate('state.pkg={...state.pkg,architecture:"nrf52"}');assert.equal(ui.context.openSlots(),null);assert.deepEqual(ui.calls,[]);
-});
-
-test('merged install confirmation hides the application slot controls',async()=>{
-  const ui=await espSlotWorkbench();ui.evaluate('state.pkg={...state.pkg,merged:true};state.plan.merged=true');
-  ui.context.slotControls=ui.context.openSlots();assert.equal(ui.context.slotControls,null);
-  const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');assert.equal(ui.elements.get('confirm-esp-slots').hidden,true);closeConfirm(ui);assert.equal(await pending,true);assert.deepEqual(ui.calls,[]);
-});
-
-test('migration and interrupted writes retain their fixed approved targets',async()=>{
-  for(const locked of ['migration','approval','recovery','verified']){
-    const ui=await espSlotWorkbench({selection:locked==='recovery'?'a':'both'});
-    if(locked==='migration')ui.evaluate('state.migration={mac:"test"}');if(locked==='approval')ui.evaluate('state.migrationApproval={}');if(locked==='recovery')ui.evaluate('state.espRecovery={};state.plan.chunkedRecovery=true');if(locked==='verified')ui.evaluate('state.plan.verified=true');
-    ui.context.slotControls=ui.context.openSlots();assert.equal(ui.context.slotControls.canSelect,false,locked);const expected=locked==='recovery'?'a':'both';assert.equal(ui.context.slotControls.selection,expected,locked);
-    const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');assert.equal(ui.elements.get('confirm-esp-slots').hidden,true);closeConfirm(ui);assert.equal(await pending,true,locked);assert.deepEqual(ui.calls,[]);
+test('the normal ESP32 approval uses the boot slot or a preselected Advanced override',async()=>{
+  for(const [requested,selection] of [['auto','b'],['a','a'],['b','b'],['both','both']]){
+    const ui=await espSlotWorkbench();
+    ui.elements.get('esp-write-slot').value=requested;
+    ui.context.confirm=async(title,detail,_warning,_action,options)=>{
+      assert.equal(title,'Write this firmware?');assert.equal(options,undefined);
+      assert.equal(detail.includes('ESP32 application slot'),requested!=='auto');
+      ui.calls.push('approve');return true;
+    };
+    ui.evaluate('state.esp={}');
+    ui.evaluate('state.esp').selectSlots=async(pkg,choice)=>{
+      ui.calls.push('select:'+choice);return selectEspWriteSlots(pkg,ui.evaluate('state.plan'),choice);
+    };
+    ui.evaluate('state.esp').flash=async()=>{ui.calls.push('write');assert.equal(ui.evaluate('state.plan.slotSelection'),selection);};
+    await ui.evaluate('flashPreparedFirmware()');
+    assert.deepEqual(ui.calls,selection==='both'?['approve','write']:['approve','select:'+selection,'write']);
+    assert.equal(!!ui.evaluate('state.verification'),selection!=='a');
+    assert.equal(ui.elements.get('esp-write-slot').value,'auto');
+    if(selection==='a')assert.match(ui.elements.get('flash-progress-advice').textContent,/Only slot A.*boot.*not changed/i);
   }
 });
 
-test('queued post-flash settings prevent approving an inactive-only write, even with a forged checked input',async()=>{
-  const ui=await espSlotWorkbench();ui.evaluate('state.plan.bootSlotA=0x10000;state.radioDefaults={postFlashPlan:{mediaMesh:{preset:"off"}}}');ui.context.slotControls=ui.context.openSlots();
-  const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');assert.equal(ui.elements.get('confirm-esp-slot-a').disabled,false);assert.equal(ui.elements.get('confirm-esp-slot-b').disabled,true);assert.match(ui.elements.get('confirm-esp-slot-reason').textContent,/Queued USB settings/);
-  pickModalSlot(ui,'b');closeConfirm(ui);assert.equal(await pending,false);assert.equal(ui.context.slotControls.selection,'a');assert.deepEqual(ui.calls,[]);
-});
-
-test('unknown boot slot prevents queued settings from being approved for any target',async()=>{
-  const ui=await espSlotWorkbench();ui.evaluate('delete state.plan.slotBootAddress;delete state.plan.active_offset;state.radioDefaults={postFlashPlan:{mediaMesh:{preset:"off"}}}');ui.context.slotControls=ui.context.openSlots();
-  const pending=ui.evaluate('confirm("Write","file","warning","FLASH",{espSlots:slotControls})');
-  for(const value of ['a','b'])assert.equal(ui.elements.get('confirm-esp-slot-'+value).disabled,true,value);
-  closeConfirm(ui);assert.equal(await pending,false);assert.deepEqual(ui.calls,[]);
-});
-
-test('final ESP32 approval reseals the chosen slot before writing and queues startup only for boot-slot writes',async()=>{
-  for(const selection of ['a','b']){
-    const ui=await espSlotWorkbench();ui.evaluate('state.plan.bootSlotA=0x10000');ui.context.confirm=async(title,_detail,_warning,_action,options)=>{assert.equal(title,'Write this firmware?');assert.ok(options.espSlots);options.espSlots.selection=selection;ui.calls.push('approve');return true;};
-    ui.evaluate('state.esp={selectSlots:async()=>{throw Error("replace")},flash:async()=>{}}');
-    ui.evaluate('state.esp').selectSlots=async(pkg,choice)=>{ui.calls.push('select:'+choice);return selectEspWriteSlots(pkg,ui.evaluate('state.plan'),choice);};
-    ui.evaluate('state.esp').flash=async()=>{ui.calls.push('write');assert.deepEqual(Array.from(ui.evaluate('state.plan.addresses')),selection==='a'?[0x10000]:[0x210000]);assert.equal(ui.evaluate('state.plan.port'),ui.port);};
-    await ui.evaluate('flashPreparedFirmware()');assert.deepEqual(ui.calls,['approve','select:'+selection,'write']);
-    assert.equal(ui.evaluate('state.plan.written'),true);assert.equal(!!ui.evaluate('state.verification'),selection==='a');assert.equal(ui.elements.get('flash-progress-dialog').open,true);
-    if(selection==='b')assert.match(ui.elements.get('flash-progress-advice').textContent,/Slot B was written.*boot.*slot A/i);
+test('an Advanced slot override cannot bypass queued settings, migration or exact recovery',async()=>{
+  for(const constraint of ['settings','migration','recovery']){
+    const ui=await espSlotWorkbench({selection:constraint==='recovery'?'b':'both'});
+    ui.elements.get('esp-write-slot').value='a';
+    if(constraint==='settings')ui.evaluate('state.radioDefaults={postFlashPlan:{mediaMesh:{preset:"off"}}}');
+    if(constraint==='migration')ui.evaluate('state.migration={mac:"test"}');
+    if(constraint==='recovery'){
+      ui.evaluate('state.plan.chunkedRecovery=true;state.espRecovery={};');
+      assert.equal(ui.context.openSlots().selection,'b');
+      continue;
+    }
+    ui.context.confirm=async()=>{throw Error('Approval should not be shown for the incompatible choice');};
+    await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/Queued USB settings|cannot use the selected slot/);
+    assert.equal(ui.elements.get('advanced-options').open,true);
+    assert.deepEqual(ui.calls,[]);
   }
 });
 
-test('unknown boot defaults to slot A without claiming startup verification',async()=>{
-  const ui=await espSlotWorkbench();ui.evaluate('delete state.plan.slotBootAddress;delete state.plan.active_offset;state.plan.parts[0].offset=0x310000;state.plan.parts[1].offset=0x610000;state.plan.addresses=[0x610000,0x310000]');
-  ui.context.confirm=async(_title,_detail,_warning,_action,options)=>{assert.equal(options.espSlots.selection,'a');return true;};
-  ui.evaluate('state.esp={}');ui.evaluate('state.esp').selectSlots=async(pkg,choice)=>selectEspWriteSlots(pkg,ui.evaluate('state.plan'),choice);
-  ui.evaluate('state.esp').flash=async()=>{assert.deepEqual(Array.from(ui.evaluate('state.plan.addresses')),[0x310000]);assert.equal(ui.evaluate('state.plan.writesBootSlot'),null);};
-  await ui.evaluate('flashPreparedFirmware()');assert.equal(ui.evaluate('state.verification'),null);assert.match(ui.elements.get('flash-progress-advice').textContent,/boot-selected slot could not be determined.*startup.*unverified/i);
-});
-
-test('forged approval cannot write unknown boot targets while USB settings are queued',async()=>{
-  for(const [initial,selection] of [['both','a'],['both','b'],['both','both'],['a','a']]){
-    const ui=await espSlotWorkbench({selection:initial});ui.evaluate('delete state.plan.slotBootAddress;delete state.plan.active_offset;state.radioDefaults={postFlashPlan:{mediaMesh:{preset:"off"}}}');
-    ui.context.confirm=async(_title,_detail,_warning,_action,options)=>{options.espSlots.selection=selection;return true;};
-    ui.evaluate('state.esp={}');ui.evaluate('state.esp').selectSlots=async()=>{ui.calls.push('select');throw Error('unexpected selection')};ui.evaluate('state.esp').flash=async()=>ui.calls.push('write');
-    await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/slot choice|boot.selected|unknown.boot|queued.*settings/i,`${initial}->${selection}`);assert.equal(ui.calls.includes('write'),false,`${initial}->${selection}`);
-  }
+test('a slot preference changed while the review is open requires a fresh confirmation',async()=>{
+  const ui=await espSlotWorkbench();ui.elements.get('esp-write-slot').value='b';
+  ui.context.confirm=async()=>{ui.elements.get('esp-write-slot').value='a';return true;};
+  await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/slot changed during confirmation/);
+  assert.deepEqual(ui.calls,[]);
 });
 
 test('backend slot-reselection failures or changed context never reach a write',async()=>{
   for(const outcome of ['failure','generation','session','settings']){
-    const ui=await espSlotWorkbench();ui.context.confirm=async(_title,_detail,_warning,_action,options)=>{options.espSlots.selection='a';if(outcome==='settings')ui.evaluate('state.radioDefaults={postFlashPlan:{mediaMesh:{preset:"off"}}}');return true;};
-    ui.evaluate('state.esp={}');ui.evaluate('state.esp').selectSlots=async()=>{ui.calls.push('select');if(outcome==='failure')throw Error('Identity changed');if(outcome==='generation')ui.evaluate('state.generation++');if(outcome==='session')ui.evaluate('state.esp={}');return selectEspWriteSlots(ui.context.pkg,ui.evaluate('state.plan'),'a');};
+    const ui=await espSlotWorkbench();ui.elements.get('esp-write-slot').value='a';
+    ui.context.confirm=async()=>{if(outcome==='settings')ui.evaluate('state.radioDefaults={postFlashPlan:{mediaMesh:{preset:"off"}}}');return true;};
+    ui.evaluate('state.esp={}');ui.evaluate('state.esp').selectSlots=async(pkg,choice)=>{ui.calls.push('select');if(outcome==='failure')throw Error('Identity changed');if(outcome==='generation')ui.evaluate('state.generation++');if(outcome==='session')ui.evaluate('state.esp={}');return selectEspWriteSlots(ui.context.pkg,ui.evaluate('state.plan'),choice);};
     ui.evaluate('state.esp').flash=async()=>ui.calls.push('write');await assert.rejects(ui.evaluate('flashPreparedFirmware()'),/Identity changed|evidence changed|session changed|settings changed/);assert.equal(ui.calls.includes('write'),false,outcome);
   }
 });

@@ -224,9 +224,11 @@ test('operation confirmation keeps warnings and explicit action buttons without 
   for(const id of ['confirm-title','confirm-detail','confirm-warning'])assert.ok(inside(get(id),form),`#${id} remains visible in the confirmation form`);
   assert.ok(hasClass(get('confirm-warning'),'notice'),'Warnings must remain prominent');
   const fields=nodes.filter(node=>inside(node,form)&&['input','textarea','select'].includes(node.tag));
-  assert.equal(fields.length,2);assert.ok(fields.every(node=>node.tag==='input'&&node.attrs.type==='radio'&&node.attrs.name==='confirm-esp-slot'),'Only the optional ESP32 slot radios may be fields; no confirmation requires typing');
-  const slots=get('confirm-esp-slots');assert.equal(slots.tag,'fieldset');assert.ok(has(slots,'hidden'));assert.ok(inside(slots,form));assert.ok(fields.every(node=>inside(node,slots)));
-  assert.equal(get('confirm-esp-slot-b').attrs.value,'b');assert.ok(has(get('confirm-esp-slot-a'),'checked'));assert.equal(get('confirm-esp-slot-options').tag,'details');assert.ok(!has(get('confirm-esp-slot-options'),'open'));assert.equal(get('confirm-esp-slot-summary').attrs['aria-live'],'polite');
+  assert.equal(fields.length,0,'The confirmation dialog has no slot choices or text fields');
+  const slots=get('esp-write-slot'),setting=get('esp-write-slot-setting');
+  assert.equal(slots.tag,'select');assert.ok(inside(slots,setting));assert.ok(has(setting,'hidden'));
+  assert.ok(inside(setting,get('advanced-options')));assert.ok(!inside(slots,form));
+  assert.ok(nodes.some(node=>inside(node,slots)&&node.attrs.value==='auto'&&has(node,'selected')));
   for(const id of ['confirm-token-fields','token-label','confirm-token'])assert.ok(!byId.has(id),`Obsolete #${id} must not remain in the document`);
   const buttons=nodes.filter(node=>inside(node,form)&&node.tag==='button');assert.equal(buttons.length,2);
   const cancel=buttons.find(node=>node.attrs.value==='cancel');assert.ok(cancel);assert.match(html.slice(cancel.start).split('</button>')[0],/>Cancel$/);

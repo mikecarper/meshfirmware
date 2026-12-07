@@ -829,6 +829,7 @@ async function startNewRadio(){
   // leave the current workflow intact, and must never clear recovery records.
   localStorage.removeItem(key);if(localStorage.getItem(key))fail('The previous verification reminder could not be cleared. The current workflow was retained.');
   const provider=state.manualSelections.provider;
+  $('esp-write-slot').value='auto';
   state.mergedPreserve=null;state.mergedCompanionRestore=null;
   state.bluetooth?.link.close();state.bluetooth=null;$('bluetooth-status').textContent='';
   state.radioFailure=null;
@@ -955,6 +956,8 @@ function controls() {
   $('quit-backup-dfu').hidden=!canQuitDfuForBackup();
   syncSelectionLink();
   updateFirmwareInspection();
+  const artifact=$('artifact').value,espImage=state.pkg||(artifact?state.items[Number(artifact)]:null);
+  $('esp-write-slot-setting').hidden=espImage?.architecture!=='esp32'||!!(espImage.merged||espImage.expert)||state.installMode!=='update';
   const custom=$('provider').value==='Custom';$('artifact-field').hidden=custom;
   $('role').disabled ||= custom;$('version').disabled ||= custom;
   updateBootloaderInfoPanel();
@@ -1199,53 +1202,26 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
 function inactiveEspSlotAdvice(plan=state.plan){
   if(plan?.writesBootSlot===null)return `The boot-selected slot could not be determined. ${plan.slotSelection==='both'?'Both slots were':`Slot ${String(plan.slotSelection||'').toUpperCase()} was`} written, but the running application and startup are unverified. No post-flash settings will be sent.`;
   if(plan?.writesBootSlot!==false)return '';
-  if(plan.bootSlotA!==undefined)return 'Slot B was written and verified. The board is set to boot its existing firmware in slot A.';
   return `Only slot ${String(plan.slotSelection||'').toUpperCase()} was written. OTA boot selection was not changed; the other slot remains selected for boot. The newly written firmware's startup is not verified, and no post-flash settings are sent to the old application.`;
 }
-function flashSlotControls(pkg,plan,settingsPlan){
+function flashSlotControls(pkg,plan,settingsPlan,requested=$('esp-write-slot').value||'auto'){
   if(pkg?.architecture!=='esp32'||pkg.merged||plan?.merged)return null;
   const choices=espSlotChoices(pkg,plan),fixed=!!(state.migrationApproval||state.migration||state.espRecovery||plan.needed||plan.verified||plan.chunkedRecovery);
-  return {...choices,canSelect:choices.canSelect&&!fixed,selection:choices.canSelect&&!fixed?'a':choices.selected,bootSlotA:plan.bootSlotA!==undefined,
-    reason:[choices.reason,choices.canSelect||choices.selected!=='both'?'Single-slot startup verification needs firmware support for get boot.slot; otherwise only the transfer is verified.':'',settingsPlan?'Queued USB settings require writing and verifying the boot-selected slot; an inactive-only or unknown-boot write is unavailable.':''].filter(Boolean).join(' '),
-    options:choices.options.map(option=>({...option,available:option.available&&(fixed||!choices.canSelect||option.value!=='both')&&!(settingsPlan&&option.writesBootSlot!==true)}))};
+  const bootChoice=choices.options.find(option=>option.value!=='both'&&option.addresses.includes(choices.bootAddress));
+  const canSelect=choices.canSelect&&!fixed;
+  const preferred=canSelect?(bootChoice?.value||'a'):choices.selected;
+  return {...choices,canSelect,selection:requested==='auto'||plan.chunkedRecovery?preferred:requested,
+    options:choices.options.map(option=>({...option,available:option.available&&!(settingsPlan&&option.writesBootSlot!==true)}))};
 }
-function confirmSlotSelection(context){
-  if(!context.canSelect)return context.options.find(option=>option.value===context.selection&&option.available)?.value||null;
-  const selected=['a','b'].filter(value=>$('confirm-esp-slot-'+value).checked);
-  if(selected.length!==1)return null;
-  const choice=selected[0],option=context.options.find(option=>option.value===choice);
-  return option?.available?choice:null;
-}
-function renderConfirmSlots(context){
-  const field=$('confirm-esp-slots'),details=$('confirm-esp-slot-options');
-  field.hidden=!context?.canSelect;details.open=false;
-  for(const value of ['a','b']){
-    const input=$('confirm-esp-slot-'+value),option=context?.options.find(option=>option.value===value);
-    input.checked=value===(context?.selection||'both');input.disabled=!context?.canSelect||!option?.available;
-    $('confirm-esp-slot-'+value+'-label').textContent=option?.label||`Slot ${value.toUpperCase()}`;
-    input.onchange=()=>{
-      const choice=context&&confirmSlotSelection(context),selected=context?.options.find(option=>option.value===choice);
-      if(!selected)return;
-      $('confirm-esp-slot-heading').textContent=`Flash slot ${choice.toUpperCase()}`;
-      const addresses=selected.addresses.map(offset=>'0x'+offset.toString(16)).join(', ');
-      const boot=context.bootSlotA?(choice==='b'?'The board will boot existing firmware in A.':'The board will boot the updated firmware in A.'):context.reason;
-      $('confirm-esp-slot-summary').textContent=`Write address ${addresses}. ${boot}`;
-    };
-  }
-  $('confirm-esp-slot-reason').textContent=context?.reason||'';
-  $('confirm-esp-slot-summary').textContent='';
-  if(context?.canSelect)$('confirm-esp-slot-'+context.selection).onchange();
-}
-function confirm(title, detail, warning, action, {espSlots=null,detailLines=false,primaryAction=false}={}) {
+function confirm(title, detail, warning, action, {detailLines=false,primaryAction=false}={}) {
   const port=state.port,generation=state.generation,pkg=state.pkg,plan=state.plan,installMode=state.installMode;
   $('confirm-title').textContent = title; $('confirm-detail').textContent = detail; $('confirm-detail').classList.toggle('confirm-detail-lines',detailLines); $('confirm-warning').textContent = warning;
   $('confirm-submit').textContent=confirmationActionLabel(action,pkg,plan);$('confirm-submit').disabled=false;
   const primary=action==='SAME DEVICE'||primaryAction;
   $('confirm-submit').classList.toggle('primary',primary);$('confirm-submit').classList.toggle('danger',!primary);
-  renderConfirmSlots(espSlots);
   const dialog = $('confirm-dialog'); dialog.returnValue = ''; dialog.showModal();
   state.nextDialogAction=$('confirm-submit');updateNextAction();
-  return new Promise(resolve => dialog.addEventListener('close',() => {const selection=espSlots?confirmSlotSelection(espSlots):null;const accepted=dialog.returnValue==='confirm'&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&(action!=='SAME DEVICE'||!!port)&&(!espSlots||!!selection);if(accepted&&espSlots)espSlots.selection=selection;renderConfirmSlots(null);state.nextDialogAction=null;updateNextAction();resolve(accepted);},{once:true}));
+  return new Promise(resolve => dialog.addEventListener('close',() => {const accepted=dialog.returnValue==='confirm'&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&(action!=='SAME DEVICE'||!!port);state.nextDialogAction=null;updateNextAction();resolve(accepted);},{once:true}));
 }
 function download(name, bytes, type = 'application/octet-stream') {
   const url=URL.createObjectURL(new Blob([bytes],{type})),link=document.createElement('a');
@@ -5057,7 +5033,13 @@ async function flashPreparedFirmware() {
     fail('A verified saved backup from this USB Companion is required. Prepare the merged install again.');
   }
   if(mergedBackup&&state.mergedPreserve.applicationBytes)requireExpandedCompanionSlots(plan.parts,state.mergedPreserve.applicationBytes);
-  const slots=flashSlotControls(pkg,plan,settingsPlan);
+  const slotPreference=$('esp-write-slot').value||'auto';
+  const slots=flashSlotControls(pkg,plan,settingsPlan,slotPreference);
+  const slotOption=slots?.options.find(option=>option.value===slots.selection);
+  if(slots&&(!slotOption?.available||(!slots.canSelect&&slots.selection!==slots.selected))){
+    $('advanced-options').open=true;
+    fail(settingsPlan?'Queued USB settings require writing the boot-selected slot. Choose that slot under Advanced options.':'This ESP32 flash plan cannot use the selected slot. Set ESP32 application slot to Automatic under Advanced options.');
+  }
   const assertBoardScope=firmwareWriteScope(pkg,plan);
   const installedSoftDevice=selectedNrfSoftDevice();
   const softDeviceWarnings=[nrfSoftDeviceWarning(pkg,installedSoftDevice),nrfSoftDeviceWarning(plan.erasePkg,installedSoftDevice)].filter(Boolean);
@@ -5088,7 +5070,8 @@ async function flashPreparedFirmware() {
   }
   if(mergedBackup?.snapshotMac!==undefined&&mergedBackup.snapshotMac!==romMac)fail('The downloaded backup belongs to a different chip. Nothing was erased.');
   const token = mergedBackup?'MERGED COMPANION BACKUP':pkg.expert ? `WRITE 0x${plan.addresses[0].toString(16)}` : pkg.destructive||plan.erasePkg ? 'WIPE WITHOUT BACKUP' : 'FLASH';
-  const detail = `${pkg.name}\nSHA-256 ${pkg.sha256}\nBoard check: ${boardCheck.reason}\n${radioDefaultsSummary() ? radioDefaultsSummary()+'\nSource SHA-256 '+state.radioDefaults.sourceSha256+'\n':''}${plan.mac ? 'Verified chip MAC ' + plan.mac : plan.uf2Info || 'Physical board identity is not independently verified.'}${selectedBootloader(pkg)?'\nOur OTAFIX '+selectedBootloader(pkg).version+' · '+selectedBootloader(pkg).profile+'\n'+bootloaderReinstallWarning:''}${plan.erasePkg?'\nERASE FIRST: '+plan.erasePkg.name+'\nSHA-256 '+plan.erasePkg.sha256+'\n'+plan.erasePkg.warnings.join(' '):''}`;
+  const slotDetail=slots?.canSelect&&slotPreference!=='auto'?'\nESP32 application slot · '+slotOption.label:'';
+  const detail = `${pkg.name}\nSHA-256 ${pkg.sha256}\nBoard check: ${boardCheck.reason}\n${radioDefaultsSummary() ? radioDefaultsSummary()+'\nSource SHA-256 '+state.radioDefaults.sourceSha256+'\n':''}${plan.mac ? 'Verified chip MAC ' + plan.mac : plan.uf2Info || 'Physical board identity is not independently verified.'}${slotDetail}${selectedBootloader(pkg)?'\nOur OTAFIX '+selectedBootloader(pkg).version+' · '+selectedBootloader(pkg).profile+'\n'+bootloaderReinstallWarning:''}${plan.erasePkg?'\nERASE FIRST: '+plan.erasePkg.name+'\nSHA-256 '+plan.erasePkg.sha256+'\n'+plan.erasePkg.warnings.join(' '):''}`;
   const providerWarning=wadameshSelected()?(pkg.merged?'Wadamesh TAK standalone installation: this flasher erases the whole chip, including identity, contacts, channels and settings. After startup, configure supported radio/MediaMesh settings in Step 5 or on the device. ':'Wadamesh TAK application update: continue only if this radio already has the matching Wadamesh partition layout. Fitting app slots alone do not prove filesystem compatibility. No Keymind partition expansion or automatic USB settings will run. '):'';
   const bluetoothApproval=state.backupApproved?.sourceFirmware==='meshcore-bluetooth'&&state.backupApproved.port===state.port&&state.backupApproved.sha256===pkg.sha256?state.backupApproved:null;
   const handoffWarning=bluetoothApproval?`Confirm this USB DFU port belongs to the Bluetooth radio (identity ${bluetoothApproval.publicKey.slice(0,12)}). `
@@ -5108,26 +5091,21 @@ async function flashPreparedFirmware() {
   if(!approval&&bridge&&!state.migration&&!plan.requiresRevisionOverride&&!plan.chunkedRecovery){
     const candidate=new MigrationApproval(pkg,plan,{identity:state.device});
     const scope=`${detail}\nUSB bridge SHA-256 ${plan.bridge_sha256}\nExpanded table SHA-256 ${plan.target_table_sha256}\nOne approval: write and verify bridge → run expansion → verify restored settings/layout on the same MAC → write and verify this exact final firmware → restart and check startup.${boardCheck.requiresOverride?'\nBoard compatibility is not established. After a USB reconnect, the board warning must be acknowledged again before the final firmware write.':''}`;
-    if(!await confirm('Expand partitions and finish this firmware update?',scope,backupWarning+[firmwareDowngradeWarning(pkg),...pkg.warnings,...(plan.compatibilityWarnings||[])].filter(Boolean).join(' ')+' The bridge preserves supported identity/settings, not all logs or optional files. Power loss during partition-table replacement can require physical recovery. This approval includes the required restarts, even if automatic finish is off. Keep this tab and power connected. Existing granted USB ports resume automatically; the browser may still require you to choose a new interface. No further Prepare, Flash or Reset presses are needed. Failed checks stop the run without automatic write/reset retries.'+(candidate.identity?.publicKey?'':' No pre-flash public identity is available; final application identity cannot be independently proven.'),'EXPAND AND FLASH',{espSlots:slots}))return;
+    if(!await confirm('Expand partitions and finish this firmware update?',scope,backupWarning+[firmwareDowngradeWarning(pkg),...pkg.warnings,...(plan.compatibilityWarnings||[])].filter(Boolean).join(' ')+' The bridge preserves supported identity/settings, not all logs or optional files. Power loss during partition-table replacement can require physical recovery. This approval includes the required restarts, even if automatic finish is off. Keep this tab and power connected. Existing granted USB ports resume automatically; the browser may still require you to choose a new interface. No further Prepare, Flash or Reset presses are needed. Failed checks stop the run without automatic write/reset retries.'+(candidate.identity?.publicKey?'':' No pre-flash public identity is available; final application identity cannot be independently proven.'),'EXPAND AND FLASH'))return;
     if(plan.generation!==state.generation||plan.port!==state.port)fail('Device disconnected or selection changed during confirmation.');
     state.migrationApproval=approval=candidate;state.approvalPort=state.port;state.approvalResetPort=state.port;controls();
   }else if(!approval){
     if(bridge&&!await confirm('Run USB partition expansion first?',`${plan.board} · ${plan.firmware_version} · ${plan.mac}`,'The verified middle firmware preserves supported identity/settings, not all logs or optional files. Power loss during partition-table replacement can require physical recovery. Keep this tab open and re-select the same chip when asked.','EXPAND PARTITIONS'))return;
     const title=mergedBackup?'Erase, flash and restore this Companion?':handoffWarning&&token==='FLASH'?'Confirm this radio and flash?':'Write this firmware?';
-    if(!await confirm(title,detail,backupWarning+[...softDeviceWarnings,firmwareDowngradeWarning(pkg),...pkg.warnings,...(plan.compatibilityWarnings||[])].filter(Boolean).join(' ')+' Settings backups exclude firmware/bootloader images, stored messages and runtime logs. Keep power connected. Wrong bootloader firmware may require SWD recovery.',token,{espSlots:slots}))return;
+    if(!await confirm(title,detail,backupWarning+[...softDeviceWarnings,firmwareDowngradeWarning(pkg),...pkg.warnings,...(plan.compatibilityWarnings||[])].filter(Boolean).join(' ')+' Settings backups exclude firmware/bootloader images, stored messages and runtime logs. Keep power connected. Wrong bootloader firmware may require SWD recovery.',token))return;
   }
   if (plan.generation !== state.generation || plan.port !== state.port) fail('Device disconnected or selection changed during confirmation.');
   if(mergedBackup&&(state.backupApproved!==mergedBackup||!wantsMergedCompanionBackup()))fail('The approved merged backup changed. Review the update again.');
   assertBoardScope();
   if(selectedNrfSoftDevice()!==installedSoftDevice)fail('SoftDevice information changed during confirmation. Review the operation again.');
   if((state.radioDefaults?.postFlashPlan||null)!==settingsPlan)fail('Post-flash settings changed during confirmation. Review the operation again.');
-  if(slots){
-    const option=slots.options.find(option=>option.value===slots.selection);
-    if(!option?.available||(!slots.canSelect&&slots.selection!==slots.selected)||settingsPlan&&option.writesBootSlot!==true)fail('This slot choice is not available for the approved operation. Review the flash plan again.');
-  }
+  if(slots&&($('esp-write-slot').value||'auto')!==slotPreference)fail('The ESP32 application slot changed during confirmation. Review the flash plan again.');
   if(slots&&slots.selection!==slots.selected){
-    const option=slots.options.find(option=>option.value===slots.selection);
-    if(!slots.canSelect||!option?.available||settingsPlan&&option.writesBootSlot!==true)fail('This slot choice is not available for the approved operation. Review the flash plan again.');
     const session=state.esp;if(!session||typeof session.selectSlots!=='function')fail('A verified ESP32 session is required to select application slots.');
     const selectedPlan=await session.selectSlots(pkg,slots.selection);assertBoardScope();
     if(state.esp!==session)fail('ESP32 session changed during slot selection. No write was authorized.');
@@ -5156,6 +5134,7 @@ async function flashPreparedFirmware() {
     if(state.backupApproved?.sourceMac&&plan.mac!==state.backupApproved.sourceMac)fail('The prepared chip does not match the Ripple backup. No firmware write was performed.');
     const reconnect=mergedBackup?{dfuPort:null}:null;
     await withFlashProgress(bridge?'USB expansion bridge for '+pkg.name:pkg.name,plan.merged?'Erasing and writing ESP32 firmware...':'Preparing ESP32 transfer and readback...',()=>state.esp.flash(pkg,progress,{allowRevisionMismatch,chunkedRecovery:!!plan.chunkedRecovery}),{keepOpen:!bridge,sha256:bridge?null:pkg.sha256,startupAdvice:bridge?'':firstStartupAdvice(pkg),reconnect}); plan.written = true;
+    $('esp-write-slot').value='auto';
     if(approval&&state.migrationApproval===approval){if(bridge)approval.bridgeVerified(pkg,plan);else approval.finalVerified(pkg,plan);}
     state.espRecovery=null;persistEspRecovery();
     if(plan.needed && !plan.verified) {state.migration.phase='written';localStorage.setItem('meshfirmware.pendingMigration',JSON.stringify(state.migration));}
@@ -5296,7 +5275,7 @@ async function finishVerifiedEsp(){
     if(standalone||slotAdvice){
       if(standalone)state.handoff=false;
       clearVerification();state.finishedFirmware={sha256:pkg.sha256,name:pkg.name,...(standalone?{provider:'Wadamesh TAK'}:{}),verified:false,...(slotAdvice?{startupAdvice:slotAdvice}:{})};
-      progress(1,manualReset?resetAdvice:slotAdvice?'Selected slot transfer verified.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');
+      progress(1,manualReset?resetAdvice:slotAdvice?'Selected slot transfer verified; boot selection is unchanged.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');
       notice(manualReset?resetAdvice:(slotAdvice||WADAMESH_STARTUP_NOTICE)+' No MeshCore startup check or settings commands were sent.');return;
     }
     const merged=pendingMergedCompanionRestore();
