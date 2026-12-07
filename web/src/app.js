@@ -1199,38 +1199,42 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
 function inactiveEspSlotAdvice(plan=state.plan){
   if(plan?.writesBootSlot===null)return `The boot-selected slot could not be determined. ${plan.slotSelection==='both'?'Both slots were':`Slot ${String(plan.slotSelection||'').toUpperCase()} was`} written, but the running application and startup are unverified. No post-flash settings will be sent.`;
   if(plan?.writesBootSlot!==false)return '';
+  if(plan.bootSlotA!==undefined)return 'Slot B was written and verified. The board is set to boot its existing firmware in slot A.';
   return `Only slot ${String(plan.slotSelection||'').toUpperCase()} was written. OTA boot selection was not changed; the other slot remains selected for boot. The newly written firmware's startup is not verified, and no post-flash settings are sent to the old application.`;
 }
 function flashSlotControls(pkg,plan,settingsPlan){
   if(pkg?.architecture!=='esp32'||pkg.merged||plan?.merged)return null;
   const choices=espSlotChoices(pkg,plan),fixed=!!(state.migrationApproval||state.migration||state.espRecovery||plan.needed||plan.verified||plan.chunkedRecovery);
-  const bootChoice=choices.options.find(option=>option.value!=='both'&&option.addresses.includes(choices.bootAddress));
-  return {...choices,canSelect:choices.canSelect&&!fixed,selection:choices.canSelect&&!fixed?(bootChoice?.value||'a'):choices.selected,
+  return {...choices,canSelect:choices.canSelect&&!fixed,selection:choices.canSelect&&!fixed?'a':choices.selected,bootSlotA:plan.bootSlotA!==undefined,
     reason:[choices.reason,choices.canSelect||choices.selected!=='both'?'Single-slot startup verification needs firmware support for get boot.slot; otherwise only the transfer is verified.':'',settingsPlan?'Queued USB settings require writing and verifying the boot-selected slot; an inactive-only or unknown-boot write is unavailable.':''].filter(Boolean).join(' '),
-    options:choices.options.map(option=>({...option,available:option.available&&!(settingsPlan&&option.writesBootSlot!==true)}))};
+    options:choices.options.map(option=>({...option,available:option.available&&(fixed||!choices.canSelect||option.value!=='both')&&!(settingsPlan&&option.writesBootSlot!==true)}))};
 }
 function confirmSlotSelection(context){
-  const selected=['a','b','both'].filter(value=>$('confirm-esp-slot-'+value).checked);
+  if(!context.canSelect)return context.options.find(option=>option.value===context.selection&&option.available)?.value||null;
+  const selected=['a','b'].filter(value=>$('confirm-esp-slot-'+value).checked);
   if(selected.length!==1)return null;
   const choice=selected[0],option=context.options.find(option=>option.value===choice);
-  return option?.available&&(context.canSelect||choice===context.selection)?choice:null;
+  return option?.available?choice:null;
 }
 function renderConfirmSlots(context){
-  const field=$('confirm-esp-slots');field.hidden=!context;
-  for(const value of ['a','b','both']){
+  const field=$('confirm-esp-slots'),details=$('confirm-esp-slot-options');
+  field.hidden=!context?.canSelect;details.open=false;
+  for(const value of ['a','b']){
     const input=$('confirm-esp-slot-'+value),option=context?.options.find(option=>option.value===value);
     input.checked=value===(context?.selection||'both');input.disabled=!context?.canSelect||!option?.available;
-    $('confirm-esp-slot-'+value+'-label').textContent=option?.label||(value==='both'?'Both slots':`Slot ${value.toUpperCase()}`);
+    $('confirm-esp-slot-'+value+'-label').textContent=option?.label||`Slot ${value.toUpperCase()}`;
     input.onchange=()=>{
       const choice=context&&confirmSlotSelection(context),selected=context?.options.find(option=>option.value===choice);
       if(!selected)return;
+      $('confirm-esp-slot-heading').textContent=`Flash slot ${choice.toUpperCase()}`;
       const addresses=selected.addresses.map(offset=>'0x'+offset.toString(16)).join(', ');
-      $('confirm-esp-slot-summary').textContent=`Write targets: ${addresses||'the fixed verified plan'}. `+(selected.writesBootSlot===null?'The boot-selected slot is unknown. Startup verification and post-flash settings will not run.':selected.writesBootSlot===false?'Boot selection is unchanged. This does not update the boot-selected application; startup verification and post-flash settings will not run.':'OTA boot selection is unchanged. Each selected write is read back and verified.');
+      const boot=context.bootSlotA?(choice==='b'?'The board will boot existing firmware in A.':'The board will boot the updated firmware in A.'):context.reason;
+      $('confirm-esp-slot-summary').textContent=`Write address ${addresses}. ${boot}`;
     };
   }
   $('confirm-esp-slot-reason').textContent=context?.reason||'';
   $('confirm-esp-slot-summary').textContent='';
-  if(context)$('confirm-esp-slot-'+context.selection).onchange();
+  if(context?.canSelect)$('confirm-esp-slot-'+context.selection).onchange();
 }
 function confirm(title, detail, warning, action, {espSlots=null,detailLines=false,primaryAction=false}={}) {
   const port=state.port,generation=state.generation,pkg=state.pkg,plan=state.plan,installMode=state.installMode;
@@ -5292,7 +5296,7 @@ async function finishVerifiedEsp(){
     if(standalone||slotAdvice){
       if(standalone)state.handoff=false;
       clearVerification();state.finishedFirmware={sha256:pkg.sha256,name:pkg.name,...(standalone?{provider:'Wadamesh TAK'}:{}),verified:false,...(slotAdvice?{startupAdvice:slotAdvice}:{})};
-      progress(1,manualReset?resetAdvice:slotAdvice?'Selected slot transfer verified; boot selection is unchanged.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');
+      progress(1,manualReset?resetAdvice:slotAdvice?'Selected slot transfer verified.':'Wadamesh TAK transfer verified; restart requested. Check the device screen.');
       notice(manualReset?resetAdvice:(slotAdvice||WADAMESH_STARTUP_NOTICE)+' No MeshCore startup check or settings commands were sent.');return;
     }
     const merged=pendingMergedCompanionRestore();

@@ -1,7 +1,7 @@
 import { ESPLoader, Transport, ESPError } from 'esptool-js';
 import { fail, hash, md5hex, partitionTable, activeOta, text, sleep, validateEspImage, words } from './firmware.js';
 import { assessEspCompatibility } from './esp-compatibility.js';
-import {espSlotChoices,selectEspWriteSlots} from './esp-slots.js';
+import {espSlotChoices,otaSectorBytes,otaSlotAUpdate,selectEspWriteSlots} from './esp-slots.js';
 export {espSlotChoices,selectEspWriteSlots} from './esp-slots.js';
 
 const RECOVERY_FORMAT='meshfirmware-esp-write-recovery-v1';
@@ -92,13 +92,14 @@ async function detectWithSingleReset(loader,mode) {
 function writeProgram(pkg,plan,flashBytes) {
   const bridge=!!(plan.needed&&!plan.verified),payload=bridge?Uint8Array.from(plan.bridge):pkg.payload;
   const segments=(plan.segments||plan.addresses.map(address=>({address,sourceOffset:0,length:payload.length,payloadHash:hash(payload)}))).map(part=>({address:part.address,sourceOffset:part.sourceOffset||0,length:part.length,payloadHash:part.payloadHash}));
-  return {mac:plan.mac,sha256:pkg.sha256,payloadHash:pkg.payloadHash,chipId:pkg.chipId,flashBytes,stage:bridge?'bridge':pkg.merged?'merged':pkg.expert?'component':'application',merged:!!plan.merged,expert:!!plan.expert,bridgeHash:bridge?plan.bridge_sha256:null,partitionHash:bridge?plan.source_table_sha256:hash(new TextEncoder().encode(JSON.stringify(plan.parts||[]))),revisionProof:plan.revisionProof,slotSelection:plan.slotSelection||'both',segments};
+  return {mac:plan.mac,sha256:pkg.sha256,payloadHash:pkg.payloadHash,chipId:pkg.chipId,flashBytes,stage:bridge?'bridge':pkg.merged?'merged':pkg.expert?'component':'application',merged:!!plan.merged,expert:!!plan.expert,bridgeHash:bridge?plan.bridge_sha256:null,partitionHash:bridge?plan.source_table_sha256:hash(new TextEncoder().encode(JSON.stringify(plan.parts||[]))),revisionProof:plan.revisionProof,slotSelection:plan.slotSelection||'both',bootSlotA:plan.bootSlotA,segments};
 }
 export function validateEspWriteRecovery(value) {
   const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
   if(!value||value.format!==RECOVERY_FORMAT||!/^([a-f0-9]{2}:){5}[a-f0-9]{2}$/.test(value.mac)||!hex(value.sha256)||!hex(value.payloadHash)||!hex(value.partitionHash)||!hex(value.revisionProof)||!Number.isInteger(value.chipId)||![0,2,5,9,13].includes(value.chipId)||!Number.isInteger(value.flashBytes)||value.flashBytes<(1<<18)||value.flashBytes>(128<<20)||!['bridge','merged','component','application'].includes(value.stage)||typeof value.merged!=='boolean'||typeof value.expert!=='boolean'||typeof value.eraseComplete!=='boolean'||!Number.isInteger(value.attempts)||value.attempts<0||value.attempts>MAX_RECOVERY_ATTEMPTS||!Array.isArray(value.segments)||!value.segments.length||value.segments.length>32||!value.segments.every(s=>s&&Number.isInteger(s.address)&&s.address>=0&&s.address%4096===0&&Number.isInteger(s.sourceOffset)&&s.sourceOffset>=0&&Number.isInteger(s.length)&&s.length>0&&s.length<=(64<<20)&&s.address+Math.ceil(s.length/4)*4<=value.flashBytes&&hex(s.payloadHash))||new Set(value.segments.map(s=>s.address)).size!==value.segments.length||(value.stage==='bridge'?!hex(value.bridgeHash):value.bridgeHash!==null))fail('Invalid ESP write-recovery descriptor.');
   if(!Number.isInteger(Math.log2(value.flashBytes))||value.merged!==(value.stage==='merged')||value.expert!==(value.stage==='component')||value.segments.some(s=>s.sourceOffset+s.length>(64<<20)))fail('Invalid ESP recovery stage or geometry.');
   if(value.slotSelection!==undefined&&(!['a','b','both'].includes(value.slotSelection)||value.stage!=='application'&&value.slotSelection!=='both'))fail('Invalid ESP recovery slot selection.');
+  if(value.bootSlotA!==undefined&&(!['application','merged'].includes(value.stage)||!Number.isInteger(value.bootSlotA)||value.bootSlotA<0x10000||value.bootSlotA%0x10000||value.bootSlotA>=value.flashBytes))fail('Invalid ESP recovery boot slot.');
   return value;
 }
 function bindWriteRecovery(value,program) {
@@ -242,6 +243,12 @@ export class EspSession {
   }
   async recordCompatiblePlan(pkg,plan,recovery=null) {
     this.#invalidateInspection();
+    const slotA=plan.parts?.find(part=>part.type===0&&part.subtype===0x10);
+    const ota=plan.parts?.find(part=>part.type===1&&part.subtype===0);
+    const writesSlotA=slotA&&(plan.merged?plan.bootSlotA===slotA.offset:plan.addresses.includes(slotA.offset));
+    const bootSlotA=writesSlotA&&ota&&ota.size>=2*otaSectorBytes&&!(ota.flags&2)&&
+      !plan.needed&&!plan.verified&&!plan.recovered?slotA.offset:undefined;
+    plan.bootSlotA=recovery&&!Object.hasOwn(recovery,'bootSlotA')?undefined:bootSlotA;
     // A single-slot interrupted update must be rebuilt as that same subset
     // before revision-proof/segment binding, never silently expanded to Both.
     if(recovery){
@@ -252,7 +259,7 @@ export class EspSession {
         if(!match)fail('Interrupted application slots no longer match the inspected OTA layout.');
         plan=selectEspWriteSlots(pkg,plan,match.value);
       }
-    }
+    }else if(plan.bootSlotA!==undefined&&espSlotChoices(pkg,plan).canSelect)plan=selectEspWriteSlots(pkg,plan,'a');
     plan={...plan,...await assessEspCompatibility(this.loader,pkg,plan)};
     if(recovery){
       validateEspWriteRecovery(recovery);
@@ -262,7 +269,7 @@ export class EspSession {
     }
     return this.recordPlan(plan);
   }
-  planProof(plan) { return hash(new TextEncoder().encode(JSON.stringify([plan.sha256,plan.payloadHash,plan.mac,plan.addresses,plan.allSlotAddresses,plan.slotSelection,plan.slotBootAddress,plan.writesBootSlot,plan.parts,plan.merged,plan.expert,!!plan.needed,!!plan.verified,plan.bridge_sha256,plan.segments,plan.revisionProof,plan.requiresRevisionOverride,plan.revisionOverrideToken,!!plan.chunkedRecovery]))); }
+  planProof(plan) { return hash(new TextEncoder().encode(JSON.stringify([plan.sha256,plan.payloadHash,plan.mac,plan.addresses,plan.allSlotAddresses,plan.slotSelection,plan.slotBootAddress,plan.bootSlotA,plan.writesBootSlot,plan.parts,plan.merged,plan.expert,!!plan.needed,!!plan.verified,plan.bridge_sha256,plan.segments,plan.revisionProof,plan.requiresRevisionOverride,plan.revisionOverrideToken,!!plan.chunkedRecovery]))); }
   async selectSlots(pkg,selection='both'){
     const original=this.plan,proof=this.#planProof;
     if(!original||!proof||this.planProof(original)!==proof||original.mac!==this.mac||hash(pkg.payload)!==original.payloadHash||pkg.sha256!==original.sha256||pkg.chipId!==this.loader.chip.IMAGE_CHIP_ID||this.#written)fail('Verified firmware or flash plan changed before slot selection. Inspect again.');
@@ -299,15 +306,21 @@ export class EspSession {
         populated.add(p.offset);
       }
       const ota=proposed.filter(p=>p.type===1 && p.subtype===0);
+      const slotA=proposed.find(p=>p.type===0&&p.subtype===0x10)?.offset;
+      let bootSlotA;
       let bootable=proposed.find(p=>p.type===0 && p.subtype===0)?.offset;
       if(proposed.some(part=>part.type===0&&part.subtype>=0x10&&part.subtype<=0x1f)) {
         if(ota.length!==1 || ota[0].size<8192) fail('Merged OTA metadata is ambiguous.');
         const metadata=new Uint8Array(8192).fill(255),source=pkg.payload.subarray(ota[0].offset-fileOffset,Math.min(ota[0].offset+8192-fileOffset,pkg.payload.length)); metadata.set(source);
         bootable=activeOta(proposed,metadata);
+        if(populated.has(slotA)&&!(ota[0].flags&2)){
+          otaSlotAUpdate(proposed,metadata,slotA);
+          bootSlotA=slotA;
+        }
       }
       if(bootable===undefined || !populated.has(bootable)) fail('Merged install does not contain a valid application in its boot-selected partition.');
       const segments=[{address:fileOffset,sourceOffset:0,length:pkg.payload.length,payloadHash:pkg.payloadHash}];
-      return this.recordCompatiblePlan(pkg,{sha256:pkg.sha256,payloadHash:pkg.payloadHash,mac:this.mac,addresses:[fileOffset],slotBootAddress:bootable,merged:true,parts,segments},recovery);
+      return this.recordCompatiblePlan(pkg,{sha256:pkg.sha256,payloadHash:pkg.payloadHash,mac:this.mac,addresses:[fileOffset],slotBootAddress:bootable,bootSlotA,merged:true,parts,segments},recovery);
     } else {
       // The shared expansion helper reviews ESP32/C3/S3 only. Other supported
       // chips may update fitting slots, never run an unreviewed migration.
@@ -405,7 +418,22 @@ export class EspSession {
     const segments=plan.segments||plan.addresses.map(address=>({address,payloadHash:hash(payload),length:payload.length}));
     if(segments.some((segment,index)=>segment.address!==plan.addresses[index] || !Number.isInteger(segment.address) || segment.address<0 || segment.address%4096 || segment.address+Math.ceil(segment.length/4)*4>this.flashBytes)) fail('Write exceeds verified physical flash bounds.');
     if(bridge) { if(hash(payload)!==plan.bridge_sha256) fail('Verified bridge bytes changed.'); await this.planner.call('begin',{image:pkg.payload}); }
+    const ota=plan.bootSlotA===undefined?null:plan.parts.find(part=>part.type===1&&part.subtype===0);
+    const readOta=()=>this.loader.readFlash(ota.offset,2*otaSectorBytes);
+    const bootUpdate=ota&&!plan.merged?otaSlotAUpdate(plan.parts,await readOta(),plan.bootSlotA):null;
+    if(ota&&!plan.merged&&!plan.addresses.includes(plan.bootSlotA)){
+      const slot=plan.parts.find(part=>part.offset===plan.bootSlotA);
+      progress(0,'Checking the existing firmware in boot slot A…');
+      const installed=await this.loader.readFlash(slot.offset,slot.size);
+      try{
+        validateEspImage(installed);
+        if(installed.length<36||new DataView(installed.buffer,installed.byteOffset).getUint32(32,true)!==0xabcd5432)fail('An application descriptor is missing from slot A.');
+        const check=await assessEspCompatibility(this.loader,{chipId:pkg.chipId,payload:installed},{addresses:[slot.offset]});
+        if(check.requiresRevisionOverride)fail(check.compatibilityWarnings.join(' '));
+      }catch(error){fail(`Slot A must contain usable firmware before flashing slot B. Flash slot A first. ${error.message}`);}
+    }
     let eraseComplete=!plan.merged||!!this.#writeRecovery?.eraseComplete;
+    let settingBootSlot=false;
     // Update fallback slots first, active slot last. Erase only on explicit merged install.
     try{for (let i = 0; i < plan.addresses.length; i++) {
       await this.assertMac();
@@ -430,10 +458,25 @@ export class EspSession {
         if(plan.merged&&i===0)eraseComplete=true;
       }
       if ((await this.loader.flashMd5sum(address,data.length)).toLowerCase() !== md5hex(data)) fail('Target MD5 readback differs from the validated bytes. No automatic reset.');
-    }await this.assertMac();}catch(error){
+    }
+    await this.assertMac();
+    if(ota){
+      settingBootSlot=true;
+      const update=plan.merged?otaSlotAUpdate(plan.parts,await readOta(),plan.bootSlotA):bootUpdate;
+      if(update){
+        progress(1,'Setting slot A as the boot slot…');
+        const address=ota.offset+update.offset;
+        await this.loader.writeFlash({fileArray:[{data:update.bytes,address}],flashMode:'keep',flashFreq:'keep',flashSize:'keep',eraseAll:false,compress:true,calculateMD5Hash:md5hex,reportProgress:()=>{}});
+      }
+      const verified=await readOta();
+      if(otaSlotAUpdate(plan.parts,verified,plan.bootSlotA)!==null||
+        (update&&hash(verified.subarray(update.offset,update.offset+otaSectorBytes))!==hash(update.bytes)))fail('Boot slot A could not be verified. No automatic reset.');
+      await this.assertMac();
+    }
+    }catch(error){
       // Once explicitly in chunk recovery, every failed operation consumes
       // a round, including unfamiliar transport errors or rejected readback.
-      if(chunkedRecovery||interruptedTransport(error))error.recovery={...writeProgram(pkg,plan,this.flashBytes),format:RECOVERY_FORMAT,eraseComplete,attempts:chunkedRecovery?this.#writeRecovery.attempts+1:0};
+      if(settingBootSlot||chunkedRecovery||interruptedTransport(error))error.recovery={...writeProgram(pkg,plan,this.flashBytes),format:RECOVERY_FORMAT,eraseComplete,attempts:chunkedRecovery?this.#writeRecovery.attempts+1:0};
       throw error;
     }
     this.#written=true; progress(1,'Flash verified. Reset pending; application startup remains unverified.');

@@ -49,8 +49,8 @@ const unused=()=>{throw Error('A merged/fitting custom file must not resolve mig
 test('a provider can disable Keymind migration while fitting apps retain actual OTA offsets and readback',async()=>{
   const pkg=inspectFirmware('wadamesh.bin',image()),{s,writes}=session({physical:dual(0x30000,0x130000)});
   const plan=await s.prepare(pkg,{planner:{call:unused},resolveFirmwareName:unused,migrationDisabledReason:'Use the matching Wadamesh merged image.'});
-  assert.deepEqual(plan.addresses,appWriteOrder(plan.parts,new Uint8Array(8192).fill(255)));assert.equal(plan.merged,false);
-  await s.flash(pkg,()=>{});assert.equal(writes.length,2);assert.ok(writes.every(write=>write.eraseAll===false));
+  assert.deepEqual(plan.addresses,[0x30000]);assert.equal(plan.merged,false);
+  await s.flash(pkg,()=>{});assert.equal(writes.length,1);assert.ok(writes.every(write=>write.eraseAll===false));
 });
 test('an oversized standalone app stops without a Keymind bridge or write when migration is disabled',async()=>{
   const pkg=inspectFirmware('wadamesh.bin',image({dataSize:0x100000})),{s,writes}=session();
@@ -87,9 +87,9 @@ test('silicon compatibility reads bootloader and app headers at file-relative po
 test('a fitting custom app derives nonstandard write offsets from the actual partition and OTA metadata',async()=>{
   const physical=dual(0x30000,0x130000),pkg=inspectFirmware('my-app.bin',image()),{s,writes}=session({physical});
   const plan=await s.prepare(pkg,{resolveFirmwareName:unused});
-  assert.equal(plan.merged,false);assert.deepEqual(plan.addresses,[0x130000,0x30000]);
+  assert.equal(plan.merged,false);assert.deepEqual(plan.addresses,[0x30000]);
   await s.flash(pkg,()=>{});
-  assert.deepEqual(writes.map(write=>write.fileArray[0].address),[0x130000,0x30000]);
+  assert.deepEqual(writes.map(write=>write.fileArray[0].address),[0x30000]);
   assert.ok(writes.every(write=>write.eraseAll===false));
   assert.ok(writes.every(write=>hash(write.fileArray[0].data)===pkg.payloadHash));
 });
@@ -103,7 +103,7 @@ test('a fitting custom app retains the shared planner without resolving an expan
   }};
   const plan=await s.prepare(pkg,{planner,resolveFirmwareName:unused});
   assert.equal(received.name,pkg.name);assert.equal(received.image,pkg.payload);
-  assert.deepEqual(plan.addresses,[0x130000,0x30000]);
+  assert.deepEqual(plan.addresses,[0x30000]);
 });
 
 test('only an oversized custom app resolves a canonical release name and never transforms the application',async()=>{

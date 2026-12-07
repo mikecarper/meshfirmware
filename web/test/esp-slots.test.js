@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EspSession,espSlotChoices,selectEspWriteSlots,validateEspWriteRecovery} from '../src/esp.js';
-import {inspectFirmware,md5hex,crc32,hash} from '../src/firmware.js';
+import {activeOta,inspectFirmware,md5hex,crc32,hash} from '../src/firmware.js';
 
 const encode=value=>new TextEncoder().encode(value);
 function image({size=64,app=true}={}){
@@ -17,7 +17,7 @@ function ota(sequence){
   const bytes=new Uint8Array(8192).fill(255);if(sequence){const view=new DataView(bytes.buffer);view.setUint32(0,sequence,true);view.setUint32(24,2,true);view.setUint32(28,crc32(bytes.subarray(0,4),0xffffffff),true);}return bytes;
 }
 function fixture({a=0x10000,b=0x110000,sequence=1,factory=false,memory=null,failWrite=false}={}){
-  memory||=new Uint8Array(4<<20).fill(255);if(!memory.some(value=>value!==255)){memory.set(table({a,b,factory}),0x8000);if(!factory)memory.set(ota(sequence),0xe000);}
+  memory||=new Uint8Array(4<<20).fill(255);if(!memory.some(value=>value!==255)){memory.set(table({a,b,factory}),0x8000);if(!factory){memory.set(ota(sequence),0xe000);memory.set(image(),a);}}
   const writes=[],reads=[],signals=[],s=new EspSession({getInfo:()=>({}),setSignals:async value=>signals.push(value)},()=>{});s.mac='aa:bb:cc:dd:ee:ff';s.flashBytes=memory.length;s.connectMode='no_reset';
   s.loader={chip:{IMAGE_CHIP_ID:9,CHIP_NAME:'ESP32-S3',readMac:async()=>s.mac},readFlash:async(at,size)=>{reads.push([at,size]);return memory.slice(at,at+size);},getSecurityInfo:async()=>({parsedFlags:{SECURE_BOOT_EN:false,SECURE_DOWNLOAD_ENABLE:false},flashCryptCnt:0}),writeFlash:async options=>{
     writes.push(options);const {address,data}=options.fileArray[0];if(options.eraseAll)memory.fill(255);options.reportProgress?.(0,0,data.length);
@@ -27,30 +27,74 @@ function fixture({a=0x10000,b=0x110000,sequence=1,factory=false,memory=null,fail
   return {s,memory,writes,reads,signals};
 }
 
-test('Both remains the exact default and preserves inactive-first, boot-slot-last writes',async()=>{
-  const pkg=inspectFirmware('app.bin',image()),f=fixture(),plan=await f.s.prepare(pkg),slots=espSlotChoices(pkg,plan);
-  assert.equal(slots.selected,'both');assert.equal(slots.canSelect,true);assert.equal(slots.bootAddress,0x10000);assert.equal(slots.writesBootSlot,true);
-  assert.deepEqual(plan.addresses,[0x110000,0x10000]);assert.equal(await f.s.selectSlots(pkg,'both'),plan);
-  await f.s.flash(pkg,()=>{});assert.deepEqual(f.writes.map(write=>write.fileArray[0].address),[0x110000,0x10000]);assert.ok(f.writes.every(write=>write.eraseAll===false));
-});
-test('A and B use physical OTA subtype identities, not partition order, names or write order',async()=>{
+test('A is the default even when B currently boots, and its verified write precedes the OTA selector',async()=>{
   const pkg=inspectFirmware('app.bin',image()),f=fixture({a:0x210000,b:0x10000,sequence:2}),plan=await f.s.prepare(pkg),slots=espSlotChoices(pkg,plan);
-  assert.deepEqual(plan.addresses,[0x210000,0x10000]);assert.deepEqual(slots.options.find(option=>option.value==='a').addresses,[0x210000]);assert.deepEqual(slots.options.find(option=>option.value==='b').addresses,[0x10000]);
-  assert.equal(slots.options.find(option=>option.value==='a').writesBootSlot,false);assert.equal(slots.options.find(option=>option.value==='b').writesBootSlot,true);
+  assert.equal(slots.selected,'a');assert.equal(slots.canSelect,true);assert.equal(slots.bootAddress,0x210000);assert.equal(slots.writesBootSlot,true);
+  assert.deepEqual(plan.addresses,[0x210000]);assert.deepEqual(slots.options.find(option=>option.value==='b').addresses,[0x10000]);
+  const oldEntry=f.memory.slice(0xe000,0xf000);
+  await f.s.flash(pkg,()=>{});
+  assert.deepEqual(f.writes.map(write=>write.fileArray[0].address),[0x210000,0xf000]);
+  assert.deepEqual(f.memory.slice(0xe000,0xf000),oldEntry);
+  assert.equal(activeOta(plan.parts,f.memory.slice(0xe000,0x10000)),0x210000);
+  assert.ok(f.writes.every(write=>write.eraseAll===false));
 });
-test('A-only and B-only write/readback exactly one slot and never alter OTA metadata or the other slot',async()=>{
+
+test('A and B write only the chosen application, and B still boots the existing A image',async()=>{
   for(const selection of ['a','b']){
-    const pkg=inspectFirmware('app.bin',image()),f=fixture(),before=f.memory.slice(),plan=await f.s.prepare(pkg),oldProof=plan.revisionProof;
+    const pkg=inspectFirmware('app.bin',image()),f=fixture({sequence:2}),before=f.memory.slice();
+    await f.s.prepare(pkg);
     const selected=await f.s.selectSlots(pkg,selection),at=selection==='a'?0x10000:0x110000,other=selection==='a'?0x110000:0x10000;
-    assert.equal(selected.slotSelection,selection);assert.deepEqual(selected.addresses,[at]);assert.equal(selected.writesBootSlot,selection==='a');assert.deepEqual(selected.revisionCheck.images.map(entry=>entry.offset),[at]);if(selection==='a')assert.notEqual(selected.revisionProof,oldProof);
-    await f.s.flash(pkg,()=>{});assert.deepEqual(f.writes.map(write=>write.fileArray[0].address),[at]);assert.equal(f.writes[0].eraseAll,false);
-    assert.deepEqual(f.memory.subarray(0xe000,0x10000),before.subarray(0xe000,0x10000));assert.deepEqual(f.memory.subarray(other,other+pkg.payload.length),before.subarray(other,other+pkg.payload.length));assert.equal(md5hex(f.memory.subarray(at,at+pkg.payload.length)),md5hex(pkg.payload));
+    assert.equal(selected.slotSelection,selection);assert.deepEqual(selected.addresses,[at]);assert.equal(selected.writesBootSlot,selection==='a');assert.deepEqual(selected.revisionCheck.images.map(entry=>entry.offset),[at]);
+    await f.s.flash(pkg,()=>{});
+    assert.deepEqual(f.writes.map(write=>write.fileArray[0].address),[at,0xf000]);
+    assert.deepEqual(f.memory.subarray(other,other+pkg.payload.length),before.subarray(other,other+pkg.payload.length));
+    assert.equal(md5hex(f.memory.subarray(at,at+pkg.payload.length)),md5hex(pkg.payload));
+    assert.equal(activeOta(selected.parts,f.memory.slice(0xe000,0x10000)),0x10000);
   }
 });
+
+test('B is refused before writes when the slot A image is missing or corrupt',async()=>{
+  const pkg=inspectFirmware('app.bin',image()),f=fixture({sequence:2});
+  f.memory[0x10000+40]^=1;
+  await f.s.prepare(pkg);await f.s.selectSlots(pkg,'b');
+  await assert.rejects(f.s.flash(pkg,()=>{}),/Slot A must contain usable firmware.*Flash slot A first/);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('an interrupted OTA selector write can retry without rewriting the verified image',async()=>{
+  const pkg=inspectFirmware('app.bin',image({size:0xb000})),first=fixture({sequence:2});
+  await first.s.prepare(pkg);
+  const write=first.s.loader.writeFlash;
+  first.s.loader.writeFlash=async options=>{
+    if(options.fileArray[0].address===0xf000)throw Error('slot selector write interrupted');
+    await write(options);
+  };
+  let recovery;
+  await assert.rejects(first.s.flash(pkg,()=>{}),error=>{recovery=error.recovery;return /slot selector write interrupted/.test(error.message);});
+  await assert.rejects(first.s.finish(false),/completely verified write/);
+  assert.equal(recovery.bootSlotA,0x10000);
+  const retry=fixture({memory:first.memory}),plan=await retry.s.prepare(pkg,{recovery:JSON.parse(JSON.stringify(recovery))});
+  await retry.s.flash(pkg,()=>{},{chunkedRecovery:true});
+  assert.deepEqual(retry.writes.map(write=>write.fileArray[0].address),[0xf000]);
+  assert.equal(activeOta(plan.parts,retry.memory.slice(0xe000,0x10000)),0x10000);
+});
+
+test('merged firmware with both images writes intact and switches its packaged B selection to A',async()=>{
+  const bytes=new Uint8Array(0x110040).fill(255),f=fixture();
+  bytes.set(image({app:false}),0);bytes.set(table(),0x8000);bytes.set(ota(2),0xe000);
+  bytes.set(image(),0x10000);bytes.set(image(),0x110000);
+  const pkg=inspectFirmware('merged.bin',bytes),plan=await f.s.prepare(pkg);
+  await f.s.flash(pkg,()=>{});
+  assert.deepEqual(f.writes.map(write=>write.fileArray[0].address),[0,0xf000]);
+  assert.deepEqual(f.writes[0].fileArray[0].data,bytes);
+  assert.equal(activeOta(plan.parts,f.memory.slice(0xe000,0x10000)),0x10000);
+});
+
 test('selection may be changed before writing, restoring the original complete order for Both',async()=>{
   const pkg=inspectFirmware('app.bin',image()),f=fixture(),original=await f.s.prepare(pkg);
-  await f.s.selectSlots(pkg,'a');await f.s.selectSlots(pkg,'b');const both=await f.s.selectSlots(pkg,'both');
-  assert.deepEqual(both.addresses,original.addresses);assert.deepEqual(both.allSlotAddresses,original.addresses);assert.equal(both.slotSelection,'both');assert.equal(both.writesBootSlot,true);assert.equal(both.revisionProof,original.revisionProof);assert.deepEqual(f.writes,[]);
+  await f.s.selectSlots(pkg,'b');const both=await f.s.selectSlots(pkg,'both');
+  assert.deepEqual(both.addresses,original.allSlotAddresses);
+  assert.deepEqual(both.addresses,[0x110000,0x10000]);assert.equal(both.slotSelection,'both');assert.equal(both.writesBootSlot,true);assert.deepEqual(f.writes,[]);
 });
 test('factory-only, merged, component and migration plans do not permit partial slot choices',async()=>{
   const pkg=inspectFirmware('app.bin',image()),factory=fixture({factory:true}),plan=await factory.s.prepare(pkg);
@@ -79,27 +123,27 @@ test('unreadable OTA selection falls back only to inspected A and preserves exac
   const pkg=inspectFirmware('large.bin',image({size:0xb000})),first=fixture({failWrite:true});
   first.memory.fill(0,0xe000,0x10000);
   const plan=await first.s.prepare(pkg),slots=espSlotChoices(pkg,plan);
-  assert.equal(slots.bootKnown,false);assert.equal(slots.bootAddress,null);assert.equal(slots.canSelect,true);
-  const selected=await first.s.selectSlots(pkg,'a');assert.deepEqual(selected.addresses,[0x10000]);assert.equal(selected.writesBootSlot,null);
+  assert.equal(slots.bootKnown,true);assert.equal(slots.bootAddress,0x10000);assert.equal(slots.canSelect,true);
+  const selected=await first.s.selectSlots(pkg,'a');assert.deepEqual(selected.addresses,[0x10000]);assert.equal(selected.writesBootSlot,true);
   let error;try{await first.s.flash(pkg,()=>{});}catch(failure){error=failure;}
   assert.ok(error?.recovery);assert.deepEqual(error.recovery.segments.map(segment=>segment.address),[0x10000]);
   const retry=fixture({memory:first.memory}),replanned=await retry.s.prepare(pkg,{recovery:structuredClone(error.recovery)});
-  assert.equal(replanned.slotSelection,'a');assert.equal(replanned.writesBootSlot,null);assert.deepEqual(replanned.addresses,[0x10000]);
+  assert.equal(replanned.slotSelection,'a');assert.equal(replanned.writesBootSlot,true);assert.deepEqual(replanned.addresses,[0x10000]);
   await assert.rejects(retry.s.selectSlots(pkg,'both'),/Interrupted-write recovery/);
-  await retry.s.flash(pkg,()=>{},{chunkedRecovery:true});assert.ok(retry.writes.every(write=>write.fileArray[0].address>=0x10000&&write.fileArray[0].address<0x10000+pkg.payload.length));
+  await retry.s.flash(pkg,()=>{},{chunkedRecovery:true});assert.equal(activeOta(replanned.parts,retry.memory.slice(0xe000,0x10000)),0x10000);assert.equal(retry.writes.at(-1).fileArray[0].address,0xe000);
 });
 test('unknown selection never bypasses OTA transport failures or invalid layouts',async()=>{
   const pkg=inspectFirmware('app.bin',image()),f=fixture();f.s.loader.readFlash=async(at)=>{if(at===0xe000)throw Error('OTA USB read failed');return f.memory.slice(at,at+4096);};
   await assert.rejects(f.s.prepare(pkg),/OTA USB read failed/);assert.deepEqual(f.writes,[]);
   const invalid=fixture();invalid.memory[0x8000+32+3]=0x12;await assert.rejects(invalid.s.prepare(pkg),/OTA slots are ambiguous/);assert.deepEqual(invalid.writes,[]);
 });
-test('pending-verification OTA metadata is unknown, not a proven next boot slot',async()=>{
+test('pending-verification OTA metadata is replaced by a verified selection of A',async()=>{
   const pkg=inspectFirmware('app.bin',image()),f=fixture({sequence:2});
   new DataView(f.memory.buffer).setUint32(0xe000+24,1,true);
   const plan=await f.s.prepare(pkg),choices=espSlotChoices(pkg,plan);
-  assert.equal(choices.bootKnown,false);assert.equal(choices.bootAddress,null);
-  const selected=await f.s.selectSlots(pkg,'a');assert.equal(selected.writesBootSlot,null);assert.deepEqual(selected.addresses,[0x10000]);
+  assert.equal(choices.bootAddress,0x10000);assert.deepEqual(plan.addresses,[0x10000]);
   await assert.rejects(fixture({memory:f.memory}).s.prepare(pkg,{resume:true}),/pending verification/);
+  await f.s.flash(pkg,()=>{});assert.equal(activeOta(plan.parts,f.memory.slice(0xe000,0x10000)),0x10000);
 });
 test('fitting app with unknown OTA uses checked planner fallback and rejects migration plans',async()=>{
   const pkg=inspectFirmware('app.bin',image());
@@ -107,7 +151,7 @@ test('fitting app with unknown OTA uses checked planner fallback and rejects mig
     const f=fixture();f.memory.fill(0,0xe000,0x10000);let called=0;
     const planner={call:async(op,data)=>{assert.equal(op,'plan');assert.equal(data.allowUnknownBoot,true);assert.equal(data.ota.length,8192);called++;return {needed:bad,active_offset:null,app_offsets:[0x110000,0x10000]};}};
     if(bad){await assert.rejects(f.s.prepare(pkg,{planner}),/Unknown OTA selection cannot be used for partition migration/);assert.deepEqual(f.writes,[]);}
-    else{const plan=await f.s.prepare(pkg,{planner});assert.equal(plan.slotBootAddress,null);assert.equal(espSlotChoices(pkg,plan).bootKnown,false);assert.equal((await f.s.selectSlots(pkg,'a')).writesBootSlot,null);}
+    else{const plan=await f.s.prepare(pkg,{planner});assert.equal(plan.slotBootAddress,0x10000);assert.equal(espSlotChoices(pkg,plan).bootKnown,true);assert.equal(plan.writesBootSlot,true);}
     assert.equal(called,1);
   }
 });
@@ -118,14 +162,14 @@ test('invalid values, missing source identities and arbitrary target addresses a
   assert.throws(()=>selectEspWriteSlots(pkg,{...plan,allSlotAddresses:[0x10000,0x310000]},'b'),/does not expose exactly/);assert.deepEqual(f.writes,[]);
 });
 test('slot-selection inputs and claims are part of the immutable flash proof',async()=>{
-  for(const mutate of [plan=>plan.slotSelection='a',plan=>plan.slotBootAddress=0x110000,plan=>plan.writesBootSlot=false,plan=>plan.allSlotAddresses=[0x10000],plan=>plan.parts=[...plan.parts,{type:0,subtype:0x12,offset:0x210000,size:0x100000}]]){
+  for(const mutate of [plan=>plan.slotSelection='b',plan=>plan.bootSlotA=0x110000,plan=>plan.slotBootAddress=0x110000,plan=>plan.writesBootSlot=false,plan=>plan.allSlotAddresses=[0x10000],plan=>plan.parts=[...plan.parts,{type:0,subtype:0x12,offset:0x210000,size:0x100000}]]){
     const pkg=inspectFirmware('app.bin',image()),f=fixture();await f.s.prepare(pkg);mutate(f.s.plan);await assert.rejects(f.s.flash(pkg,()=>{}),/plan changed/);assert.deepEqual(f.writes,[]);
   }
   const pkg=inspectFirmware('app.bin',image()),f=fixture();const plan=await f.s.prepare(pkg);assert.throws(()=>{plan.parts[1].subtype=0x11;},TypeError);assert.throws(()=>{plan.allSlotAddresses[0]=0x310000;},TypeError);
 });
 test('changed firmware, chip identity, stale plans and a completed write cannot authorize a new selection',async()=>{
   const pkg=inspectFirmware('app.bin',image()),f=fixture();await f.s.prepare(pkg);pkg.payload[40]^=1;await assert.rejects(f.s.selectSlots(pkg,'a'),/changed before slot/);assert.deepEqual(f.writes,[]);
-  const other=fixture(),otherPkg=inspectFirmware('app.bin',image());await other.s.prepare(otherPkg);other.s.loader.chip.readMac=async()=>{other.s.plan={...other.s.plan};return other.s.mac;};await assert.rejects(other.s.selectSlots(otherPkg,'a'),/changed during compatibility/);assert.deepEqual(other.writes,[]);
+  const other=fixture(),otherPkg=inspectFirmware('app.bin',image());await other.s.prepare(otherPkg);other.s.loader.chip.readMac=async()=>{other.s.plan={...other.s.plan};return other.s.mac;};await assert.rejects(other.s.selectSlots(otherPkg,'b'),/changed during compatibility/);assert.deepEqual(other.writes,[]);
   const done=fixture();await done.s.prepare(otherPkg);await done.s.flash(otherPkg,()=>{});await assert.rejects(done.s.selectSlots(otherPkg,'b'),/changed before slot/);
 });
 test('single-slot interrupted recovery retains only its selected slot and cannot silently broaden to Both',async()=>{
@@ -147,12 +191,12 @@ test('single-slot recovery cannot broaden its inventory while legacy Both descri
   try{await first.s.flash(pkg,()=>{});}catch(failure){error=failure;}
   assert.equal(error.recovery.slotSelection,'b');const broadened=structuredClone(error.recovery);broadened.segments.push({...broadened.segments[0],address:0x10000});
   await assert.rejects(fixture({memory:first.memory}).s.prepare(pkg,{recovery:broadened}),/different chip, firmware, partition layout or write stage/);
-  const both=fixture({failWrite:true});await both.s.prepare(pkg);try{await both.s.flash(pkg,()=>{});}catch(failure){error=failure;}
-  const legacy=structuredClone(error.recovery);delete legacy.slotSelection;const retry=fixture({memory:both.memory}),plan=await retry.s.prepare(pkg,{recovery:legacy});assert.equal(plan.slotSelection,'both');assert.equal(plan.chunkedRecovery,true);
+  const both=fixture({failWrite:true});await both.s.prepare(pkg);await both.s.selectSlots(pkg,'both');try{await both.s.flash(pkg,()=>{});}catch(failure){error=failure;}
+  const legacy=structuredClone(error.recovery);delete legacy.slotSelection;delete legacy.bootSlotA;const retry=fixture({memory:both.memory}),plan=await retry.s.prepare(pkg,{recovery:legacy});assert.equal(plan.slotSelection,'both');assert.equal(plan.chunkedRecovery,true);
 });
 test('reselecting an OTA target cannot silently adopt changed silicon-revision evidence',async()=>{
   const bytes=image();bytes[14]=1;const pkg=inspectFirmware('constrained.bin',bytes),f=fixture();let major=0;
   f.s.loader.chip.getMajorChipVersion=async()=>major;f.s.loader.chip.getMinorChipVersion=async()=>0;
   const plan=await f.s.prepare(pkg);assert.equal(plan.requiresRevisionOverride,true);major=1;
-  await assert.rejects(f.s.selectSlots(pkg,'a'),/Silicon revision evidence changed during slot selection/);assert.equal(f.s.plan,plan);assert.deepEqual(f.writes,[]);
+  await assert.rejects(f.s.selectSlots(pkg,'b'),/Silicon revision evidence changed during slot selection/);assert.equal(f.s.plan,plan);assert.deepEqual(f.writes,[]);
 });

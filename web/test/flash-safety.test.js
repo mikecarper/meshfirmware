@@ -108,7 +108,7 @@ test('ESP write uses unmodified bytes, explicit erase only for merged, independe
   await assert.rejects(()=>s.finish(false),/verified/); await s.flash(pkg,()=>{});
   assert.equal(calls[0].eraseAll,false); assert.equal(calls[0].flashMode,'keep'); assert.deepEqual(calls[0].fileArray[0].data,pkg.payload);
   await s.finish(false); assert.deepEqual(calls.slice(-2),[{signals:{dataTerminalReady:false,requestToSend:true}},{signals:{dataTerminalReady:false,requestToSend:false}}]); await assert.rejects(()=>s.finish(false),/once/);
-  const full=session(); const mergedPkg=inspectFirmware('full-merged.bin',merged()); await full.s.prepare(mergedPkg); await full.s.flash(mergedPkg,()=>{}); assert.equal(full.calls[0].eraseAll,true);
+  const full=session(); const mergedPkg=inspectFirmware('full-merged.bin',merged()); await full.s.prepare(mergedPkg); full.s.loader.readFlash=async(at,size)=>full.calls[0].fileArray[0].data.slice(at,at+size); await full.s.flash(mergedPkg,()=>{}); assert.equal(full.calls[0].eraseAll,true);
 });
 test('ESP failed readback blocks reset and changed plan cannot cause a write',async()=>{
   const {s,calls}=session(),pkg=inspectFirmware('bootloader.bin',image({app:false})); await s.prepare(pkg,{expertOffset:0});
