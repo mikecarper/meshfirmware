@@ -109,10 +109,11 @@ async function downloadFrom(page, selector) {
 
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
+  ['local','Bluefy updates a T1000-E from a custom ZIP and checks settings'],
   ['trial','Bluefy automatically stages a slot trial and checks promotion on reconnect'],
   ['protected','Bluefy backs up the T1000-E and uses in-place DFU below an occupied recovery page'],
 ]) test(title, {timeout: 30000}, async t => {
-  const trial=mode==='trial',protectedPage=mode==='protected';
+  const trial=mode==='trial',protectedPage=mode==='protected',local=mode==='local';
   const hardware='Seeed Studio SenseCAP T1000-E', version='v1.19.0.1-fixture';
   const payload=Buffer.from(Array.from({length:8196},(_,index)=>index&255));
   payload.writeUInt32LE(0x20020000,0);
@@ -126,6 +127,7 @@ for (const [mode,title] of [
   }
   const bytes=Buffer.from(legacyZip(payload,'application',{},{softDeviceId:0x123}));
   const name=`t1000e_companion_radio_full-${version}.zip`, url=`https://example.test/${name}`;
+  const publishedName=local?'t1000e_companion_radio_full-v1.18.0.1.zip':name;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
   const tag='v0.11.0-OTAFIX2.4.13',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
   const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
@@ -140,9 +142,10 @@ for (const [mode,title] of [
     ]}};
   const {page,context,verifyTraffic}=await openSite(t,address);
   const sha256=createHash('sha256').update(bytes).digest('hex');
-  const item={project:'MeshCore',provider,hardware,role,version,architecture:'nrf52',action:'flash',name,url};
+  const item={project:'MeshCore',provider,hardware,role,version:local?'v1.18.0.1':version,architecture:'nrf52',
+    action:'flash',name:publishedName,url:`https://example.test/${publishedName}`};
   await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{...item,sha256}]}}));
-  await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
+  if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
   await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash})=>{
@@ -282,6 +285,23 @@ for (const [mode,title] of [
     }}});
   },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex')});
   await visit(page,address);
+  if(local){
+    await page.locator('#provider').selectOption('Custom',{timeout:5000});
+    await page.locator('#hardware').selectOption(hardware,{timeout:5000});
+    const upload=async (filename,buffer)=>{
+      await page.locator('#firmware-file').setInputFiles({name:filename,mimeType:'application/zip',buffer},{timeout:5000});
+      await page.waitForFunction(name=>document.getElementById('image-name').textContent===name,filename,{timeout:5000});
+    };
+    const wrongBoard=Buffer.from(payload);
+    wrongBoard.write('\0Heltec T096\0',100,'ascii');
+    await upload('wrong-board.zip',Buffer.from(legacyZip(wrongBoard,'application',{},{softDeviceId:0x123})));
+    await page.locator('#flash-secure-bluetooth').click({timeout:5000});
+    await page.locator('#notice.error').getByText(/firmware identifies Heltec Mesh Node T096/i).waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.dfuFixture.connections),0);
+    await page.evaluate(()=>{window.dfuFixture.chooser=0;});
+    await upload(name,bytes);
+    assert.equal(await page.locator('#artifact').inputValue(),'');
+  }
   const connect=page.locator('#update-firmware.next-action');
   assert.equal(await connect.textContent(),'Connect & back up');
   const [backup]=await Promise.all([

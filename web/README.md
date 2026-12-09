@@ -82,6 +82,8 @@ nRF52 Companion builds, or uses the Nordic Secure Buttonless DFU service when
 available. Older builds may require manual entry into update mode. Tap **Select
 Bluetooth bootloader** to open the chooser.
 Choose the exact **Hardware**, **Update**, and an nRF52 application build.
+For a local build, choose **Custom firmware** as the provider, select the
+exact hardware, then load its application ZIP. The file stays in the browser.
 If the running Companion is connected by Bluetooth, use **Prepare Bluetooth
 update** to back up its settings first. Put the radio in Bluetooth DFU mode,
 choose **Update over Bluetooth**, select the bootloader name shown on the page,
@@ -97,7 +99,7 @@ OTAFIX bootloader, run on battery, hold the user button during reset, and wait
 for `T096_DFU` to appear.
 
 The board must already have standard OTAFIX 2.4.13 or later with Nordic Secure
-DFU (`FE59`). The page checks the catalog application ZIP and sends its original
+DFU (`FE59`). The page checks the application ZIP and sends its original
 application bytes with an unsigned, board-specific Secure DFU header. This
 works with standard builds that accept unsigned applications. A Legacy-only
 bootloader can use the Nordic phone app with the original Legacy ZIP. For a

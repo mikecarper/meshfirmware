@@ -56,7 +56,7 @@ import { nrfBoardCandidates } from './nrf-board-candidates.js';
 import { espBoardCandidates } from './esp-board-candidates.js';
 import { xiaoInstalledStatus, xiaoInfoProfile, xiaoBootloaderItem } from './xiao-bootloader.js';
 import { postFlashBleAdvice } from './post-flash-advice.js';
-import { createNrfActivationCheck } from './nrf-activation.js';
+import { createNrfActivationCheck, nrfApplicationVersion } from './nrf-activation.js';
 import { inspectRadioDefaults, customizeRadioDefaults } from './radio-defaults.js';
 import { resolveCustomFirmwareName } from './custom-firmware.js';
 import {isWadamesh,wadameshDisplayAssessment,WADAMESH_STARTUP_NOTICE} from './wadamesh.js';
@@ -876,6 +876,8 @@ function nextFlasherControl(){
     if(!$('reconnect-wireless').hidden&&!$('reconnect-wireless').disabled)return 'reconnect-wireless';
     if(bluetoothUpdatePreparation())return 'update-firmware';
   }
+  if(!state.port&&navigator.bluetooth?.requestDevice&&$('provider').value==='Custom'&&!state.pkg&&!state.archive)
+    return $('hardware').value?'firmware-file':'hardware';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
@@ -1303,7 +1305,7 @@ function bluetoothNrfCompanion(device=state.bluetooth?.device){
 }
 function wirelessArtifact(item){
   return {name:item.name,hardware:item.hardware,version:item.version,provider:item.provider,role:item.role,
-    architecture:item.architecture,action:item.action,project:item.project,url:item.url};
+    architecture:item.architecture,action:item.action,project:item.project,url:item.url,...(item.local?{local:true}:{})};
 }
 function wirelessDraftMatches(method,item){
   const draft=state.wirelessDraft;
@@ -1374,7 +1376,7 @@ function bluetoothUpdatePreparation(ble=selectedSecureBleItem(),wifi=selectedWif
   const connected=state.bluetooth?.link.connected;
   const bluetoothFirst=appleMobile||androidMobile||!navigator.serial?.requestPort;
   return !state.port&&!state.wirelessDraft&&!!navigator.bluetooth?.requestDevice&&!wifi&&
-    ((!!ble&&(connected||bluetoothFirst))||(bluetoothFirst&&!connected&&!$('artifact').value));
+    ((!!ble&&(connected||bluetoothFirst))||(bluetoothFirst&&!connected&&!$('artifact').value&&$('provider').value!=='Custom'));
 }
 function updateWirelessControls(){
   const panel=$('wireless-update'),button=$('update-firmware'),draft=state.wirelessDraft,wifi=currentWifiCompanionUpdate();
@@ -1388,6 +1390,7 @@ function updateWirelessControls(){
   const device=usb?state.device:bluetooth?.device||state.device;
   const installed=draft?.installed||device?.version;
   const version=target?.version&&target.hardware?`${target.hardware} · ${installed||'Installed version unavailable'} → ${target.version}${usb?' · USB':''}`:'';
+  const firmwareLabel=target?.local?`${target.hardware} / ${target.name}`:version;
   const summarizesBluetooth=!panel.hidden&&!usb&&!!version&&bluetooth?.device.role==='companion'&&
     installed===device.version&&(!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware;
   if(bluetooth)renderBluetoothStatus(bluetooth,summarizesBluetooth);
@@ -1414,7 +1417,7 @@ function updateWirelessControls(){
       :draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
     :!bluetoothBackup&&!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
-  $('wireless-update-status').textContent=[version,instruction,downgrade].filter(Boolean).join(' ');
+  $('wireless-update-status').textContent=[firmwareLabel,instruction,downgrade].filter(Boolean).join(' ');
   $('reconnect-wireless').hidden=!canVerifyWireless()||(verified&&!draft.retrySettingsCheck)||!canUseBluetooth;
   $('reconnect-wireless').textContent=verified?'Check settings again':draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect & check settings':'Reconnect & verify';
   $('dismiss-wireless').hidden=!draft;
@@ -1456,12 +1459,30 @@ function updateBluetoothControls(){
   return updateWirelessControls();
 }
 
+function localBluetoothItem(pkg,hardware){
+  if(!hardware||pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.erase||pkg.destructive)return null;
+  const profiles=new Map();
+  for(const item of state.items){
+    if(item.hardware===hardware&&item.project==='MeshCore'&&item.architecture==='nrf52'&&item.action==='flash'&&secureBleTarget(item.bootloaderInfo))
+      profiles.set(item.bootloaderInfo.url,item.bootloaderInfo);
+  }
+  if(profiles.size!==1)return null;
+  const version=nrfApplicationVersion(pkg);
+  return {name:pkg.name,sha256:pkg.sha256,hardware,version:version?`v${version}`:null,
+    architecture:pkg.architecture,provider:'Custom',role:'custom',action:'flash',project:'MeshCore',
+    url:null,local:true,bootloaderInfo:profiles.values().next().value};
+}
+
+function bluetoothFirmwareSelection(){
+  const index=$('artifact').value;
+  return state.localFirmware ? state.localFirmware.bluetoothItem
+    : /^(0|[1-9]\d*)$/.test(index) ? state.items[Number(index)] : null;
+}
+
 function selectedSecureBleItem() {
   if (state.installMode !== 'update' || state.plan || continuingDeviceFlow() || restoreWorkflowBlocked() ||
       state.backupApplicationRequest || state.flashProgress || state.radioDefaults?.dirty || state.radioDefaults?.customizedBytes) return null;
-  const index = $('artifact').value;
-  if (!/^(0|[1-9]\d*)$/.test(index)) return null;
-  const item = state.items[Number(index)];
+  const item=bluetoothFirmwareSelection();
   if (item?.project !== 'MeshCore' || item.architecture !== 'nrf52' || item.action !== 'flash' ||
       !/\.zip$/i.test(item.name) || !secureBleTarget(item.bootloaderInfo)) return null;
   if (!$('hardware').value || item.hardware !== $('hardware').value) return null;
@@ -1471,13 +1492,18 @@ function selectedSecureBleItem() {
 
 async function inspectBluetoothUpdate(item,device){
   let digest,bytes=wirelessPreparedBytes('bluetooth',item,device);
-  if(bytes)digest=state.wirelessDraft.sha256;
+  if(item.local){
+    bytes=bytes||state.localFirmware?.bytes;
+    digest=item.sha256;
+    const expected=$('expected-sha').value.trim().toLowerCase();
+    if(!bytes||(expected&&expected!==digest))fail('Choose the original application ZIP again and check its SHA-256.');
+  }else if(bytes)digest=state.wirelessDraft.sha256;
   else{
     notice('Checking the selected Bluetooth update…');
     bytes=await boundedFetch(item.url,{expectedSha256:item.sha256||'',onVerified:proof=>{digest=proof.sha256;}});
   }
   const pkg=inspectFirmware(item.name,bytes);
-  if(!digest||pkg.sha256!==digest)fail('The download did not match a verified release or mirror digest.');
+  if(!digest||pkg.sha256!==digest)fail(item.local?'The local ZIP changed after inspection. Choose it again.':'The download did not match a verified release or mirror digest.');
   const check=assessFirmwareBoard({pkg,hardware:item.hardware,device,items:state.items});
   if(check.status==='mismatch')fail(check.reason);
   return {pkg,bytes,digest,packet:prepareUnsignedSecureDfu(pkg,secureBleTarget(item.bootloaderInfo))};
@@ -1494,7 +1520,7 @@ async function requestBluetoothDfu(session){
 }
 
 function companionTrialCandidate(item,pkg){
-  return ['companionBle','companionFull'].includes(item?.role)?slotTrialImage(pkg):null;
+  return (item?.local||['companionBle','companionFull'].includes(item?.role))?slotTrialImage(pkg):null;
 }
 
 function checkBackedUpAppSpace(pkg,backup,device){
@@ -1658,7 +1684,7 @@ async function updateOverSecureBluetooth() {
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
     checkBackedUpAppSpace(pkg,session.backup,session.device);
     const current=()=>{
-      if(state.bluetooth!==session||!session.link.connected||state.items[Number($('artifact').value)]!==item||$('artifact').value==='')
+      if(state.bluetooth!==session||!session.link.connected||bluetoothFirmwareSelection()!==item||$('hardware').value!==item.hardware)
         fail('The radio disconnected or the selected firmware changed. Reconnect to check the radio.');
     };
     let trialDraft;
@@ -1700,7 +1726,7 @@ async function updateOverSecureBluetooth() {
   if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Select the bootloader again.');
   const approved = await confirm('Install this application over Bluetooth?',
     `${item.hardware}\n${pkg.name}\nSelected bootloader: ${device.name || 'unnamed Bluetooth device'}\nApplication SHA-256: ${pkg.payloadHash}`,
-    'This replaces the running firmware. If interrupted, you may need USB to finish the update. '+(session?.backup||prepared?.backupSaved?'':'No settings backup was saved in this tab. ')+'Keep this page open and the radio powered during the transfer.',
+    (item.local?'Confirm this ZIP was built for the selected board. ':'')+'This replaces the running firmware. If interrupted, you may need USB to finish the update. '+(session?.backup||prepared?.backupSaved?'':'No settings backup was saved in this tab. ')+'Keep this page open and the radio powered during the transfer.',
     'FLASH BLUETOOTH',{detailLines:true,primaryAction:true});
   if (!approved) return;
   if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Review the update again.');
@@ -2169,7 +2195,8 @@ async function restoreWirelessUpdate(){
   if(!saved||state.busy||state.wirelessDraft)return;
   const {update,bytes}=saved,{item,wifi}=update;
   if(!['bluetooth','wifi'].includes(update.method)||!['prepared','handoff','relayed','unconfirmed','transferred','verified'].includes(update.phase)||
-    !item?.name||!item.hardware||!item.version||(update.publicKey&&!/^[a-f0-9]{64}$/.test(update.publicKey)))return;
+    !item?.name||!item.hardware||(!item.version&&!(update.method==='bluetooth'&&item.local))||
+    (update.publicKey&&!/^[a-f0-9]{64}$/.test(update.publicKey)))return;
   if(typeof update.settingsCheck==='string'&&update.settingsCheck.startsWith('Checked values match the backup:'))update.settingsCheck='';
   if(update.method==='wifi'&&['handoff','relayed'].includes(update.phase)){
     try{
@@ -2193,6 +2220,21 @@ function restoreWirelessCatalogSelection(){
   if(!draft||!state.wirelessImage||state.busy||state.pkg||state.port||state.installMode!=='update'||wirelessResultAvailable())return;
   const linked=linkedCatalogSelections();
   if(linked.build&&linked.build!==draft.item.name||linked.hardware&&linked.hardware!==draft.item.hardware)return;
+  if(draft.method==='bluetooth'&&draft.item.local){
+    try{
+      const bytes=state.wirelessImage,pkg=inspectFirmware(draft.item.name,bytes);
+      const bluetoothItem=localBluetoothItem(pkg,draft.item.hardware);
+      if(!wirelessDraftMatches('bluetooth',bluetoothItem))return;
+      $('provider').value='Custom';
+      filterCatalog('provider');
+      if(!Array.from($('hardware').options).some(option=>option.value===bluetoothItem.hardware))return;
+      $('hardware').value=bluetoothItem.hardware;
+      state.localFirmware={bytes,bluetoothItem};
+      updateFirmwareSelectionSummary();
+      controls();
+    }catch{/* The saved file must pass the same inspection as a new selection. */}
+    return;
+  }
   const item=state.items.find(candidate=>wirelessDraftMatches(draft.method,candidate));
   if(!item)return;
   for(const id of ['provider','hardware','role','version']){
@@ -2223,7 +2265,7 @@ async function updateFirmware(){
   if(state.wirelessDraft?.publicKey&&state.wirelessDraft.publicKey!==device.publicKey)
     fail('The prepared update belongs to a different radio. Reconnect that radio or discard the prepared update.');
   if($('hardware').value!==board.hardware)fail(`Select ${board.hardware} for the connected radio.`);
-  if(!$('artifact').value)applyAutomaticSelections(device);
+  if(!state.localFirmware&&!$('artifact').value)applyAutomaticSelections(device);
   if(wifiCompanionReady()){
     if(!wifi)await prepareWifiCompanionUpdate();
     await startWifiCompanionHotspot();
@@ -2268,7 +2310,9 @@ async function verifyWirelessUpdate(){
   }
   if(!versionMatches){
     state.wirelessRestoreTarget=null;
-    state.wirelessVerifyMessage=reported?`Radio reports ${reported}. Expected ${draft.item.version}.`:'The radio did not report an exact installed version.';
+    state.wirelessVerifyMessage=reported
+      ?expected?`Radio reports ${reported}. Expected ${draft.item.version}.`:`Radio reports ${reported}. Compare this with your custom firmware's version.`
+      :'The radio did not report an exact installed version.';
     notice(state.wirelessVerifyMessage);
     return;
   }
@@ -3883,6 +3927,7 @@ function invalidateFirmwareSelection() {
   $('radio-preset').value='custom';
   for(const [id,value]of [['preset','unchanged'],['cross','unchanged'],['frequency','911.150'],['bandwidth','250000'],['sf','7'],['cr','5'],['mode','rxtx'],['preamble','0']])$('media-mesh-'+id).value=value;
   state.nrfPrepareResume=null;
+  state.localFirmware=null;
   state.customFirmwareSource=null;
   state.expansionInspection=null;
   if(!state.skipBackupForOperation)$('skip-backup').checked=false;
@@ -3943,6 +3988,7 @@ async function loadFirmware(name, bytes, item = null,{allowModeSync=true}={}) {
   // Reloading a pending flow's original image must not reinterpret its mode.
   const syncCustomMode=allowModeSync!==false&&customInstallModeSyncAllowed();
   const preserveMeshtasticInstall=state.installMode==='install'&&(isMeshtasticMigration()||installModeSource?.kind==='meshtastic');
+  const local=!item?.name;
   await clearFirmwareSelection();
   const exact=item?.name===name?item:state.items.find(i=>i.hardware===$('hardware').value&&i.name===name),hints=item||exact||state.items.find(i=>i.hardware===$('hardware').value);
   // Board-wide erase/bootloader hints may be reused for a custom file, never
@@ -3964,6 +4010,7 @@ async function loadFirmware(name, bytes, item = null,{allowModeSync=true}={}) {
   }
   const pkg = inspectFirmware(name,bytes);
   state.radioDefaults={name,bytes:bytes.slice(),sourceSha256:hash(bytes),verifiedSourceSha256:expected||null,inspection:null,appliedSettings:null,dirty:false,provenance:null};
+  if(local)state.localFirmware={bytes:state.radioDefaults.bytes,bluetoothItem:localBluetoothItem(pkg,$('hardware').value)};
   state.pkg = pkg;state.item=item;state.backupApproved=null; $('image-name').textContent = pkg.name; $('image-kind').textContent = pkg.kind; $('image-size').textContent = size(bytes.length); $('image-sha').textContent = pkg.sha256;refreshFirmwareWarnings();
   let customModeNotice='';
   if(syncCustomMode&&(!exact||$('provider').value==='Custom')&&customInstallModeSyncAllowed()&&pkg.architecture==='esp32'&&!pkg.expert&&((pkg.merged===true&&pkg.kind==='Merged install')||(pkg.merged===false&&pkg.kind==='Application update'&&!preserveMeshtasticInstall))){

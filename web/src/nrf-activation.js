@@ -20,7 +20,7 @@ function version(value,format=companionVersion){
   const text=value.trim(),match=rawVersion.exec(text)||format.exec(text);
   return match?normalizeVersion(match[1]):null;
 }
-function expectedVersion(pkg){
+export function nrfApplicationVersion(pkg){
   const fromName=filenameVersion.exec(pkg.name)?.[1],fromIdentity=version(pkg.firmwareIdentity?.versionText);
   if(fromName){
     const parsed=version(fromName);
@@ -59,7 +59,7 @@ export function createNrfActivationCheck({pkg,device,knownApplicationPort,hardwa
   const t1000=device?.role==='companion'&&expectedRole==='companion'&&models.has(device.model)&&(hardware==null||hardware===hardwareName)&&bootloader.test(device.bootloaderVersion||'');
   if(device?.firmwareFamily==='meshtastic'||!['common-cli','companion'].includes(device?.role)||!device.model||
     (!commonCli&&expectedRole!=='companion')||(commonCli&&!['repeater','roomServer','sensor'].includes(expectedCatalogRole))||(!canWaitForReconnect&&!t1000))return null;
-  const publicKey=key(device.publicKey),appPort=knownApplicationPort?.port,wantedVersion=expectedVersion(pkg);
+  const publicKey=key(device.publicKey),appPort=knownApplicationPort?.port,wantedVersion=nrfApplicationVersion(pkg);
   const appUsbId=usbId(appPort);
   if(!publicKey||key(knownApplicationPort?.publicKey)!==publicKey||!appUsbId||nrfDfuUsbIds.includes(appUsbId)||(!canWaitForReconnect&&appUsbId!=='239a:8029')||!wantedVersion||
     !key(pkg.sha256)||typeof readApplication!=='function'||typeof isCurrent!=='function'||typeof delay!=='function'||typeof now!=='function'||typeof log!=='function')return null;
