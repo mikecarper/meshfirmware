@@ -1,4 +1,5 @@
 import './style.css';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
 import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
@@ -989,7 +990,13 @@ function controls() {
   $('wait-migration').disabled ||= !state.port || !state.migration?.uart || state.migration?.settled;
   $('recover-bridge').disabled ||= !state.port || !state.pkg || !state.migration;
   $('discard-esp-recovery').disabled ||= !state.espRecovery;
-  $('restore').disabled ||= !state.restore || !state.restorePreview || !state.port || restoreWorkflowBlocked() || $('already-bootloader').checked || dfuIds.has(portId(state.port));
+  const appConfig=state.restore?.payload?.role==='app-config',appBluetooth=appConfig&&appConfigBluetoothTarget();
+  $('restore').disabled ||= !state.restorePreview || restoreWorkflowBlocked() ||
+    (!appBluetooth&&(!state.port||$('already-bootloader').checked||dfuIds.has(portId(state.port))));
+  $('new-hardware').disabled ||= appConfig;
+  $('replace-identity').disabled ||= appConfig&&!state.restorePreview?.privateIdentity;
+  $('restore').disabled ||= appConfig&&!state.restorePreview?.operations.length&&!$('replace-identity').checked;
+  $('restore').disabled ||= !state.restore;
   $('restore').disabled ||= state.restore?.payload?.role==='common-cli'&&!state.restorePreview?.operations?.length&&!($('replace-identity').checked&&state.restorePreview?.privateIdentity);
   for (const id of ['touch','probe','send-command','binary-mode','verify-app']) $(id).disabled ||= !state.port;
   $('backup').disabled ||= !state.port&&$('backup-role').value!=='ripple';
@@ -1842,8 +1849,9 @@ async function connectBluetoothRadio({verification=false}={}){
     let device;
     ({link,device}=await identifyBluetoothRadio(selected));
     if(appleMobile)void prepareLocalBackupDownloads()?.catch(()=>{});
-    const backup=previous&&device.publicKey&&previous.link.device.id===selected.id&&previous.device.publicKey===device.publicKey?previous.backup:null;
-    state.bluetooth={link,device,backup};
+    const sameRadio=device.publicKey&&previous?.link.device.id===selected.id&&previous?.device.publicKey===device.publicKey;
+    state.bluetooth={link,device,backup:sameRadio?previous.backup:null,
+      appConfigChannels:sameRadio?previous.appConfigChannels:undefined};
     if (bluetoothNrfCompanion(device) && canReadBootSlots(device, 'nrf52')) {
       await probeBootSlots(link, device);
       if (!link.connected) throw link.error || new Error('The radio disconnected while reading its firmware slots.');
@@ -1881,7 +1889,7 @@ async function captureBluetoothBackup({downloadFile=true}={}){
   if(continuingDeviceFlow()||restoreWorkflowBlocked()||!session?.link.connected||isMeshtastic(session.device))fail('Connect a running MeshCore Companion over Bluetooth before backing up.');
   let result=session.pendingBackup;
   if(!result){
-    const archive=await new MeshCore(session.link).backup(progress),payload=verifyBackup(archive);
+    const archive=await new MeshCore(session.link).backup(progress,{appFormat:true,appChannels:session.appConfigChannels}),payload=verifyBackup(archive);
     if(!session.link.connected||state.bluetooth!==session||payload.publicKey!==session.device.publicKey)fail('Bluetooth identity or connection changed during backup. Reconnect the intended Companion.');
     const filename=`mc.config_backup.bluetooth.${new Date().toISOString().replace(/[:.]/g,'-')}.json`;
     result={archive,filename,coverage:backupCoverage(archive),json:JSON.stringify(archive,null,2)};
@@ -5999,6 +6007,24 @@ function showRestorePreview(){
     state.restorePreview={role:'ripple',privateIdentity:true};
     $('restore-summary').textContent=`Verified Ripple identity ${p.publicKey.slice(0,12)}. Restore moves only this identity to a MeshCore companion or Wadamesh.`;
     $('restore-report').textContent=p.files.length?`${p.files.length} original SD files are preserved. Use Download SD files to restore them to Ripple. Contacts, channels and preferences are not converted to companion settings.`:'Saved contacts, channels and preferences were not captured. Add the Ripple SD folder to preserve its original files.';
+  }else if(p.role==='app-config'){
+    const {config}=p,channels=config.channels||[],contacts=config.contacts||[];
+    const operations=[
+      ...(channels.length?[`${channels.length} channels`]:[]),
+      ...(contacts.length?[`${contacts.length} contacts`]:[]),
+      ...(config.name!==undefined?['Node name']:[]),
+      ...(config.radio_settings?['Radio settings']:[]),
+      ...(config.position_settings?['Advertised position']:[]),
+      ...(Object.keys(config.other_settings||{}).length?['Other supported node settings']:[]),
+    ];
+    state.restorePreview={role:p.role,operations,privateIdentity:!!config.private_key};
+    $('restore-summary').textContent='MeshCore app config ready for review.';
+    $('restore-report').textContent=[
+      ...operations.map(label=>'Ready: '+label),...channels.map(channel=>'Channel: '+channel.name),
+      'Channels and contacts are merged into the selected Companion.',
+      config.private_key?'The config includes a private key. Select identity replacement only if you want to use it.':'The radio keeps its current identity.',
+      'The Companion API applies channel names and keys. Per-channel region scope, retention and app-only preferences stay in the app JSON.',
+    ].join('\n');
   }else fail('This backup role is not supported for restore.');
 }
 $('import-backup-json').onclick=()=>{if(!state.busy){$('backup-file').value='';$('backup-file').click();}};
@@ -6007,16 +6033,78 @@ $('backup-file').onchange = () => operation(async () => {
   revealPanel('backups');
   state.restore=null;state.restorePreview=null;$('restore-preview').hidden=true;$('restore-summary').textContent='';$('restore-report').textContent='';$('new-hardware').checked=false;$('replace-identity').checked=false;
   const file=$('backup-file').files[0];if(!file)return;if(file.size>(8<<20))fail('Backup exceeds 8 MiB.');
-  const raw=await file.text();
+  let raw;try{raw=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());}
+  catch{fail('Choose a valid UTF-8 JSON backup.');}
   notice('Validating backup integrity locally…');
   const archive=await parseBackup(raw,{validatePython:args=>(state.planner ||=new BrowserPlanner()).call('validateBackup',args)}),p=verifyBackup(archive);state.restore=archive;
   if(p.role==='ripple'){state.backupApproved=null;state.rippleBackup={archive,json:raw,summary:backupSummary(archive),coverage:backupCoverage(archive),filename:file.name,port:null};$('ripple-summary').textContent=`Imported verified Ripple identity ${p.publicKey.slice(0,12)}. ${p.files.length} original SD files.`;}
   if(p.role==='companion'&&p.wadamesh)rememberWadameshBackup({archive,json:raw,summary:backupSummary(archive),coverage:backupCoverage(archive),filename:file.name,port:null});
   try{showRestorePreview();}catch(error){state.restore=null;state.restorePreview=null;$('restore-preview').hidden=true;throw error;}
+  if(p.role==='app-config'){
+    $('backup-summary').textContent='MeshCore app JSON loaded. Review it and connect your Companion over USB or Bluetooth.';
+    return;
+  }
   $('backup-summary').textContent=p.role==='ripple'?'Verified Ripple backup. Download its private key or original SD files, or review identity restore. Nothing uploaded or written.':p.role==='companion'?`Verified local archive: ${p.publicKey.slice(0,12)} - ${p.channels.length} channels - ${p.contacts.length} contacts. Nothing uploaded or restored.`:'Verified CommonCLI JSON. Review supported settings, then restore through the serial console. Nothing uploaded or written.';
 });
+function appConfigBluetoothTarget(){
+  const session=state.bluetooth;
+  return !state.port&&session?.link.connected&&session.device.role==='companion'&&!isMeshtastic(session.device)?session:null;
+}
+async function restoreAppConfigBackup(archive){
+  const session=appConfigBluetoothTarget(),port=state.port,replaceIdentity=$('replace-identity').checked;
+  const preview=state.restorePreview;
+  if(!preview||(!preview.operations.length&&!replaceIdentity))fail('This JSON has no supported settings selected for restore.');
+  if(!session)requireMeshCoreApplication();
+  let generation=state.generation;
+  const assertCurrent=()=>{
+    if(state.restore!==archive||state.port!==port||state.generation!==generation||
+      $('replace-identity').checked!==replaceIdentity||restoreWorkflowBlocked()||
+      (session?appConfigBluetoothTarget()!==session:$('already-bootloader').checked))
+      fail('The selected backup or radio changed. Restore stopped.');
+  };
+  const restore=async link=>{
+    assertCurrent();
+    const radio=new MeshCore(link),self=await radio.self(),target=bytesToHex(self.subarray(4,36));
+    if(self[1]!==1||(session&&target!==session.device.publicKey))fail('Connect the intended MeshCore Companion.');
+    const detail=[`Target radio: ${target.slice(0,12)}`,...preview.operations,
+      replaceIdentity?'Replace the target identity':'Keep the target identity'].join('\n');
+    if(!await confirm('Restore MeshCore app config?',detail,
+      'Restore merges channels and contacts and writes the listed settings in order. Keep the radio connected until readback finishes.',
+      'RESTORE APP CONFIG',{detailLines:true,primaryAction:true}))return;
+    assertCurrent();
+    if(state.verification)clearVerification();
+    invalidateApplicationEvidence();invalidateFirmwareSelection();generation=state.generation;
+    const guarded={};
+    for(const method of ['read','write','readFrame','writeFrame'])if(typeof link[method]==='function'){
+      guarded[method]=async(...args)=>{
+        assertCurrent();
+        const value=await link[method](...args);
+        assertCurrent();
+        return value;
+      };
+    }
+    if(session){session.backup=null;session.pendingBackup=null;session.reviewedUpdate=null;}
+    let result;
+    try{result=await new MeshCore(guarded).restoreAppConfig(archive,{replaceIdentity,expectedTargetPublicKey:target},progress);}
+    catch(error){$('restore-summary').textContent='Restore stopped. Check the operation status before retrying.';throw error;}
+    if(session){
+      const channels=archive.payload.config.channels;
+      if(channels?.length){
+        const preferences=new Map((session.appConfigChannels||[]).map(channel=>[channel.secret,channel]));
+        for(const channel of channels)preferences.set(channel.secret,channel);
+        session.appConfigChannels=[...preferences.values()];
+      }
+      if(result.identityChanged)session.device.publicKey=result.publicKey;
+    }
+    $('restore-summary').textContent=`Restored and checked. Channels changed: ${result.channels}. Contacts changed: ${result.contacts}.`;
+    notice('Supported app settings restored and checked.');
+  };
+  if(session)return restore(session.link);
+  return linkOperation(restore);
+}
 async function restoreSelectedBackup(bootloaderBackup=null){
   if(restoreWorkflowBlocked())fail('Finish the pending write, reset, migration or recovery before restoring settings.');
+  if(state.restore?.payload?.role==='app-config')return restoreAppConfigBackup(state.restore);
   requireMeshCoreApplication();
   if(!state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked)fail('Select the radio’s application USB port before restoring settings; restore cannot run in ROM/DFU.');
   const archive=state.restore,generation=state.generation,port=state.port,pkg=state.pkg,plan=state.plan,installMode=state.installMode,p=verifyBackup(archive),options={newHardware:$('new-hardware').checked,replaceIdentity:$('replace-identity').checked};

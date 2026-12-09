@@ -313,6 +313,8 @@ for (const [mode,title] of [
   const savedChannel=Buffer.from(archive.payload.channels[0],'hex');
   assert.equal(savedChannel.subarray(2,34).toString().split('\0')[0],'Fixture channel');
   assert.equal(savedChannel[34],7);
+  assert.deepEqual(archive.channels,[{name:'Fixture channel',secret:'07'+'00'.repeat(15),
+    region_scope_name:null,region_scope_key:null,message_retention_duration_seconds:null}]);
   if(trial){
     await page.locator('#flash-progress-reconnect.next-action').waitFor({timeout:8000});
     assert.deepEqual(await page.evaluate(()=>({dfu:!!window.dfuRequested,chooser:window.dfuFixture.chooser})),{dfu:false,chooser:0});
@@ -388,7 +390,26 @@ for (const [mode,title] of [
   await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor({timeout:5000});
   assert.doesNotMatch(await page.locator('#wireless-update-status').textContent(),/Channels differ|settings match/i);
   assert.equal(await page.evaluate(()=>window.channelWrites),1);
-  verifyTraffic();
+  if(mode==='local'){
+    const channels=[{name:'#caf\u00e9\u{1f4fb}',secret:'07'+'00'.repeat(15),
+      region_scope_name:'#region',region_scope_key:'18'.repeat(16),message_retention_duration_seconds:21600}];
+    await page.locator('#backup-file').setInputFiles({name:'exported-config.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify({channels}),'utf8')});
+    await page.locator('#restore-summary').getByText(/MeshCore app config ready/).waitFor({timeout:5000});
+    assert.match(await page.locator('#restore-report').textContent(),new RegExp(channels[0].name));
+    assert.equal(await page.locator('#replace-identity').isDisabled(),true);
+    await page.locator('#restore').click();
+    await page.locator('#confirm-submit').click();
+    await page.locator('#restore-summary').getByText(/Channels changed: 1. Contacts changed: 0/).waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.channelWrites),2);
+    const [updatedBackup]=await Promise.all([
+      page.waitForEvent('download'),page.locator('#backup-bluetooth').click(),
+    ]);
+    const updated=JSON.parse(await readFile(await updatedBackup.path(),'utf8'));
+    assert.deepEqual(updated.channels,channels);
+    assert.equal(updated.public_key,archive.public_key);
+  }
+  verifyTraffic(local?['07'+'00'.repeat(15),'18'.repeat(16)]:[]);
 });
 
 test('a second lost Companion connection unlocks Connect & back up without flashing', {timeout:10000}, async t=>{

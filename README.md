@@ -33,6 +33,16 @@ with the selected radio. A mismatch prompts before erase or upload; choose
 
 ## Backup and restore
 
+In the web flasher, open **Backup & restore** and use **Import JSON** with
+the MeshCore app's exported config. Restore merges channels and contacts and
+applies the supported settings to a running Companion over USB or Bluetooth.
+The radio keeps its identity unless you select identity replacement.
+
+Bluetooth backups include readable UTF-8 app config fields and the flasher's
+checksummed recovery data in the same JSON. Per-channel scope and retention
+come from the app JSON. If you restore that JSON and back up the same radio
+in the same tab, matching channels carry those preferences into the export.
+
 Windows offers a backup-only option; both platforms offer backup before flashing.
 Logical MeshCore backups require running firmware, not ROM/DFU mode.
 If an nRF52 radio is already in DFU, both scripts offer to ask a compatible

@@ -14,6 +14,96 @@ function payload() {
   const channel=new Uint8Array(50);channel[0]=18;
   return {role:'companion',publicKey:publicFromPrivate(key),self:hex(self),info:hex(info),privateKey:'0e'+hex(key),channels:[hex(channel)],contacts:[],options:{},cli:{},safeForWipe:false};
 }
+test('MeshCore app channel JSON loads and exports alongside the Bluefy recovery data',async()=>{
+  const name='#caf\u00e9\u{1f4fb}',secret='31'.repeat(16);
+  const channel={name,secret,region_scope_name:'#r\u00e9gion',region_scope_key:'72'.repeat(16),message_retention_duration_seconds:21600};
+  const archive=await parseBackup(JSON.stringify({channels:[channel]}));
+  assert.deepEqual(verifyBackup(archive).config.channels,[channel]);
+  const p=payload(),row=Buffer.from(p.channels[0],'hex');
+  row.set(enc(name),2);row.set(Buffer.from(secret,'hex'),34);p.channels[0]=hex(row);
+  const backup=sealBackup(p,{appFormat:true,appChannels:[channel]});
+  assert.deepEqual(verifyBackup(backup).channels,p.channels);
+  assert.deepEqual(JSON.parse(JSON.stringify(backup)).channels,[channel]);
+  assert.equal(backup.private_key,p.privateKey.slice(2));
+  assert.throws(()=>verifyBackup({...backup,channels:[]}),/SHA-256/);
+  assert.equal(sealBackup(p,{appFormat:true,appChannels:[{...channel,secret:'55'.repeat(16)}]})
+    .channels[0].message_retention_duration_seconds,null);
+});
+
+test('app JSON rejects ambiguous identity and channels that cannot fit on the wire',async()=>{
+  const p=payload(),channel={name:'#'+ '\u00e9'.repeat(15),secret:'13'.repeat(16)};
+  await parseBackup(JSON.stringify({channels:[channel]}));
+  for(const name of [channel.name+'x','#bad\u0000name','#\ud800'])
+    await assert.rejects(parseBackup(JSON.stringify({channels:[{...channel,name}]})),/UTF-8/);
+  await assert.rejects(parseBackup(JSON.stringify({channels:[{...channel,secret:'123'}]})),/32 hexadecimal/);
+  await assert.rejects(parseBackup(JSON.stringify({public_key:'12'.repeat(32),private_key:p.privateKey.slice(2)})),/do not match/);
+});
+
+test('app channel restore merges records and checks capacity before any writes',async()=>{
+  const p=payload(),core=new MeshCore({}),writes=[];
+  const named=Buffer.alloc(50);named.set([18,0]);named.set(enc('Existing'),2);named.fill(0x12,34);
+  const empty=Buffer.alloc(50);empty.set([18,1]);
+  const rows=[named,empty],name='#\u65e5\u672c',secret='87'.repeat(16);
+  core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>Uint8Array.of(13,14,2,2);
+  core.channels=async()=>rows;
+  core.request=async command=>{
+    if(command[0]===31)return rows[command[1]];
+    assert.equal(command[0],32);
+    writes.push(command);
+    rows[command[1]]=Uint8Array.from([18,...command.slice(1)]);
+    return Uint8Array.of(0);
+  };
+  const channel={name,secret};
+  const overfull=await parseBackup(JSON.stringify({channels:[channel,{name:'Extra',secret:'99'.repeat(16)}]}));
+  await assert.rejects(core.restoreAppConfig(overfull),/inventory is full/);
+  assert.equal(writes.length,0);
+  const archive=await parseBackup(JSON.stringify({channels:[channel]}));
+  const result=await core.restoreAppConfig(archive,{expectedTargetPublicKey:p.publicKey});
+  assert.deepEqual(result,{channels:1,contacts:0,publicKey:p.publicKey,identityChanged:false});
+  assert.equal(rows[0],named);
+  assert.deepEqual(rows[1].slice(2,2+enc(name).length),enc(name));
+  assert.deepEqual(Buffer.from(rows[1].slice(34)).toString('hex'),secret);
+  assert.equal((await core.restoreAppConfig(archive)).channels,0);
+  assert.equal(writes.length,1);
+});
+
+test('app config restores supplied contact and node settings while keeping unrelated radio prefs',async()=>{
+  const p=payload(),core=new MeshCore({}),self=Buffer.alloc(90),info=Buffer.from(p.info,'hex'),writes=[];
+  self.set(Buffer.from(p.self,'hex'));self.set([1,2,19,0],44);info[80]=1;
+  const items=[];
+  core.self=async()=>self;core.info=async()=>info;core.contacts=async()=>items;
+  core.request=async command=>{
+    writes.push(command[0]);
+    const bytes=Buffer.from(command);
+    switch(command[0]){
+      case 9: {
+        const row=Buffer.alloc(148);
+        row.set(bytes);row[0]=3;row[50]=0xcc;
+        items.push(row);break;
+      }
+      case 8: self.fill(0,58);self.set(bytes.subarray(1),58);break;
+      case 14: self.set(bytes.subarray(1,9),36);break;
+      case 38: self.set([bytes[4],bytes[3],bytes[2],bytes[1]],44);break;
+      case 12: self[2]=bytes[1];break;
+      case 11: self.set(bytes.subarray(1,11),48);assert.equal(bytes[11],1);break;
+      default: assert.fail(`Unexpected write ${bytes[0]}`);
+    }
+    return Uint8Array.of(0);
+  };
+  const archive=await parseBackup(JSON.stringify({name:'Caf\u00e9',
+    radio_settings:{frequency:910625,bandwidth:125000,spreading_factor:8,coding_rate:5,tx_power:-2},
+    position_settings:{latitude:'-47.5',longitude:'122.25'},other_settings:{manual_add_contacts:1},
+    contacts:[{name:'\u65e5\u672c',public_key:'12'.repeat(32),type:2,flags:0,latitude:'1.3',longitude:'-1.7',
+      last_advert:1234567,last_modified:1234568,out_path:'acbb',path_hash_mode:1}],
+  }));
+  const result=await core.restoreAppConfig(archive);
+  assert.equal(result.contacts,1);
+  assert.deepEqual(writes,[9,8,14,38,12,11]);
+  assert.deepEqual([...self.subarray(44,48)],[1,2,19,1]);
+  assert.equal(self.readInt32LE(36),-47500000);
+  assert.equal(items[0][35],65);
+  assert.equal(items[0].subarray(100,106).toString(),'\u65e5\u672c');
+});
 test('a merged Companion install needs an intact backup of the detected private identity',()=>{
   const p=payload(),archive=sealBackup(p);
   assert.equal(mergedCompanionBackup(archive,p.publicKey).privateKey,p.privateKey);

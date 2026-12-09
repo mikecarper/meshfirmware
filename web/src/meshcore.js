@@ -10,6 +10,8 @@ import { COMMON_CLI_COMMANDS, commonCliReplyState, isCommonCliScalarBackupQuery 
 import { captureRegions, validateRegions } from './regions.js';
 import { captureSettingCapabilities, validateSettingCapabilityRecord, shouldSkipSetting, settingCapability } from './setting-capabilities.js';
 import { backupCommands } from './backup-fields.js';
+import { appChannelMatches, appConfigFromCompanion, appContactMatches, appContactRecord, companionOtherSettings,
+  isAppConfig, parseAppConfig, planAppChannels } from './app-config.js';
 
 const readingField = command => `Reading · ${backupCommands[command]?.[1] ?? (command==='region'?'Region list':'Settings')}…`;
 
@@ -157,8 +159,9 @@ export function publicFromPrivate(key) {
   scalar %= ed25519.CURVE.n; if (!scalar) fail('Invalid zero identity.');
   return bytesToHex(ed25519.ExtendedPoint.BASE.multiply(scalar).toRawBytes());
 }
-export function sealBackup(payload) {
-  const archive = { schema: 'org.meshfirmware.web-backup/v1', createdUtc: new Date().toISOString(), payload };
+export function sealBackup(payload,{appFormat=false,appChannels}={}) {
+  const archive = { ...(appFormat?appConfigFromCompanion(payload,appChannels):{}),
+    schema: 'org.meshfirmware.web-backup/v1', createdUtc: new Date().toISOString(), payload };
   return { ...archive, sha256: hash(encode(canonical(archive))) };
 }
 export function verifyBackup(archive) {
@@ -166,7 +169,12 @@ export function verifyBackup(archive) {
   const {sha256,...covered} = archive;
   if (hash(encode(canonical(covered))) !== sha256) fail('Backup SHA-256 mismatch.');
   const p = archive.payload;
-  if (!p || !['companion','common-cli','ripple'].includes(p.role) || p.safeForWipe !== false) fail('Invalid backup metadata.');
+  if (!p || !['companion','common-cli','ripple','app-config'].includes(p.role) || p.safeForWipe !== false) fail('Invalid backup metadata.');
+  if(p.role==='app-config'){
+    const config=parseAppConfig(p.config),key=config.private_key?publicFromPrivate(unhex(config.private_key)):null;
+    if(key&&config.public_key&&config.public_key!==key)fail('App config private and public keys do not match.');
+    return {...p,config,publicKey:config.public_key||key};
+  }
   if(p.role==='ripple')return validateRipplePayload(p);
   if(p.capabilities!==undefined)validateSettingCapabilityRecord(p.capabilities);
   if (p.role === 'companion') {
@@ -193,6 +201,11 @@ export async function parseBackup(raw, { validatePython } = {}) {
   if (typeof raw !== 'string' || encode(raw).length > (16 << 20)) fail('Backup exceeds the 16 MiB limit.');
   const archive=JSON.parse(raw);
   if (archive?.schema === 'org.meshfirmware.web-backup/v1') { verifyBackup(archive); return archive; }
+  if (isAppConfig(archive)) {
+    const result=sealBackup({role:'app-config',safeForWipe:false,config:parseAppConfig(archive)});
+    verifyBackup(result);
+    return result;
+  }
   if (archive?.schema !== 'org.meshfirmware.meshcore-backup/v1' || typeof validatePython !== 'function') fail('This backup needs the exact MeshCore archive validator.');
   const privateHex=archive.payload?.sections?.identity_private_key?.data?.private_key, expectedPub=archive.payload?.source?.node?.public_key?.toLowerCase();
   if(privateHex && publicFromPrivate(unhex(privateHex))!==expectedPub) fail('Private/public identity verification failed.');
@@ -357,7 +370,7 @@ export class MeshCore {
       channels:compareInventory(channelProof(channels),expected.channels),
       settings:companionSettingsProof(self,info)===expected.settings};
   }
-  async backup(progress = () => {}) {
+  async backup(progress = () => {},{appFormat=false,appChannels}={}) {
     progress(0,'Reading node name, location and radio settings…');
     const self = await this.self(); if (self[1] !== 1) fail('This framed API is not a companion. Choose CommonCLI capture.');
     progress(.02,'Reading firmware information and Bluetooth PIN…');
@@ -397,7 +410,85 @@ export class MeshCore {
     progress(.97,'Checking that the radio’s identity is unchanged…');
     if (bytesToHex((await this.self()).subarray(4,36)) !== publicKey) fail('Identity changed during backup.');
     if(p.cli['get bluetooth.name']&&!unsupportedBluetoothNameReply(p.cli['get bluetooth.name'])) { try { p.cli['get bluetooth.name']=bluetoothName(p.cli['get bluetooth.name']); } catch { p.cli['get bluetooth.name']=null; } }
-    const archive=sealBackup(p);verifyBackup(archive);progress(1,'Settings backup verified.');return archive;
+    const archive=sealBackup(p,{appFormat,appChannels});verifyBackup(archive);progress(1,'Settings backup verified.');return archive;
+  }
+
+  async restoreAppConfig(archive,{replaceIdentity=false,expectedTargetPublicKey=null}={},progress=()=>{}){
+    const {role,config,publicKey}=verifyBackup(archive);
+    if(role!=='app-config')fail('Choose a MeshCore app configuration.');
+    const source=await this.self(),info=await this.info(),target=bytesToHex(source.subarray(4,36));
+    if(source[1]!==1||(expectedTargetPublicKey&&target!==expectedTargetPublicKey))fail('Connect the intended MeshCore Companion.');
+    const {name,channels,contacts,radio_settings:radio,position_settings:position,other_settings:other}=config;
+    if(replaceIdentity&&!config.private_key)fail('This config has no private key to restore.');
+    if(radio&&radio.tx_power>signedByte(source[3]))fail('App TX power exceeds this radio limit. No settings were written.');
+    const channelWrites=channels?.length?planAppChannels(channels,await this.channels(info[3])):[];
+    const coordinates=position?[position.latitude,position.longitude].map(value=>Math.round(Number(value)*1e6)):null;
+    const params=other&&Object.keys(other).length?{...companionOtherSettings(source),...other}:null;
+    let capacity,contactWrites=[];
+    if(contacts?.length){
+      let version=null;
+      if(isLargeWadameshLayout(info)){
+        try{version=await this.cli('version');}
+        catch(error){if(!(error.meshcoreCommand===66&&error.meshcoreResponseCode===1&&error.meshcoreErrorCode===1))throw error;}
+      }
+      capacity=companionContactCapacity(info,version);
+      const existing=await this.contacts({maxContacts:capacity});
+      const known=new Map(existing.map(row=>[bytesToHex(row.subarray(1,33)),row]));
+      if(known.size+contacts.filter(contact=>!known.has(contact.public_key)).length>capacity)
+        fail('Existing plus imported contacts exceed target capacity. No settings were written.');
+      contactWrites=contacts.map(appContactRecord).filter(row=>{
+        if(row[33]<1||row[33]>4)fail('Unsupported app contact type. No settings were written.');
+        if(row[35]!==255&&row[35]>63&&info[1]<10)fail('This radio does not support the imported multi-byte contact routes.');
+        const old=known.get(bytesToHex(row.subarray(1,33)));
+        return !old||!appContactMatches(old,row);
+      });
+    }
+    if(bytesToHex((await this.self()).subarray(4,36))!==target)fail('The target identity changed during inspection. No settings were written.');
+    const wantedIdentity=replaceIdentity?publicKey:target;
+    if(wantedIdentity!==target){
+      await this.request([24,...unhex(config.private_key)],0);
+      if(bytesToHex((await this.self()).subarray(4,36))!==wantedIdentity)fail('Imported identity did not verify.');
+    }
+    for(const [index,row]of channelWrites.entries()){
+      progress(index/Math.max(1,channelWrites.length)*.4,`Restoring channel ${index+1}/${channelWrites.length}`);
+      await this.request([32,...row.subarray(1)],0);
+      if(!appChannelMatches(await this.request([31,row[1]],18),row))fail('Imported channel readback failed.');
+    }
+    for(const [index,row]of contactWrites.entries()){
+      progress(.4+index/Math.max(1,contactWrites.length)*.3,`Restoring contact ${index+1}/${contactWrites.length}`);
+      await this.request([9,...row.subarray(1,144)],0);
+    }
+    if(contactWrites.length){
+      const observed=new Map((await this.contacts({maxContacts:capacity})).map(row=>[bytesToHex(row.subarray(1,33)),row]));
+      if(contactWrites.some(row=>{
+        const actual=observed.get(bytesToHex(row.subarray(1,33)));
+        return !actual||!appContactMatches(actual,row);
+      }))fail('Imported contact readback failed.');
+    }
+    progress(.75,'Applying selected node settings...');
+    if(name!==undefined)await this.request([8,...encode(name)],0);
+    if(coordinates)await this.request([14,...words(...coordinates,0)],0);
+    if(params){
+      const telemetry=params.telemetry_mode_base|(params.telemetry_mode_location<<2)|(params.telemetry_mode_environment<<4);
+      await this.request([38,params.manual_add_contacts,telemetry,params.advert_location_policy,params.multi_acks],0);
+    }
+    if(radio){
+      await this.request([12,radio.tx_power&255],0);
+      await this.request([11,...words(radio.frequency,radio.bandwidth),radio.spreading_factor,radio.coding_rate,...(info[1]>=9?[info[80]]:[])],0);
+    }
+    const after=await this.self(),data=new DataView(after.buffer,after.byteOffset,after.byteLength);
+    if(bytesToHex(after.subarray(4,36))!==wantedIdentity)fail('Target identity changed during restore.');
+    if(name!==undefined&&bytesToHex(nameBytes(after.subarray(58)))!==bytesToHex(encode(name)))fail('Imported node name readback failed.');
+    if(coordinates&&(data.getInt32(36,true)!==coordinates[0]||data.getInt32(40,true)!==coordinates[1]))fail('Imported position readback failed.');
+    if(params){
+      const observed=companionOtherSettings(after);
+      if(Object.entries(params).some(([key,value])=>observed[key]!==value))fail('Imported other settings readback failed.');
+    }
+    if(radio&&(data.getUint32(48,true)!==radio.frequency||data.getUint32(52,true)!==radio.bandwidth||
+      after[56]!==radio.spreading_factor||after[57]!==radio.coding_rate||signedByte(after[2])!==radio.tx_power))
+      fail('Imported radio settings readback failed.');
+    progress(1,'Supported app settings restored and checked.');
+    return {channels:channelWrites.length,contacts:contactWrites.length,publicKey:wantedIdentity,identityChanged:wantedIdentity!==target};
   }
   async restore(archive, { newHardware = false, replaceIdentity = false, expectedTargetPublicKey = null, keepTargetIdentity = false,
     sections = ['channels','contacts','settings'] } = {}, progress = () => {}) {

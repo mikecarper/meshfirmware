@@ -5004,7 +5004,7 @@ test('migration artifact validator errors are not mislabeled as download restric
 test('importing a validated backup reveals restore controls without restoring or opening USB',async()=>{
   const ui=workbench();await Promise.resolve();collapsedPanels(ui);
   const archive={schema:'org.meshfirmware.web-backup/v1',payload:{role:'companion',publicKey:'a'.repeat(64),channels:[],contacts:[]}};
-  ui.elements.get('backup-file').files=[{name:'backup.json',size:2,text:async()=>'{}'}];ui.context.parseBackup=async()=>archive;ui.context.verifyBackup=value=>value.payload;
+  ui.elements.get('backup-file').files=[new Blob(['{}'])];ui.context.parseBackup=async()=>archive;ui.context.verifyBackup=value=>value.payload;
   await ui.elements.get('backup-file').onchange();assert.equal(ui.elements.get('backups').open,true);assert.equal(ui.evaluate('state.restore'),archive);assert.equal(ui.elements.get('restore').disabled,true);assert.deepEqual(ui.calls,[]);
 });
 
@@ -5012,7 +5012,7 @@ async function commonRestoreWorkbench(){
   const ui=workbench();await Promise.resolve();const archive={schema:'org.meshfirmware.web-backup/v1',sha256:'a'.repeat(64),payload:{role:'common-cli',publicKey:'11'.repeat(32),replies:{'get name':'> Restored'}}};
   const preview={operations:[{id:'name',label:'Node name'}],skipped:[{id:'region',label:'Regions',reason:'Unstructured snapshot requires manual review.'}],warnings:['The primary radio tuple does not record preamble length; restoring it selects the firmware’s automatic preamble.'],privateIdentity:true};
   ui.context.parseBackup=async()=>archive;ui.context.verifyBackup=value=>{assert.ok(value);return value.payload;};ui.context.commonCliRestorePreview=()=>preview;ui.context.selectedPort=ui.port;ui.evaluate('state.port=selectedPort;');
-  ui.elements.get('backup-file').files=[{name:'saved.json',size:2,text:async()=>'{}'}];await ui.elements.get('backup-file').onchange();return {...ui,archive,preview};
+  ui.elements.get('backup-file').files=[new Blob(['{}'])];await ui.elements.get('backup-file').onchange();return {...ui,archive,preview};
 }
 
 test('Import JSON opens only a local file chooser and never opens USB or restores automatically',async()=>{
@@ -7404,7 +7404,7 @@ test('Wadamesh saved-folder enrichment and import preserve original UI files wit
   await ui.elements.get('wadamesh-folder-files').onchange();
   assert.deepEqual(ui.calls,[]);assert.equal(ui.downloads.length,1);assert.equal(verifyWebBackup(JSON.parse(ui.downloads[0].data)).wadamesh.files.length,1);
   assert.equal(ui.elements.get('wadamesh-files').disabled,false);
-  const raw=ui.downloads[0].data;ui.context.parseBackup=async text=>JSON.parse(text);ui.elements.get('backup-file').files=[{name:'wadamesh.json',size:raw.length,text:async()=>raw}];
+  const raw=ui.downloads[0].data;ui.context.parseBackup=async text=>JSON.parse(text);ui.elements.get('backup-file').files=[new Blob([raw])];
   await ui.elements.get('backup-file').onchange();assert.deepEqual(ui.calls,[]);
   assert.match(ui.elements.get('restore-report').textContent,/UI and Wi-Fi.*separately/);assert.equal(ui.elements.get('replace-identity').checked,false);
   await ui.elements.get('wadamesh-files').onclick();assert.equal(ui.downloads.at(-1).type,'application/zip');assert.deepEqual(ui.calls,[]);
