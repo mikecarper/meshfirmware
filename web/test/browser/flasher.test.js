@@ -150,11 +150,12 @@ for (const [mode,title] of [
   if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
     delete Navigator.prototype.serial;
+    if(savedCustom)localStorage.setItem('meshfirmware.selections',JSON.stringify(savedCustom));
     const radio=Object.assign(new EventTarget(),{name:'T1KE_DFU',id:'fixture-t1000-dfu'}),control=new EventTarget();
     const objects=[null,{maximum:256,offset:0,crc:0},{maximum:4096,offset:0,crc:0}];
     const result=window.dfuFixture={chooser:0,connections:0,rejections:0,resumedAt:null,firstRetryReceiptInterval:null,received:[],packetLengths:[],activated:false};
@@ -285,12 +286,22 @@ for (const [mode,title] of [
       companion.chooser++;
       return app;
     }}});
-  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex')});
+  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
+    savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
+  if(mode==='legacy'){
+    assert.equal(await page.locator('#provider').inputValue(),provider);
+    assert.equal(await page.locator('#hardware').inputValue(),'');
+    assert.equal(await page.locator('#firmware-choices').evaluate(details=>details.open),false);
+    assert.equal(await page.locator('#firmware-file').isVisible(),false);
+    assert.equal(await page.locator('#connect-bluetooth.next-action').isVisible(),true);
+  }
   if(local){
     await page.locator('#firmware-choices > summary').click();
     await page.locator('#provider').selectOption('Custom',{timeout:5000});
     await page.locator('#hardware').selectOption(hardware,{timeout:5000});
+    assert.equal(await page.locator('#firmware-file').isVisible(),true);
+    assert.equal(await page.locator('#connect-bluetooth.next-action').isVisible(),true);
     const upload=async (filename,buffer)=>{
       await page.locator('#firmware-file').setInputFiles({name:filename,mimeType:'application/zip',buffer},{timeout:5000});
       await page.waitForFunction(name=>document.getElementById('image-name').textContent===name,filename,{timeout:5000});
@@ -840,6 +851,7 @@ test('Apple mobile browsers offer collapsed Bluetooth help and show Bluefy links
     const open = page.locator('#open-bluefy');
     const get = page.locator('#get-bluefy');
     assert.equal(await open.isVisible(), showLinks);
+    if(showLinks)assert.equal(await open.getAttribute('aria-current'),'step');
     assert.equal(await get.isVisible(), showLinks);
     assert.equal(await page.locator('#select-port').isVisible(), !appleMobile);
     assert.equal(await page.locator('#connect-bluetooth').isVisible(), bluetooth);

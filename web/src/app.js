@@ -880,15 +880,19 @@ function nextFlasherControl(){
     if(!$('reconnect-wireless').hidden&&!$('reconnect-wireless').disabled)return 'reconnect-wireless';
     if(!state.port&&!$('update-firmware').hidden)return 'update-firmware';
   }
-  if(!state.port&&navigator.bluetooth?.requestDevice&&$('provider').value==='Custom'&&!state.pkg&&!state.archive)
-    return $('hardware').value?'firmware-file':'hardware';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
   if(!state.port&&state.pkg?.architecture!=='uf2'){
-    if(state.bluetooth?.link.connected&&!$('bluetooth-hardware').hidden)return 'bluetooth-hardware';
-    if(state.bluetooth?.link.connected&&!$('hardware').value)return 'hardware';
-    if(state.bluetooth?.link.connected&&$('hardware').value&&!$('artifact').value&&!state.pkg)return 'artifact';
-    if(bluetoothFirst()&&!state.bluetooth?.link.connected&&!$('connect-bluetooth').disabled)return 'connect-bluetooth';
+    if(state.bluetooth?.link.connected){
+      if(!$('bluetooth-hardware').hidden)return 'bluetooth-hardware';
+      if(!$('hardware').value)return 'hardware';
+      if(state.archive&&!state.pkg)return $('archive-entry').value?'load-entry':'archive-entry';
+      if(!state.pkg&&$('provider').value==='Custom')return 'firmware-file';
+      if(!state.pkg&&!$('artifact').value)return 'artifact';
+    }else{
+      if(bluetoothFirst()&&!$('connect-bluetooth').disabled)return 'connect-bluetooth';
+      if(appleMobile&&!$('open-bluefy').hidden)return 'open-bluefy';
+    }
     return 'select-port';
   }
   if(state.recovery?.phase==='reselect-dfu')return 'select-port';
@@ -6331,6 +6335,9 @@ getCatalog().then(async catalog => {
   // Older saved versions remain visible, but only a marked user choice is a
   // preference during automatic device selection. Others use the latest.
   saved.provider=catalogProvider(saved.provider)||'Keymind Cascade';
+  // Local files do not carry over to a new page. Restore an explicit link or
+  // pending update through its own flow, without reusing an empty file picker.
+  if(saved.provider==='Custom'&&$('provider').value!=='Custom'&&!installModeLocked())saved={provider:'Keymind Cascade'};
   // Older storage did not distinguish automatic Keymind from a user choice.
   // Keep deliberate legacy alternatives, but let the former default follow
   // this board. New selections save that distinction explicitly.
