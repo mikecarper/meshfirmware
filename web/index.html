@@ -16,7 +16,7 @@
     <header class="page-header" id="flasher">
       <div class="page-heading"><h1>Flash firmware</h1><p id="step-guidance" role="status" aria-live="polite">Connect your radio to get started.</p></div>
       <div id="reconnect-callout" class="reconnect-callout" role="alert" aria-live="assertive" hidden><strong id="reconnect-title">Select the same radio again</strong><p id="reconnect-detail">The radio’s USB port changed. Click below and choose the same physical radio.</p></div>
-      <div class="connect-controls"><button id="start-new-radio" class="primary" type="button" aria-describedby="new-radio-hint" hidden disabled data-lock>Flash a new device</button><button id="select-port" class="primary step-button" aria-label="Choose USB port" data-lock><span class="usb-port-choice"><span id="select-port-label" class="action-label">Choose USB port</span><small id="selected-port" hidden></small></span><span class="action-icon" aria-hidden="true">↗</span></button><a id="browser-status" class="tag" href="#console" title="Open the serial console and operation log">Checking Web Serial…</a><button id="connect-bluetooth" class="secondary" type="button" aria-describedby="bluetooth-status" data-lock hidden>Connect via Bluetooth</button>
+      <div class="connect-controls"><button id="start-new-radio" class="primary" type="button" aria-describedby="new-radio-hint" hidden disabled data-lock>Flash a new device</button><button id="select-port" class="primary step-button" aria-label="Connect USB radio" data-lock><span class="usb-port-choice"><span id="select-port-label" class="action-label">Connect USB radio</span><small id="selected-port" hidden></small></span><span class="action-icon" aria-hidden="true">↗</span></button><a id="browser-status" class="tag" href="#console" title="Open the serial console and operation log">Checking Web Serial…</a><button id="connect-bluetooth" class="secondary" type="button" aria-describedby="bluetooth-status" data-lock hidden>Connect via Bluetooth</button>
         <a id="open-bluefy" class="button primary" href="bluefy://open?url=https%3A%2F%2Fmikecarper.github.io%2Fmeshfirmware%2F" hidden>Open in Bluefy</a>
         <a id="get-bluefy" class="button secondary" href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" hidden>Get Bluefy</a>
       </div>
@@ -25,12 +25,12 @@
           <strong id="wireless-dfu-title"></strong>
           <p id="wireless-dfu-instructions"></p>
         </div>
+        <p id="wireless-update-status" role="status" aria-live="polite"></p>
         <div class="inline-actions">
           <button id="update-firmware" class="primary" type="button" aria-describedby="wireless-dfu-instructions wireless-update-status" data-lock>Update Firmware</button>
           <button id="reconnect-wireless" class="secondary" type="button" data-lock hidden>Reconnect &amp; verify</button>
           <button id="dismiss-wireless" class="secondary" type="button" data-lock hidden>Done</button>
         </div>
-        <p id="wireless-update-status" role="status" aria-live="polite"></p>
         <details id="wireless-restore" hidden>
           <summary>Restore settings backup</summary>
           <fieldset id="wireless-restore-sections" data-lock>
@@ -123,28 +123,28 @@
           <p>Use a supported nRF52 radio with the standard <strong>OTAFIX 2.4.13 or later</strong> bootloader. It must accept unsigned application updates over Nordic Secure DFU (FE59).</p>
           <ol>
             <li>Disconnect the radio in the MeshCore app or any other app using it. Leave Bluetooth on and keep the pairing.</li>
-            <li>Open this flasher in Bluefy and allow Bluetooth access. Under <strong>Update</strong>, select your exact hardware and its application build.</li>
-            <li>To back up Companion settings, connect here and choose <strong>Prepare Bluetooth update</strong>. Then put the radio in Bluetooth DFU mode. The restart drops the flasher's connection to the running firmware.</li>
-            <li>Tap <strong>Update over Bluetooth</strong>, select the bootloader name shown, and confirm. Keep Bluefy open and the radio powered until the transfer finishes. Reconnect to check the new version.</li>
+            <li>Open this page in Bluefy and tap <strong>Connect via Bluetooth</strong>. Select your running radio.</li>
+            <li>Check the proposed version and tap <strong>Update firmware</strong>. The flasher downloads your settings backup and requests update mode.</li>
+            <li>If prompted, select the named Bluetooth bootloader. Keep Bluefy open until the transfer finishes.</li>
           </ol>
           <p>For a Legacy-only bootloader, use the board's original Legacy application ZIP with Nordic's <a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">nRF Device Firmware Update</a> app. Disconnect the flasher from the radio first.</p>
         </fieldset>
       </details>
       <p id="new-radio-hint" class="hint" hidden>Flash another device, or optionally verify the previous radio’s startup.</p>
     </header>
-    <div id="notice" class="notice" role="status" aria-live="polite">Choose a USB port to detect your board. Nothing is flashed automatically.</div>
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
     <div id="detection-status" class="detection-status" role="group" aria-label="USB detection progress" hidden><span id="detection-stage" role="status" aria-live="polite"></span><strong id="detection-timer" role="timer" aria-live="off" hidden></strong></div>
 
     <section class="card workflow" aria-label="Firmware update">
-      <div class="device-display"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="18" y="9" width="28" height="46" rx="5"/><path d="M26 9V4m12 5V4M26 55v5m12-5v5M18 22H9m9 12H9m37-12h9M46 34h9"/><rect x="25" y="23" width="14" height="14" rx="2"/></svg><div><strong id="device-name">No USB port selected</strong><small id="device-meta">Board and role are detected after connecting.</small></div><span class="tag" id="port-status">Not connected</span></div>
+      <div id="usb-device-display" class="device-display" hidden><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="18" y="9" width="28" height="46" rx="5"/><path d="M26 9V4m12 5V4M26 55v5m12-5v5M18 22H9m9 12H9m37-12h9M46 34h9"/><rect x="25" y="23" width="14" height="14" rx="2"/></svg><div><strong id="device-name">No USB port selected</strong><small id="device-meta">Board and role are detected after connecting.</small></div><span class="tag" id="port-status">Not connected</span></div>
       <section id="backup-application-help" class="backup-application-help" aria-labelledby="backup-application-title" hidden>
         <h2 id="backup-application-title">Restart the radio for backup</h2>
         <p id="backup-application-status" role="status" aria-live="polite"></p>
         <div class="inline-actions"><button id="quit-backup-dfu" class="primary" type="button" data-lock hidden>Quit DFU &amp; back up</button><button id="select-backup-application" class="primary" type="button" data-lock>Rebooted · choose application USB port</button><button id="retry-backup-application" class="secondary" type="button" data-lock>Try application &amp; back up</button><button id="cancel-backup-application" class="secondary" type="button" data-lock>Cancel backup</button></div>
       </section>
       <input type="hidden" id="project" value="MeshCore">
-      <details id="firmware-choices" class="primary-inputs" open>
-        <summary>Firmware</summary>
+      <details id="firmware-choices" class="primary-inputs">
+        <summary id="firmware-choices-label">Choose firmware manually</summary>
         <div class="firmware-fields">
           <div><label for="provider">Firmware provider</label><select id="provider" data-lock><option value="">All providers</option><option value="Custom">Custom firmware</option></select></div>
           <div><label for="hardware">Hardware</label><select id="hardware" aria-describedby="hardware-filter-status" data-lock><option value="">All boards</option></select><label id="show-all-nrf-option" class="hint" hidden><input id="show-all-nrf" type="checkbox" data-lock> Show all nRF52 boards</label><label id="show-all-esp-option" class="hint" hidden><input id="show-all-esp" type="checkbox" autocomplete="off" data-lock> Show all ESP32 boards</label></div>
@@ -185,13 +185,16 @@
         </div>
       </details>
       <section id="secure-bluetooth-update" hidden>
-        <button id="flash-secure-bluetooth" class="secondary" type="button" aria-describedby="secure-bluetooth-hint" data-lock>Update over Bluetooth</button>
+        <details id="manual-bluetooth-dfu">
+          <summary>Already in Bluetooth DFU?</summary>
+          <button id="flash-secure-bluetooth" class="secondary" type="button" aria-describedby="secure-bluetooth-hint" data-lock>Install from Bluetooth DFU</button>
+          <p id="secure-bluetooth-hint" class="hint"></p>
+        </details>
         <button id="save-bluetooth-update-backup" class="secondary" type="button" data-lock hidden>Download settings backup</button>
         <a id="view-bluetooth-update-backup" class="hint" href="#backups" hidden>View backup JSON</a>
-        <p id="secure-bluetooth-hint" class="hint"></p>
       </section>
-      <section id="wifi-companion-update" class="wifi-companion-update" aria-labelledby="wifi-companion-title" hidden>
-        <h2 id="wifi-companion-title">Update over Wi-Fi</h2>
+      <details id="wifi-companion-update" class="wifi-companion-update" hidden>
+        <summary>Wi-Fi update options</summary>
         <p id="wifi-companion-status" class="hint" role="status" aria-live="polite"></p>
         <div class="inline-actions">
           <button id="prepare-wifi-companion" class="primary" type="button" data-lock hidden>Prepare Wi-Fi update</button>
@@ -226,12 +229,12 @@
             <button id="wifi-companion-expansion-copy" class="secondary" type="button" data-lock>Copy update link for a computer</button>
           </div>
         </div>
-      </section>
+      </details>
       <section id="firmware-inspection" class="firmware-inspection" aria-label="Detected firmware layout" hidden><strong id="firmware-inspection-summary"></strong><p id="firmware-inspection-layout" role="status" aria-live="polite"></p><p id="firmware-inspection-board" role="status" aria-live="polite"></p></section>
       <div id="expert-fields" hidden><label for="expert-offset">Expert component write offset · required</label><input id="expert-offset" placeholder="For example 0x1000 — use your board's documented offset" spellcheck="false" data-lock><p class="hint">Bootloader/component writes can make USB recovery unavailable. This is not an application update. No offset or compatibility is inferred from the filename; confirmation includes the exact address.</p></div>
-      <div class="review-actions"><button id="flash" class="primary step-button" type="button" disabled data-lock><span id="flash-label" class="action-label">Review &amp; flash</span><span class="action-icon" aria-hidden="true">&rarr;</span></button><button id="verify-app" class="secondary step-button" type="button" hidden disabled data-lock><span class="action-label">Verify and configure</span></button></div>
+      <div class="review-actions"><button id="flash" class="primary step-button" type="button" hidden disabled data-lock><span id="flash-label" class="action-label">Review &amp; flash</span><span class="action-icon" aria-hidden="true">&rarr;</span></button><button id="verify-app" class="secondary step-button" type="button" hidden disabled data-lock><span class="action-label">Verify and configure</span></button></div>
       <button id="stop-migration-auto" class="secondary" hidden>Stop automatic continuation</button>
-      <progress id="progress" value="0" max="1" aria-label="Operation progress"></progress><p id="progress-label" class="hint" aria-live="polite">Waiting for an image and a selected USB port.</p>
+      <progress id="progress" hidden value="0" max="1" aria-label="Operation progress"></progress><p id="progress-label" class="hint" aria-live="polite" hidden>Waiting for an image and a selected USB port.</p>
       <p id="post-flash-advice" class="post-flash-advice" role="status" aria-live="polite" hidden></p>
       <p id="image-warning" class="hint" aria-live="polite"></p>
       <section id="nrf-dfu-help" class="nrf-dfu-help" aria-labelledby="nrf-dfu-help-title" hidden>

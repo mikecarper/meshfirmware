@@ -81,6 +81,7 @@ test('the version picker offers previews alongside the stable default', {timeout
   });
   await page.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:new Date().toISOString(),warnings:[],items}}));
   await visit(page);
+  await page.locator('#firmware-choices > summary').click();
   await page.locator('#hardware').selectOption(hardware);
   await page.locator('#role').selectOption('companionFull');
   const versions=page.locator('#version');
@@ -94,6 +95,7 @@ test('the version picker offers previews alongside the stable default', {timeout
 });
 
 async function loadApplicationZip(page, payload) {
+  await page.locator('#firmware-choices > summary').click();
   await page.locator('#provider').selectOption('Custom');
   await page.locator('#firmware-file').setInputFiles({
     name: 'fixture-app.zip', mimeType: 'application/zip', buffer: Buffer.from(legacyZip(payload, 'application'))
@@ -286,6 +288,7 @@ for (const [mode,title] of [
   },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex')});
   await visit(page,address);
   if(local){
+    await page.locator('#firmware-choices > summary').click();
     await page.locator('#provider').selectOption('Custom',{timeout:5000});
     await page.locator('#hardware').selectOption(hardware,{timeout:5000});
     const upload=async (filename,buffer)=>{
@@ -295,6 +298,7 @@ for (const [mode,title] of [
     const wrongBoard=Buffer.from(payload);
     wrongBoard.write('\0Heltec T096\0',100,'ascii');
     await upload('wrong-board.zip',Buffer.from(legacyZip(wrongBoard,'application',{},{softDeviceId:0x123})));
+    await page.locator('#manual-bluetooth-dfu > summary').click();
     await page.locator('#flash-secure-bluetooth').click({timeout:5000});
     await page.locator('#notice.error').getByText(/firmware identifies Heltec Mesh Node T096/i).waitFor({timeout:5000});
     assert.equal(await page.evaluate(()=>window.dfuFixture.connections),0);
@@ -302,11 +306,17 @@ for (const [mode,title] of [
     await upload(name,bytes);
     assert.equal(await page.locator('#artifact').inputValue(),'');
   }
-  const connect=page.locator('#update-firmware.next-action');
-  assert.equal(await connect.textContent(),'Connect & back up');
+  const connect=page.getByRole('button',{name:'Connect via Bluetooth',exact:true});
+  assert.equal(await page.locator('#update-firmware').isVisible(),false);
+  await connect.click();
+  const update=page.locator('#update-firmware.next-action');
+  await update.waitFor();
+  if(!local)assert.equal(await page.locator('#firmware-choices').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('#flash').isVisible(),false);
+  assert.equal(await page.locator('#flash-secure-bluetooth').isVisible(),false);
   const [backup]=await Promise.all([
     page.waitForEvent('download',{predicate:file=>/^mc\.config_backup\.bluetooth\..*\.json$/.test(file.suggestedFilename())}),
-    connect.click({timeout:5000}),
+    update.click({timeout:5000}),
   ]);
   const archive=JSON.parse(await readFile(await backup.path(),'utf8'));
   assert.deepEqual(await page.evaluate(()=>window.companionFixture),{chooser:1,connections:2,wroteBeforeReconnect:false});
@@ -328,7 +338,7 @@ for (const [mode,title] of [
     verifyTraffic();
     return;
   }
-  const nextDfu=protectedPage?page.getByRole('button',{name:'Select Bluetooth bootloader',exact:true}).first():page.locator('#wireless-dfu-step.next-action');
+  const nextDfu=protectedPage?page.getByRole('button',{name:'Select T1KE_DFU',exact:true}).first():page.locator('#wireless-dfu-step.next-action');
   await nextDfu.waitFor({timeout:10000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });
@@ -336,13 +346,14 @@ for (const [mode,title] of [
   assert.equal(await page.evaluate(()=>window.dfuFixture.connections),0);
   if(protectedPage){
     assert.equal(await page.evaluate(()=>window.checkedProtectedPage),true);
-    assert.match(await page.locator('#wireless-dfu-title').innerText(),/Choose T1KE_DFU/);
+    assert.equal(await page.locator('#wireless-dfu-step').isVisible(),false);
+    assert.equal(await page.locator('#connect-bluetooth').isVisible(),false);
   }else{
     assert.match(await page.locator('#wireless-dfu-title').innerText(),/Restart the radio into Bluetooth DFU/);
     assert.match(await page.locator('#wireless-dfu-instructions').innerText(),/turn the tracker off.*hold its button for three seconds.*T1KE_DFU/);
   }
   assert.doesNotMatch(await page.locator('#wireless-update-status').innerText(),/hold its button/);
-  await page.getByRole('button',{name:'Select Bluetooth bootloader',exact:true}).first().click({timeout:5000});
+  await page.getByRole('button',{name:'Select T1KE_DFU',exact:true}).first().click({timeout:5000});
   await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });
@@ -375,7 +386,8 @@ for (const [mode,title] of [
     assert.ok(packetLengths.every(length=>length<=20));
     assert.match(await page.locator('#flash-progress-log').textContent(),/rejected a firmware packet.*Reconnecting to the same bootloader/);
   }
-  await page.locator('#flash-progress-reconnect.next-action').click({timeout:5000});
+  await page.getByRole('button',{name:'Done',exact:true}).and(page.locator('#flash-progress-close.next-action')).waitFor();
+  await page.locator('#flash-progress-reconnect').click({timeout:5000});
   await page.locator('#wireless-update-status').getByText(/Channels differ/).waitFor({timeout:5000});
   assert.equal(await page.evaluate(()=>window.channelWrites),0);
   assert.equal(await page.locator('#wireless-restore-channels').isChecked(),true);
@@ -385,7 +397,7 @@ for (const [mode,title] of [
   await page.locator('#confirm-submit').click();
   await page.locator('#wireless-update-status').getByText(/Restored and checked Channels/).waitFor({timeout:5000});
   assert.equal(await page.evaluate(()=>window.channelWrites),1);
-  await page.locator('#reconnect-wireless.next-action').click({timeout:5000});
+  await page.locator('#reconnect-wireless').click({timeout:5000});
   await page.locator('#wireless-restore').waitFor({state:'hidden',timeout:5000});
   await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor({timeout:5000});
   assert.doesNotMatch(await page.locator('#wireless-update-status').textContent(),/Channels differ|settings match/i);
@@ -412,7 +424,7 @@ for (const [mode,title] of [
   verifyTraffic(local?['07'+'00'.repeat(15),'18'.repeat(16)]:[]);
 });
 
-test('a second lost Companion connection unlocks Connect & back up without flashing', {timeout:10000}, async t=>{
+test('a second lost Companion connection unlocks Connect via Bluetooth without flashing', {timeout:10000}, async t=>{
   const {page,context,verifyTraffic}=await openSite(t);
   await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],items:[]}}));
   await page.addInitScript(()=>{
@@ -429,9 +441,9 @@ test('a second lost Companion connection unlocks Connect & back up without flash
     delete Navigator.prototype.serial;
   });
   await visit(page,site);
-  await page.locator('#update-firmware').click({timeout:3000});
+  await page.locator('#connect-bluetooth.next-action').click({timeout:3000});
   await page.locator('#bluetooth-status').getByText(/disconnected before it could be identified/).waitFor({timeout:3000});
-  await page.locator('#update-firmware.next-action:not(:disabled)').waitFor({timeout:3000});
+  await page.locator('#connect-bluetooth.next-action:not(:disabled)').waitFor({timeout:3000});
   assert.deepEqual(await page.evaluate(()=>window.connectionFixture),{choosers:1,opens:2});
   assert.equal(await page.locator('#flash-progress-dialog').isHidden(),true);
   verifyTraffic();
@@ -559,7 +571,8 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
     const backupDownload=mode==='expansion'?null:page.waitForEvent('download',{
       predicate:file=>/^mc\.config_backup\.bluetooth\..*\.json$/.test(file.suggestedFilename()),
     });
-    await page.locator(guided?'#update-firmware':'#connect-bluetooth').click();
+    await page.locator('#connect-bluetooth').click();
+    if(guided)await page.locator('#update-firmware.next-action').click();
     const section=page.locator('#wifi-companion-update');
     await page.waitForFunction(()=>document.getElementById('connect-bluetooth').textContent==='Disconnect Bluetooth',{},{timeout:5000});
     await page.waitForFunction(()=>document.getElementById('artifact').value==='0',{},{timeout:5000});
@@ -569,6 +582,7 @@ test('phone Wi-Fi update verifies the file and hands off the intended Companion 
       assert.match(await page.locator('#wireless-update-status').textContent(),/^Heltec v[34] · Companion v?1\.18\.0\.1.* → v1\.18\.0\.2/);
       assert.equal(await page.locator('#notice').isHidden(),true);
       const prepare=section.getByRole('button',{name:'Prepare Wi-Fi update'});
+      await section.locator(':scope > summary').click();
       assert.ok(await prepare.isVisible(),await section.locator('#wifi-companion-status').textContent());
       await prepare.click();
     }
@@ -782,8 +796,10 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     const {page, verifyTraffic} = await openSite(t);
     await page.setViewportSize({width, height: 850});
     await visit(page);
-    assert.equal(await page.getByRole('button', {name: 'Review & flash', exact: true}).count(), 1);
-    assert.equal(await page.getByRole('button', {name: 'Review & flash', exact: true}).isDisabled(), true);
+    assert.equal(await page.locator('#flash').isVisible(), false);
+    assert.equal(await page.locator('#update-firmware').isVisible(), false);
+    assert.equal(await page.locator('#select-port.next-action').isVisible(), true);
+    assert.equal(await page.locator('#firmware-choices').evaluate(el=>el.open), false);
     assert.equal(await page.locator('#advanced-options').evaluate(details => details.open), false);
     for (const id of ['version', 'skip-backup', 'install-mode-switch', 'prepare', 'verify-app']) {
       assert.equal(await page.locator('#' + id).isVisible(), false, id);
@@ -887,6 +903,7 @@ test('Windows USB help opens after an empty selection and highlights the driver 
   ];
   assert.deepEqual(await driverLinks.evaluateAll(links => links.map(link => link.href)), driverUrls);
   assert.equal(await selected.count(), 0);
+  await page.locator('#firmware-choices > summary').click();
   for (const [hardware, driver] of [['Heltec v2', 0], ['Heltec v3', 0], ['LilyGo T-Beam 1.2 (SX1276)', 1], ['Heltec v4', 2], ['Seeed Studio SenseCAP T1000-E', 3]]) {
     await page.locator('#hardware').selectOption(hardware);
     assert.equal(await selected.count(), 1, hardware);

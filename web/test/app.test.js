@@ -1254,7 +1254,7 @@ test('erase DONE explicitly says MeshCore is not installed and directs the same 
   ui.context.expected={sha256:ui.context.erase.sha256};ui.evaluate('markFlashResultStartupVerified(expected);');assert.equal(ui.elements.get('flash-progress-title').textContent,'DONE — ERASE STEP ONLY');assert.notEqual(ui.evaluate('state.flashResult.applicationVerified'),true);
   ui.elements.get('flash-progress-close').onclick();assert.equal(ui.elements.get('flash-progress-dialog').open,false);assert.deepEqual(nextHighlight(ui),['select-port']);assert.deepEqual(ui.calls,['confirm-wipe','open','write-erase','close']);
   ui.context.completed=async()=>{};await ui.evaluate("withFlashProgress('final.zip','Writing final firmware',completed,{sha256:pkg.sha256});");
-  assert.equal(ui.elements.get('flash-progress-title').textContent,'DONE');assert.match(ui.elements.get('flash-progress-stage').textContent,/startup remains unverified/);assert.doesNotMatch(ui.elements.get('flash-progress-warning').textContent,/NOT been installed|erase step|retained firmware/i);assert.equal(ui.elements.get('flash-progress-close').textContent,'Close');
+  assert.equal(ui.elements.get('flash-progress-title').textContent,'DONE');assert.match(ui.elements.get('flash-progress-stage').textContent,/startup remains unverified/);assert.doesNotMatch(ui.elements.get('flash-progress-warning').textContent,/NOT been installed|erase step|retained firmware/i);assert.equal(ui.elements.get('flash-progress-close').textContent,'Done');
 });
 
 test('an interrupted erase transfer never shows erase-step DONE or first-startup identity claims',async()=>{
@@ -1871,7 +1871,7 @@ test('Verify shows the USB retry timer and checks startup on the selected port a
 
 test('completion makes another device primary while clearly distinguishing optional verification from verified startup',async()=>{
   const ui=workbench();await Promise.resolve();ui.context.pkg=fakePackage();ui.context.selectedPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0044})};ui.evaluate('state.pkg=pkg;state.port=selectedPort;state.verification={sha256:pkg.sha256};controls();');
-  assert.equal(ui.elements.get('reconnect-title').textContent,'Firmware transferred');assert.equal(ui.elements.get('select-port-label').textContent,'Verify previous device (optional)');assert.equal(ui.elements.get('reconnect-callout').hidden,false);assert.match(ui.elements.get('reconnect-detail').textContent,/application USB port.*not DFU\/ROM/);assert.match(ui.elements.get('reconnect-detail').textContent,/optionally.*startup has not been verified/);assert.deepEqual(nextHighlight(ui),['start-new-radio']);assert.equal(ui.elements.get('flasher').classList.contains('reconnect-needed'),false);assert.equal(ui.elements.get('flasher').classList.contains('next-device'),true);assert.equal(ui.elements.get('reconnect-callout').getAttribute('role'),'status');assert.equal(ui.elements.get('reconnect-callout').getAttribute('aria-live'),'polite');
+  assert.equal(ui.elements.get('reconnect-title').textContent,'Firmware transferred');assert.equal(ui.elements.get('select-port-label').textContent,'Verify previous device (optional)');assert.equal(ui.elements.get('reconnect-callout').hidden,false);assert.match(ui.elements.get('reconnect-detail').textContent,/check startup.*application USB port.*DFU\/ROM/);assert.deepEqual(nextHighlight(ui),['start-new-radio']);assert.equal(ui.elements.get('flasher').classList.contains('reconnect-needed'),false);assert.equal(ui.elements.get('flasher').classList.contains('next-device'),true);assert.equal(ui.elements.get('reconnect-callout').getAttribute('role'),'status');assert.equal(ui.elements.get('reconnect-callout').getAttribute('aria-live'),'polite');
   ui.evaluate('state.verification=null;state.finishedFirmware={sha256:pkg.sha256,verified:true};controls();');assert.equal(ui.elements.get('reconnect-title').textContent,'Firmware verified');assert.equal(ui.elements.get('select-port-label').textContent,'Flash a new device');assert.equal(ui.elements.get('flasher').classList.contains('verification-complete'),true);assert.equal(ui.elements.get('flasher').classList.contains('reconnect-needed'),false);assert.equal(ui.elements.get('select-port').classList.contains('primary'),true);assert.deepEqual(nextHighlight(ui),['select-port']);assert.deepEqual(ui.calls,[]);
 });
 
@@ -2442,7 +2442,7 @@ test('connecting an updated V4 automatically selects its firmware-reported hardw
   const ui=workbench({productionDefaults:true});await Promise.resolve();serialMock(ui);ui.context.inventory=[headlessV4Item()];ui.evaluate('state.items=inventory;filterCatalog();');
   ui.context.detectMeshCore=async()=>({model:'Heltec V4.2 none detected',name:'Test V4',role:'common-cli',catalogRole:'repeater',version:'v1.18.0.2',publicKey:'11'.repeat(32)});
   ui.context.SerialLink.prototype.command=async command=>{ui.calls.push(command);assert.equal(command,'get usb.mode');return '> usb.mode hardware-cdc-jtag\r\n';};
-  await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.elements.get('transport-mode').value,'auto');assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');assert.equal(ui.evaluate('state.device.usbMode'),'hardware-cdc-jtag');assert.deepEqual(nextHighlight(ui),['flash']);assert.deepEqual(ui.calls,['chooser','open','get usb.mode','close']);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.pkg'),null);
+  await ui.elements.get('select-port').onclick();assert.equal(ui.elements.get('hardware').value,'Heltec v4');assert.equal(ui.elements.get('artifact').value,'0');assert.equal(ui.elements.get('transport-mode').value,'auto');assert.equal(ui.evaluate('state.connection.mode'),'usb_reset');assert.equal(ui.evaluate('state.device.usbMode'),'hardware-cdc-jtag');assert.deepEqual(nextHighlight(ui),['update-firmware']);assert.equal(ui.elements.get('flash').hidden,true);assert.equal(ui.elements.get('firmware-choices').open,false);assert.deepEqual(ui.calls,['chooser','open','get usb.mode','close']);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.pkg'),null);
 });
 
 test('a newer screenless V4 auto-selects the available older catalog build with a downgrade warning',async()=>{
@@ -3780,8 +3780,8 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   assert.deepEqual(ui.events,['backup','local backup download','download','start ota']);
   assert.equal(ui.downloads.length,1);
   assert.equal(JSON.parse(ui.downloads[0].json).payload.publicKey,publicKey);
-  assert.equal(ui.elements.get('update-firmware').textContent,'Select Bluetooth bootloader');
-  assert.equal(ui.elements.get('wireless-dfu-title').textContent,'Choose T096_DFU');
+  assert.equal(ui.elements.get('update-firmware').textContent,'Select T096_DFU');
+  assert.equal(ui.elements.get('wireless-dfu-step').hidden,true);
   assert.equal(ui.elements.get('update-firmware').classList.contains('next-action'),true);
   assert.equal(ui.elements.get('wireless-dfu-step').classList.contains('next-action'),false);
   assert.ok(saved[0].bytes.length);
@@ -6127,7 +6127,7 @@ test('only explicitly marked Meshtastic recovery keeps direct step 4 after reloa
 
 test('connecting a MeshCore node after Meshtastic restores the normal backup path',async()=>{
   const ui=await meshtasticWorkbench();await ui.elements.get('select-port').onclick();const nextPort={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x4405})};ui.context.navigator.serial.requestPort=async()=>nextPort;ui.context.detectApplication=async()=>({firmwareFamily:'meshcore',role:'companion',model:'Heltec T114',protocol:13,publicKey:'11'.repeat(32)});await ui.elements.get('select-port').onclick();
-  assert.equal(ui.elements.get('prepare').hidden,false);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('skip-backup-option').hidden,false);assert.equal(ui.elements.get('skip-backup').checked,false);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['flash']);assert.match(ui.elements.get('workflow-guidance').textContent,/automatically backs up supported radios/);assert.equal(ui.evaluate('state.pkg'),null);
+  assert.equal(ui.elements.get('prepare').hidden,false);assert.equal(ui.elements.get('prepare').disabled,false);assert.equal(ui.elements.get('skip-backup-option').hidden,false);assert.equal(ui.elements.get('skip-backup').checked,false);assert.equal(ui.elements.get('flash').disabled,false);assert.deepEqual(nextHighlight(ui),['update-firmware']);assert.match(ui.elements.get('workflow-guidance').textContent,/automatically backs up supported radios/);assert.equal(ui.evaluate('state.pkg'),null);
 });
 
 test('skip backup is opt-in and enables step 4 without requiring step 3',async()=>{
@@ -6248,7 +6248,7 @@ test('initial pages, active operations and a selected returning port keep the co
     ui.elements.get('flasher').classList.toggle=(name,value)=>styles.push([name,value]);ui.elements.get('select-port').removeAttribute=name=>removed.push(name);
     if(scenario==='busy')ui.evaluate('state.handoff=true;state.busy=true;');
     if(scenario==='connected')ui.evaluate('state.handoff=true;state.port=selectedPort;');
-    ui.evaluate('controls();');assert.deepEqual(styles.filter(([name])=>name==='reconnect-needed').at(-1),['reconnect-needed',false],scenario);assert.equal(ui.elements.get('reconnect-callout').hidden,true,scenario);assert.equal(ui.elements.get('select-port-label').textContent,'Choose USB port',scenario);assert.ok(removed.includes('aria-describedby'),scenario);assert.deepEqual(ui.calls,[],scenario);
+    ui.evaluate('controls();');assert.deepEqual(styles.filter(([name])=>name==='reconnect-needed').at(-1),['reconnect-needed',false],scenario);assert.equal(ui.elements.get('reconnect-callout').hidden,true,scenario);assert.equal(ui.elements.get('select-port-label').textContent,scenario==='connected'?'Change USB port':'Connect USB radio',scenario);assert.ok(removed.includes('aria-describedby'),scenario);assert.deepEqual(ui.calls,[],scenario);
   }
 });
 
@@ -6666,6 +6666,10 @@ test('a Pager radio chip report selects the matching firmware ahead of a remembe
     await ui.elements.get('select-port').onclick();
     assert.equal(ui.elements.get('hardware').value,expected);
     assert.deepEqual(hardwareChoices(ui),[expected]);
+    assert.equal(ui.elements.get('firmware-choices').open,false);
+    ui.elements.get('firmware-choices').open=true;
+    ui.evaluate('controls();');
+    assert.equal(ui.elements.get('firmware-choices').open,true,'An opened override stays open on refresh');
     assert.equal(ui.evaluate('state.items[Number($("artifact").value)].hardware'),expected);
     assert.match(ui.elements.get('device-meta').textContent,new RegExp(`Radio chip ${chip} \\(reported over USB\\)`));
     assert.match(ui.elements.get('board-detection').textContent,/radio chip report/);
@@ -6679,6 +6683,8 @@ test('a reported Pager family narrows hardware to its available radio variants u
   const ui=workbench({productionDefaults:true,catalogPromise:Promise.resolve(linkedCatalog(items))});await new Promise(resolve=>setImmediate(resolve));
   ui.context.selectedPort=ui.port;ui.evaluate('state.port=selectedPort;state.device={firmwareFamily:"meshcore",role:"companion",version:"wadamesh-tak beta_1",model:"LilyGo T-LoRa Pager",architecture:"esp32"};state.portLabelEvidence={port:state.port,device:state.device};selectDetectedBoard();');
   assert.equal(ui.elements.get('provider').value,'Wadamesh TAK');assert.deepEqual(hardwareChoices(ui),[lr,sx].sort());assert.equal(ui.elements.get('hardware').value,'');
+  assert.equal(ui.elements.get('firmware-choices').open,true);
+  assert.equal(ui.elements.get('wireless-update').hidden,true);
   ui.port.getInfo=()=>({usbVendorId:0x10c4,usbProductId:0xea60});ui.evaluate('filterCatalog();');assert.deepEqual(hardwareChoices(ui),[lr,sx].sort(),'generic serial adapters do not discard application model candidates');
   assert.equal(ui.elements.get('show-all-esp-option').hidden,false);assert.match(ui.elements.get('hardware-filter-status').textContent,/SX1262 or LR1121/);
   ui.elements.get('show-all-esp').checked=true;await ui.elements.get('show-all-esp').onchange();assert.ok(hardwareChoices(ui).includes(other));

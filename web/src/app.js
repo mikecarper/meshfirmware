@@ -402,6 +402,7 @@ function applicationDetectionProgress(assertCurrent,{afterTransfer=false}={}){
   }};
 }
 function progress(value, message, options) {
+  $('progress').hidden=false;$('progress-label').hidden=false;
   $('progress').value = value; $('progress-label').textContent = message;
   if(state.flashProgress)renderFlashProgress(value,message,options);
 }
@@ -564,7 +565,7 @@ async function withFlashProgress(name,initialStage,callback,{keepOpen=true,compl
       state.flashResult=transfer;dialog.classList.toggle('flash-complete',true);dialog.setAttribute('closedby','closerequest');
       $('flash-progress-title').textContent=transfer.completionPhase==='erase'?'DONE — ERASE STEP ONLY':'DONE';
       $('flash-progress-warning').textContent=transfer.completionPhase==='erase'?`Keep USB connected. Close this window, choose the SAME radio’s DFU USB port, then follow the highlighted button to install the retained firmware${nextFirmwareName?': '+nextFirmwareName:'.'}`:'Firmware transfer completed. Close this window to return to the flasher. Application startup is checked separately; keep the radio powered for any remaining steps.';
-      if(transfer.completionPhase==='erase')$('flash-progress-close').textContent='Close — continue installation';
+      $('flash-progress-close').textContent=transfer.completionPhase==='erase'?'Close — continue installation':'Done';
       const advice=flashCompletionAdvice(transfer);$('flash-progress-advice').textContent=advice;$('flash-progress-advice').hidden=!advice;
       if(advice)log(advice);
       $('flash-progress-close').hidden=false;$('flash-progress-close').disabled=false;
@@ -713,15 +714,15 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(state.plan?.written)message='Transfer finished. Reset the radio to start the new firmware.';
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message='Keep USB connected and choose the same radio\'s new USB port.';
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
-  else if(selectedWifiCompanionItem()&&wifiCompanionReady())message='Use Update over Wi-Fi to prepare this Companion.';
+  else if(!state.port&&selectedWifiCompanionItem()&&wifiCompanionReady())message='Your settings backup downloads before Wi-Fi starts.';
   else if(bluetoothDfuHandoff())message='Firmware prepared for Bluetooth update.';
-  else if(bluetoothUpdatePreparation())message=state.bluetooth?.link.connected?'Your settings backup downloads automatically before DFU.':'Connect to the running radio to download its settings backup automatically.';
+  else if(state.bluetooth?.link.connected&&!state.port&&selectedSecureBleItem())message='Your settings backup downloads before the update.';
   else if(state.wirelessDraft?.method==='bluetooth'&&canVerifyWireless())message=state.wirelessDraft.phase==='verified'?'Firmware startup verified.':'Bluetooth firmware transfer finished.';
-  else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Choose Update over Bluetooth to select the radio in DFU mode.';
-  else if(!state.port && !navigator.serial && navigator.bluetooth?.requestDevice) message='For Bluetooth, choose the exact hardware and an application build under Update.';
+  else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Connect the running radio, or select its bootloader if already in DFU.';
+  else if(!state.port && navigator.bluetooth?.requestDevice) message='Connect your radio to get started.';
   else if(!navigator.serial && appleMobile)message='Open this flasher in Bluefy to update over Bluetooth.';
-  else if(!state.port && navigator.bluetooth?.requestDevice) message='Connect by USB or Bluetooth to identify the radio, or choose its hardware and firmware below.';
   else if(!state.port)message='Choose a USB port to identify your radio.';
+  else if(useUsbUpdateButton())message='';
   else if(state.plan)message='Ready to review. Nothing is written until you confirm.';
   else if(state.finishedFirmware?.sha256===state.pkg?.sha256&&state.finishedFirmware)message=state.finishedFirmware.verified?'Application startup verified. No further flashing step is required.':'Transfer finished. Activation remains unverified; do not flash the same image again just to check startup.';
   else if(buildChoiceNeeded)message='Choose a firmware build to continue.';
@@ -753,14 +754,14 @@ function updateReconnectCallout(){
   $('flasher').classList.toggle('reconnect-needed',needed||checking);$('flasher').classList.toggle('verification-complete',!!verified);$('flasher').classList.toggle('next-device',ready);$('reconnect-callout').hidden=!(needed||checking||verified||ready);
   $('reconnect-callout').setAttribute('role',ready||verified?'status':'alert');$('reconnect-callout').setAttribute('aria-live',ready||verified?'polite':'assertive');
   $('reconnect-title').textContent=verified?'Firmware verified':checking?'Checking firmware startup…':ready?'Firmware transferred':application?'Firmware transferred — verify startup':'Select the same radio again';
-  $('select-port-label').textContent=verified?'Flash a new device':checking?'Verifying firmware…':nextDevice?'Verify previous device (optional)':needed&&application?'Reconnect to verify firmware':needed?'Select the same radio again':'Choose USB port';
+  $('select-port-label').textContent=verified?'Flash a new device':checking?'Verifying firmware…':nextDevice?'Verify previous device (optional)':needed&&application?'Reconnect to verify firmware':needed?'Select the same radio again':state.port?'Change USB port':'Connect USB radio';
   const evidence=state.portLabelEvidence,device=evidence?.port===state.port&&evidence.device===state.device?state.device:null;
   const selected=state.port?[...new Set([device?.model,device?.name].filter(Boolean)),`USB ${portId(state.port)}${dfuIds.has(portId(state.port))?' · DFU':''}`].join(' · '):'';
   $('selected-port').hidden=!selected;$('selected-port').textContent=selected?`Selected: ${selected}`:'';
   $('select-port').classList.toggle('primary',!nextDevice);$('select-port').classList.toggle('secondary',nextDevice);
-  $('select-port').setAttribute('aria-label',verified?'Choose a new device\'s USB port':nextDevice?'Optional: Reconnect the previous device\'s application USB port to verify firmware':needed&&application?'Reconnect the application USB port to verify firmware':needed?'Select the same radio\'s USB port':'Choose USB port');
+  $('select-port').setAttribute('aria-label',verified?'Choose a new device\'s USB port':nextDevice?'Optional: Reconnect the previous device\'s application USB port to verify firmware':needed&&application?'Reconnect the application USB port to verify firmware':needed?'Select the same radio\'s USB port':$('select-port-label').textContent);
   if(selected)$('select-port').setAttribute('aria-label',$('select-port').getAttribute('aria-label')+`. Selected: ${selected}`);
-  if(ready)$('reconnect-detail').textContent='The firmware transfer finished. Flash a new device to continue, or optionally reconnect the same radio’s application USB port — not DFU/ROM — to check startup. Its startup has not been verified.';
+  if(ready)$('reconnect-detail').textContent='To check startup, reconnect the same radio’s application USB port after it leaves DFU/ROM.';
   if(needed){
     const nrf=state.recovery||state.pkg?.architecture==='nrf52'||$('transport-mode').value==='nrf52';
     $('reconnect-detail').textContent=application?'The transfer finished, but startup is not verified yet. Click below and choose the same radio’s application USB port — not DFU/ROM. Verification starts automatically; it does not flash or reset the radio. The browser requires a fresh click if that interface needs permission.':nrf?'The radio restarted into DFU mode. Click below and select the same radio’s DFU USB port to continue.':'Click below and select the same radio’s returning USB bootloader port to continue. Keep USB and power connected.';
@@ -871,17 +872,25 @@ function nextFlasherControl(){
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
-  if(bluetoothDfuHandoff())return state.wirelessDfuRequested?'update-firmware':'wireless-dfu-step';
   if(!$('wireless-update').hidden){
+    if(!state.port&&bluetoothDfuHandoff())return state.wirelessDfuRequested?'update-firmware':'wireless-dfu-step';
     if(!$('wireless-restore').hidden&&$('wireless-restore').open&&!$('apply-wireless-restore').disabled)return 'apply-wireless-restore';
+    if(wirelessResultAvailable()&&!$('dismiss-wireless').hidden&&!state.wirelessDraft?.retrySettingsCheck&&
+      !(state.wirelessDraft?.trialImageHash&&state.wirelessDraft.phase!=='verified'))return 'dismiss-wireless';
     if(!$('reconnect-wireless').hidden&&!$('reconnect-wireless').disabled)return 'reconnect-wireless';
-    if(bluetoothUpdatePreparation())return 'update-firmware';
+    if(!state.port&&!$('update-firmware').hidden)return 'update-firmware';
   }
   if(!state.port&&navigator.bluetooth?.requestDevice&&$('provider').value==='Custom'&&!state.pkg&&!state.archive)
     return $('hardware').value?'firmware-file':'hardware';
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
-  if(!state.port&&state.pkg?.architecture!=='uf2')return 'select-port';
+  if(!state.port&&state.pkg?.architecture!=='uf2'){
+    if(state.bluetooth?.link.connected&&!$('bluetooth-hardware').hidden)return 'bluetooth-hardware';
+    if(state.bluetooth?.link.connected&&!$('hardware').value)return 'hardware';
+    if(state.bluetooth?.link.connected&&$('hardware').value&&!$('artifact').value&&!state.pkg)return 'artifact';
+    if(bluetoothFirst()&&!state.bluetooth?.link.connected&&!$('connect-bluetooth').disabled)return 'connect-bluetooth';
+    return 'select-port';
+  }
   if(state.recovery?.phase==='reselect-dfu')return 'select-port';
   if(state.port&&state.nrfDfuPortRequired===state.port&&
     !(canRestartTEchoApplication()&&(state.applicationProbeFailed||directFlashSelected()))&&
@@ -908,9 +917,11 @@ function updateNextAction(){
   if(state.nextDialogAction){setNextAction(state.nextDialogAction);return;}
   if(state.flashResult&&$('flash-progress-dialog').open){
     const check=$('flash-progress-reconnect');
-    setNextAction(state.flashResult.wireless&&!check.hidden?check:$('flash-progress-close'));return;
+    setNextAction(state.flashResult.wireless&&state.wirelessDraft?.trialImageHash&&!check.hidden?check:$('flash-progress-close'));return;
   }
-  const id=nextFlasherControl();setNextAction(id?$(id):null);
+  let id=nextFlasherControl();
+  if(id==='flash'&&$('flash').hidden&&!$('wireless-update').hidden&&useUsbUpdateButton())id='update-firmware';
+  setNextAction(id?$(id):null);
   if(!state.nextActionElement)return;
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
@@ -1049,6 +1060,20 @@ function controls() {
   $('stop-migration-auto').disabled=!state.migrationApproval;
   $('stop-migration-auto').textContent=state.busy?'Stop after the current step':'Stop automatic continuation';
   updateReconnectCallout();
+  const guidedUsb=useUsbUpdateButton()&&!$('wireless-update').hidden;
+  if(guidedUsb)$('update-firmware').disabled=$('flash').disabled;
+  $('flash').hidden=guidedUsb||(!state.port&&state.pkg?.architecture!=='uf2'&&!continuingDeviceFlow());
+  const wirelessConnected=!!state.bluetooth?.link.connected;
+  const picked=$('artifact').value!=='';
+  $('firmware-choices-label').textContent=picked?'Change firmware':state.port||wirelessConnected?'Choose firmware':'Choose firmware manually';
+  $('usb-device-display').hidden=!state.port&&!continuingDeviceFlow()&&!isBootloaderInfo();
+  const firstBluetooth=bluetoothFirst()&&!state.port&&!wirelessConnected&&!continuingDeviceFlow()&&!state.wirelessDraft;
+  $('connect-bluetooth').classList.toggle('primary',firstBluetooth);
+  $('connect-bluetooth').classList.toggle('secondary',!firstBluetooth);
+  if(firstBluetooth||guidedUsb){
+    $('select-port').classList.toggle('primary',false);
+    $('select-port').classList.toggle('secondary',true);
+  }
   updatePostFlashAdvice();
   updateNextAction();
   syncFlashStop();
@@ -1379,11 +1404,8 @@ function bluetoothDfuInstruction({profile,deviceName}){
 function bluetoothDfuHandoff(item=selectedSecureBleItem()){
   return navigator.bluetooth?.requestDevice&&state.wirelessDraft?.phase==='handoff'&&wirelessDraftMatches('bluetooth',item)?item.bootloaderInfo:null;
 }
-function bluetoothUpdatePreparation(ble=selectedSecureBleItem(),wifi=selectedWifiCompanionItem()){
-  const connected=state.bluetooth?.link.connected;
-  const bluetoothFirst=appleMobile||androidMobile||!navigator.serial?.requestPort;
-  return !state.port&&!state.wirelessDraft&&!!navigator.bluetooth?.requestDevice&&!wifi&&
-    ((!!ble&&(connected||bluetoothFirst))||(bluetoothFirst&&!connected&&!$('artifact').value&&$('provider').value!=='Custom'));
+function bluetoothFirst(){
+  return !!navigator.bluetooth?.requestDevice&&(appleMobile||androidMobile||!navigator.serial?.requestPort);
 }
 function updateWirelessControls(){
   const panel=$('wireless-update'),button=$('update-firmware'),draft=state.wirelessDraft,wifi=currentWifiCompanionUpdate();
@@ -1391,43 +1413,40 @@ function updateWirelessControls(){
   const canUseBluetooth=!!navigator.bluetooth?.requestDevice;
   const blocked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest||state.installMode!=='update';
   const usb=useUsbUpdateButton();
-  panel.hidden=blocked||(!draft&&!wifi&&!usb&&!(wifiItem&&wifiCompanionReady(wifiItem))&&!canUseBluetooth);
-  const target=wifi?.item||bleItem||wifiItem||draft?.item||(usb&&$('artifact').value!==''?state.items[Number($('artifact').value)]:null);
   const bluetooth=state.bluetooth?.link.connected?state.bluetooth:null;
+  const readyOverBluetooth=canUseBluetooth&&bluetooth?.device.role==='companion'&&!!bleItem;
+  panel.hidden=blocked||!(usb||draft||wifi||(!state.port&&(readyOverBluetooth||wifiCompanionReady(wifiItem))));
+  const target=usb?state.items[Number($('artifact').value)]:(wifi?.item||draft?.item||bleItem||wifiItem);
   const device=usb?state.device:bluetooth?.device||state.device;
-  const installed=draft?.installed||device?.version;
+  const installed=usb?device?.version:draft?.installed||device?.version;
   const version=target?.version&&target.hardware?`${target.hardware} · ${installed||'Installed version unavailable'} → ${target.version}${usb?' · USB':''}`:'';
   const firmwareLabel=target?.local?`${target.hardware} / ${target.name}`:version;
   const summarizesBluetooth=!panel.hidden&&!usb&&!!version&&bluetooth?.device.role==='companion'&&
     installed===device.version&&(!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware;
   if(bluetooth)renderBluetoothStatus(bluetooth,summarizesBluetooth);
   $('bluetooth-radio').hidden=!$('bluetooth-status').textContent;
-  const bootloader=panel.hidden?null:bluetoothDfuHandoff(bleItem);
-  $('wireless-dfu-step').hidden=!bootloader;
-  const title=bootloader?(state.wirelessDfuRequested?`Choose ${bootloader.deviceName}`:'Restart the radio into Bluetooth DFU') : '';
-  const instructions=bootloader?(state.wirelessDfuRequested
-    ?'Open the Bluetooth picker and choose the bootloader when it appears.'
-    :bluetoothDfuInstruction(bootloader)) : '';
+  const bootloader=panel.hidden||usb?null:bluetoothDfuHandoff(bleItem);
+  const manualRestart=!!bootloader&&!state.wirelessDfuRequested;
+  $('wireless-dfu-step').hidden=!manualRestart;
+  const title=manualRestart?'Restart the radio into Bluetooth DFU':'';
+  const instructions=manualRestart?bluetoothDfuInstruction(bootloader):'';
   if($('wireless-dfu-title').textContent!==title)$('wireless-dfu-title').textContent=title;
   if($('wireless-dfu-instructions').textContent!==instructions)$('wireless-dfu-instructions').textContent=instructions;
-  if(panel.hidden)return false;
   const result=wirelessResultAvailable(),verified=draft?.phase==='verified';
-  const bluetoothBackup=bluetoothUpdatePreparation(bleItem,wifiItem);
   button.hidden=result;
-  if(usb)button.disabled=!canQueueUsbBackupReview()&&(state.busy||(!state.plan&&!canPrepareSelectedFirmware())||missingCatalogErase());
-  button.textContent=wifi?.url?'Continue Wi-Fi update':bootloader?'Select Bluetooth bootloader'
-    :bluetoothBackup?(bluetooth?'Back up & start update':'Connect & back up'):'Update Firmware';
+  button.textContent=wifi?.url?'Continue Wi-Fi update':bootloader?`Select ${bootloader.deviceName}`:'Update firmware';
   const downgrade=target?.version?firmwareVersionWarning(installed,target.version):'';
   const instruction=verified?[`Installed version verified: ${draft.reportedVersion}.`,draft.settingsCheck].filter(Boolean).join(' ')
     :result?(state.wirelessVerifyMessage||(draft?.trialImageHash?'Reconnect to see which firmware started and check your settings.'
       :draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect to check the installed firmware and see whether settings need restoring.'
       :draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
-    :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.'
-    :!bluetoothBackup&&!device&&!bleItem?'Connect to the radio to choose its firmware and update method.':'';
+    :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.':'';
   $('wireless-update-status').textContent=[firmwareLabel,instruction,downgrade].filter(Boolean).join(' ');
   $('reconnect-wireless').hidden=!canVerifyWireless()||(verified&&!draft.retrySettingsCheck)||!canUseBluetooth;
   $('reconnect-wireless').textContent=verified?'Check settings again':draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect & check settings':'Reconnect & verify';
-  $('dismiss-wireless').hidden=!draft;
+  $('dismiss-wireless').hidden=!draft&&!result;
+  $('dismiss-wireless').classList.toggle('primary',result);
+  $('dismiss-wireless').classList.toggle('secondary',!result);
   $('dismiss-wireless').textContent=result?'Done':'Discard prepared update';
   syncWirelessRestore();
   return summarizesBluetooth;
@@ -1435,7 +1454,9 @@ function updateWirelessControls(){
 function updateBluetoothControls(){
   const session=state.bluetooth,connected=session?.link.connected===true,board=bluetoothBoard();
   const locked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest;
-  $('connect-bluetooth').hidden=!navigator.bluetooth?.requestDevice;
+  const bluetoothHandoff=!state.port&&state.wirelessDraft?.method==='bluetooth'&&
+    (!!bluetoothDfuHandoff()||(!connected&&canVerifyWireless()));
+  $('connect-bluetooth').hidden=!navigator.bluetooth?.requestDevice||bluetoothHandoff;
   $('connect-bluetooth').disabled ||= locked&&!connected;
   $('connect-bluetooth').textContent=connected?'Disconnect Bluetooth':'Connect via Bluetooth';
   $('bluetooth-hardware').hidden=!board?.hardware||$('hardware').value===board.hardware||!Array.from($('hardware').options).some(option=>option.value===board.hardware);
@@ -1454,10 +1475,13 @@ function updateBluetoothControls(){
   $('save-bluetooth-update-backup').hidden=!wireless||!session?.backup||bluetoothBoard()?.hardware!==wireless.hardware;
   $('save-bluetooth-update-backup').textContent=appleMobile&&navigator.share?'Save settings backup':'Download settings backup';
   $('view-bluetooth-update-backup').hidden=!appleMobile||$('save-bluetooth-update-backup').hidden;
+  const guidedBle=!!wireless&&!state.port&&(session?.link.connected&&session.device.role==='companion'||wirelessDraftMatches('bluetooth',wireless));
+  $('manual-bluetooth-dfu').hidden=guidedBle;
+  $('flash-secure-bluetooth').hidden=guidedBle;
   if(wireless){
     const handoff=wirelessDraftMatches('bluetooth',wireless)&&state.wirelessDraft.phase==='handoff';
     $('flash-secure-bluetooth').textContent=handoff?'Select Bluetooth bootloader':connected?'Update over Bluetooth':'Install from Bluetooth DFU';
-    $('secure-bluetooth-hint').hidden=handoff;
+    $('secure-bluetooth-hint').hidden=handoff||guidedBle;
     $('secure-bluetooth-hint').textContent=handoff?'':connected&&session.device.role==='companion'
         ?(session.device.bootSlots?'Downloads a settings backup and checks whether the radio can try the update in slot B.':'Downloads a settings backup and requests Bluetooth update mode.')
         :'Use this if the radio is already in DFU. For a running radio, use the main update button to back up first.';
@@ -1861,8 +1885,9 @@ async function connectBluetoothRadio({verification=false}={}){
     if(!verification&&$('auto-detect-board').checked&&!state.pkg&&!$('artifact').value&&!$('hardware').value&&(!state.port||state.applicationProbeFailed)&&hardware&&Array.from($('hardware').options).some(option=>option.value===hardware)){
       $('hardware').value=hardware;
       filterCatalog('hardware');
-      applyAutomaticSelections(device);
+      applyAutomaticSelections(device,{detectedHardware:hardware});
     }
+    if(!verification&&!state.port&&(!hardware||!$('artifact').value))$('firmware-choices').open=true;
     const summarized=bluetoothStatus(state.bluetooth);
     notice(summarized?'':bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.'
       :wifiCompanionHardware(hardware)&&device.role==='companion'?'Bluetooth Companion identified. Select its Keymind Full Companion build to prepare a Wi-Fi update.'
@@ -2002,6 +2027,7 @@ function updateWifiCompanionControls(){
   if(section.hidden)return;
   const prepare=$('prepare-wifi-companion'),start=$('start-wifi-companion'),save=$('save-wifi-companion');
   const expansion=item&&state.wifiCompanionExpansion?.item===item?state.wifiCompanionExpansion:null;
+  if(update||expansion)section.open=true;
   $('wifi-companion-expansion').hidden=!expansion;
   $('wifi-companion-expansion-usb').hidden=!navigator.serial||!!state.port;
   $('wifi-companion-merged-usb').hidden=!expansion||!target.port||!target.connected||!matchingMergedCompanionItem(item);
@@ -2419,7 +2445,10 @@ for(const section of [...Object.keys(wirelessRestoreSections),'identity'])
   $('wireless-restore-'+section).onchange=syncWirelessRestore;
 $('apply-wireless-restore').onclick=()=>operation(restoreWirelessSettings,{scrollNextStep:false,resumeWorkflow:false});
 function useUsbUpdateButton(){
-  return !!state.port&&!currentWifiCompanionUpdate()?.url&&!wirelessResultAvailable()&&!completedFirmwareSelection();
+  return !!state.port&&!isMeshtastic()&&!!state.detectedHardware&&state.detectedHardware===$('hardware').value&&
+    $('artifact').value!==''&&state.installMode==='update'&&!continuingDeviceFlow()&&!state.nrfPrepareResume&&
+    !state.localFirmware&&!state.pkg?.expert&&!state.pkg?.destructive&&!state.pkg?.erase&&
+    !currentWifiCompanionUpdate()?.url&&!wirelessResultAvailable()&&!completedFirmwareSelection();
 }
 $('update-firmware').onclick=()=>useUsbUpdateButton()?$('flash').onclick():operation(updateFirmware,{scrollNextStep:false,resumeWorkflow:false});
 $('reconnect-wireless').onclick=()=>operation(verifyWirelessUpdate,{scrollNextStep:false,resumeWorkflow:false});
@@ -2579,12 +2608,12 @@ function selectDetectedBoard() {
     $('firmware-choices').open=true;
   }
   $('board-detection').textContent=rememberedHardware?`Selected ${rememberedHardware} from your earlier choice for this public identity. Confirm the physical radio variant before writing; an identity can be moved to another board. No image was loaded.`:result.hardware?`Selected ${result.hardware} from ${result.source==='application-radio'?"the running firmware's radio chip report":isBootloaderInfo()?'the selected INFO_UF2.TXT file':isMeshtastic()?'the connected Meshtastic node’s hardware report':"the running firmware's model"}. Check the physical board before writing; an incorrectly installed firmware or file from another device can report the wrong model. No image was loaded.`:`${result.reason}${result.candidates.length?' Candidates: '+result.candidates.join(', ')+'.':''}`;
-  if($('auto-detect-board').checked&&(result.hardware||rememberedHardware))applyAutomaticSelections();
+  if($('auto-detect-board').checked&&(result.hardware||rememberedHardware))applyAutomaticSelections(state.device,{detectedHardware:result.hardware});
   else if(!$('auto-detect-board').checked)updateFirmwareSelectionSummary();
   updateConnectionChoice();
   return result;
 }
-function applyAutomaticSelections(device=state.device){
+function applyAutomaticSelections(device=state.device,{detectedHardware}={}){
   if(!$('auto-detect-board').checked)return;
   if($('provider').value==='Custom'){updateFirmwareSelectionSummary();controls();return;}
   applyDefaultProvider();
@@ -2602,6 +2631,7 @@ function applyAutomaticSelections(device=state.device){
   const item=result.artifactIndex===null?null:state.items[result.artifactIndex];
   updateFirmwareSelectionSummary({item,automatic:true,reason:result.reason});
   if(!item)$('firmware-choices').open=true;
+  else if(item.hardware===detectedHardware&&state.installMode==='update'&&!isMeshtastic(device))$('firmware-choices').open=false;
   updateDownload();controls();return result;
 }
 function updateFirmwareSelectionSummary({item,automatic=false,reason=''}={}) {
@@ -2713,7 +2743,7 @@ async function detectSelectedBoard() {
     await setInstallMode(automaticMode,{automatic:true});
     if(state.port!==port||state.device!==device){state.device=null;fail('Selected port changed or disconnected while selecting the installation mode. Re-select and detect again.');}
   }
-  state.boardDetected=true;selectDetectedBoard();notice(isMeshtastic()?'Meshtastic detected. Check the selected MeshCore firmware. Meshtastic settings do not transfer; export them separately. Nothing has been written.':'MeshCore detected. Hardware and firmware selected where identified. Nothing has been written.');
+  state.boardDetected=true;selectDetectedBoard();notice(isMeshtastic()?'Meshtastic detected. Export your settings before installing MeshCore.':'');
   return state.device;
 }
 function radioCheckTarget(){
@@ -3051,7 +3081,7 @@ function canQueueUsbBackupReview(){
   const backup=state.earlyUsbBackup;
   return !!backup?.reading&&!backup.reviewQueued&&earlyUsbBackupCurrent(backup)&&canPrepareSelectedFirmware()&&!missingCatalogErase();
 }
-const earlyUsbBackupReady='Settings backup ready. Review & flash to continue.';
+const earlyUsbBackupReady='Settings backup ready.';
 const keptUsbBackupSummary='Settings backup kept in this tab. Review & flash to save it.';
 function startEarlyUsbBackup(){
   const {port,device}=state;

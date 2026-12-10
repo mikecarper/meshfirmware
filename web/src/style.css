@@ -57,6 +57,9 @@ h1 { font-size: 28px; line-height: 1.15; letter-spacing: -.9px; font-weight: 700
 #browser-status { text-decoration: underline; text-underline-offset: 3px; }
 .usb-workflow-help { margin: 0; max-width: 780px; font-size: 14px; line-height: 1.55; color: #425769; overflow-wrap: anywhere; }
 .usb-workflow-help strong { color: var(--navy); }
+#wireless-update-status { margin: 0 0 8px; }
+#wireless-update-status:empty, #step-guidance:empty { display: none; }
+#flasher button.next-action:not(:disabled)::after, #flash-progress-dialog button.next-action:not(:disabled)::after { content: none; }
 #wireless-dfu-step { margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
 #wireless-dfu-step.next-action:not(:disabled) { background: #fff7e8; }
 #wireless-dfu-instructions { margin: 4px 0 0; }

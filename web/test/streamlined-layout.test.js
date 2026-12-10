@@ -131,9 +131,9 @@ test('flashing another device is the primary action before optional reconnect, h
 test('essential firmware inputs and the primary flash button stay at the top without opening extras',()=>{
   const workflow=nodes.find(node=>hasClass(node,'workflow')),choices=get('firmware-choices'),advanced=get('advanced-options');
   assert.ok(workflow,'Missing compact workflow card');assert.ok(hasClass(workflow,'card'));
-  assert.equal(choices.tag,'details');assert.ok(has(choices,'open'));assert.ok(hasClass(choices,'primary-inputs'));
+  assert.equal(choices.tag,'details');assert.ok(!has(choices,'open'));assert.ok(hasClass(choices,'primary-inputs'));
   for(const id of ['provider','hardware','role','artifact','flash']){
-    const node=get(id);assert.ok(inside(node,workflow),`#${id} must stay in the top workflow`);assert.equal(closedAncestors(node).length,0,`#${id} cannot require an advanced panel`);assert.ok(node.start<advanced.start,`#${id} must precede extras`);
+    const node=get(id);assert.ok(inside(node,workflow),`#${id} must stay in the top workflow`);assert.deepEqual(closedAncestors(node),id==='flash'?[]:[choices],`#${id} must stay outside Advanced`);assert.ok(node.start<advanced.start,`#${id} must precede extras`);
   }
   for(const id of ['version','prepare','install-mode-switch','radio-defaults'])assert.ok(inside(get(id),advanced),id);
   assert.ok(has(get('flash'),'disabled'),'The initial page has no connected target');
@@ -346,7 +346,7 @@ test('the shared reconnect callout and chooser label can distinguish startup ver
   assert.equal(title.tag,'strong');assert.equal(detail.tag,'p');assert.equal(label.tag,'span');
   assert.ok(inside(title,callout)&&inside(detail,callout)&&inside(label,chooser),'Runtime verification text must reuse the prominent callout and existing chooser, not introduce a second port request');
   for(const node of [title,detail,label])assert.ok(!node.children.length,'Runtime copy should replace plain text without removing step numbers or controls');
-  assert.match(html.slice(label.start).split('</span>')[0],/>Choose USB port$/,'Before any transfer, the button must not claim a verification step');
+  assert.match(html.slice(label.start).split('</span>')[0],/>Connect USB radio$/,'Before any transfer, the button must not claim a verification step');
   const initial=html.slice(callout.start).split('</div>')[0];assert.ok(!/Firmware verified|Verification complete|APPLICATION USB port/.test(initial),'Startup success and application-reconnect instructions depend on runtime state');
   assert.equal(nodes.filter(node=>node.attrs.id==='select-port').length,1,'Verification must not add a duplicate chooser button');
 });
@@ -401,7 +401,7 @@ test('the firmware build picker has adjacent accessible selection guidance witho
   assert.equal(hint.parent,field);assert.ok(hint.start>picker.start,'Selection guidance must follow its own picker');
   assert.equal(hint.tag,'p');assert.ok(hasClass(hint,'hint'));assert.equal(hint.attrs.role,'status');assert.equal(hint.attrs['aria-live'],'polite');assert.ok(has(hint,'hidden'),'Guidance starts hidden until a choice is needed');
   assert.match(html.slice(hint.start).split('</p>')[0],/Choose a firmware build to continue/);
-  assert.equal(closedAncestors(picker).length,0);assert.equal(closedAncestors(hint).length,0);
+  assert.deepEqual(closedAncestors(picker),[choices]);assert.deepEqual(closedAncestors(hint),[choices]);
   assert.ok(!has(picker,'autofocus')&&!has(field,'tabindex'),'Highlighting a missing build must not move focus or add a fake control');
 });
 
