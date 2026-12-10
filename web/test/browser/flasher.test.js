@@ -435,6 +435,29 @@ for (const [mode,title] of [
   verifyTraffic(local?['07'+'00'.repeat(15),'18'.repeat(16)]:[]);
 });
 
+test('closing the Bluetooth picker explains how to retry without showing a raw Bluefy error', {timeout:10000}, async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'platform',{value:'iPhone'});
+    delete Navigator.prototype.serial;
+    const outcomes=[2,Error('2'),new DOMException('User cancelled the chooser','NotFoundError'),null];
+    Object.defineProperty(navigator,'bluetooth',{value:{async requestDevice(){
+      const result=outcomes.shift();
+      if(result!==null)throw result;
+      return null;
+    }}});
+  });
+  await visit(page);
+  const connect=page.locator('#connect-bluetooth.next-action');
+  for(let attempt=0;attempt<4;attempt++){
+    await connect.click({timeout:3000});
+    await page.locator('#notice:not(.error)').getByText(/No radio selected.*disconnect it in the MeshCore app and try again/i).waitFor({timeout:3000});
+    await page.locator('#connect-bluetooth.next-action:not(:disabled)').waitFor({timeout:3000});
+  }
+  assert.equal(await page.locator('#flash-progress-dialog').isHidden(),true);
+  verifyTraffic();
+});
+
 test('a second lost Companion connection unlocks Connect via Bluetooth without flashing', {timeout:10000}, async t=>{
   const {page,context,verifyTraffic}=await openSite(t);
   await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],items:[]}}));

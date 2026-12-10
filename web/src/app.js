@@ -1868,7 +1868,16 @@ async function connectBluetoothRadio({verification=false}={}){
   if(!navigator.bluetooth?.requestDevice)fail('Use Bluefy on iPhone or iPad, or a browser with Web Bluetooth on your computer.');
   let selected;
   try{selected=await chooseBluetoothRadio(navigator.bluetooth);}
-  catch(error){if(error.name==='NotFoundError'){notice('Bluetooth selection cancelled.');return chooserCancelled;}throw error;}
+  catch(error){
+    const pickerClosed=error?.name==='NotFoundError'||error?.name==='AbortError';
+    // Bluefy can reject with just a numeric code when its picker closes.
+    const bluefyPickerClosed=appleMobile&&String(error?.message??error).trim()==='2';
+    if(!pickerClosed&&!bluefyPickerClosed)throw error;
+  }
+  if(!selected){
+    notice('No radio selected. If your radio didn’t appear, disconnect it in the MeshCore app and try again.');
+    return chooserCancelled;
+  }
   if(previous?.link.connected)previous.link.close();
   notice('');
   bluetoothConnectionProgress('Connecting over Bluetooth. Enter the radio PIN if prompted.');
