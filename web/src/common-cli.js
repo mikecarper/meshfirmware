@@ -4,6 +4,7 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { fail } from './firmware.js';
+import { SettingFailure, replyProblem } from './restore-diagnostics.js';
 import { regionRestorePreview, prepareRegionRestore, restoreRegions } from './regions.js';
 import { captureSettingCapabilities, settingCapability, validateSettingCapabilityRecord } from './setting-capabilities.js';
 
@@ -181,8 +182,21 @@ export function commonCliRestorePreview(payload,{newHardware=false}={}){
   return {operations,skipped,warnings:[...new Set(warnings)],privateIdentity:!!key,sourceRole:role};
 }
 
-export async function restoreCommonCli(link,payload,{newHardware=false,replaceIdentity=false,assertCurrent=()=>{},beforeWrite=()=>{}}={},progress=()=>{}){
-  const plan=commonCliRestorePreview(payload,{newHardware}),key=privateIdentity(payload),result={restored:[],skipped:[...plan.skipped],warnings:[...plan.warnings],identityPendingReboot:false,restartRequired:false};
+function problemFor(status){
+  if(status.state==='unsupported')return 'The radio does not support this command.';
+  return status.text?replyProblem(status.text):status.reason||replyProblem('');
+}
+
+// Retry scope comes from an actual partial restore in this tab, never from
+// imported JSON or arbitrary commands in the operation log.
+const retries=new WeakMap();
+export async function restoreCommonCli(link,payload,{newHardware=false,replaceIdentity=false,retryOf=null,assertCurrent=()=>{},beforeWrite=()=>{}}={},progress=()=>{}){
+  const plan=commonCliRestorePreview(payload,{newHardware}),key=privateIdentity(payload);
+  const retry=retries.get(retryOf);
+  if(retryOf&&(!retry||retry.payload!==payload||retry.newHardware!==newHardware||retry.replaceIdentity!==replaceIdentity))
+    fail('Retry requires the same backup and restore options. Review the backup again.');
+  const result={restored:[...(retryOf?.restored||[])],failed:[],skipped:[...(retryOf?.skipped||plan.skipped)],warnings:[...(retryOf?.warnings||plan.warnings)],
+    identityPendingReboot:!!retryOf?.identityPendingReboot,restartRequired:!!retryOf?.restartRequired};
   const sourceKey=payload.publicKey.toLowerCase(),sourceBoard=commonCliReplyState(payload.replies.board,'board');
   if(!plan.operations.length&&!(replaceIdentity&&key))fail('This backup has no supported settings to restore.');
   const request=async(command,label,write=false)=>{
@@ -202,75 +216,148 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
   if(targetKey!==sourceKey&&!replaceIdentity)fail('Target identity differs. Explicit identity replacement approval is required.');
   if(targetKey!==sourceKey&&!key)fail('This backup cannot replace the target identity because its private key is unavailable.');
   const boardStatus=commonCliReplyState(await request('board','board model'),'board'),hint=sourceBoard.state==='complete'?sourceBoard.text:null;
+  const board=boardStatus.state==='complete'?boardStatus.text:null;
+  if(retry&&(retry.targetKey!==targetKey||retry.role!==role||retry.board!==board))
+    fail('The radio changed. Review the backup again before restoring.');
   if(!newHardware&&hint&&boardStatus.state==='complete'&&hint.trim().toLowerCase()!==boardStatus.text.trim().toLowerCase())fail('Target board differs. Select Moving to different hardware before restoring.');
-  if(!hint||boardStatus.state!=='complete')result.warnings.push('Exact board identity could not be compared; only validated supported settings are restored.');
+  if(!retry&&(!hint||boardStatus.state!=='complete'))result.warnings.push('Exact board identity could not be compared; only validated supported settings are restored.');
   const checkIdentity=async()=>{if(await getKey()!==targetKey)fail('Target identity changed during restore. No further settings were written.');};
   const targetCapabilities=await captureSettingCapabilities({command:command=>request(command,'setting capabilities')},{assertCurrent});
-  const ready=[];
-  // Probe every target getter before the first setter. Unknown/unsupported
-  // settings are skipped, but transport failures and malformed replies stop.
-  for(const operation of plan.operations){
-    progress(0,'Checking '+operation.label);
-    if(operation.id==='regions'){
-      try{const prepared=await prepareRegionRestore(link,operation.desired,{assertCurrent});ready.push({...operation,prepared});}
-      catch(error){if(!error.regionsUnsupported)throw error;result.skipped.push({id:'regions',label:operation.label,reason:typeof error.message==='string'&&error.message.length<=512?error.message:'Target firmware could not provide a complete supported region snapshot; regions were not changed.'});}
-      continue;
+  if(targetCapabilities.state==='error')fail('Serial request failed while checking setting capabilities.');
+  const ready=[],unconfirmed=new Map(retry?.unconfirmed);
+  const skip=({id,label},reason)=>{
+    if(retry)throw new SettingFailure(reason);
+    result.skipped.push({id,label,reason});
+  };
+  const recordFailure=async({id,label},error,position)=>{
+    if(!(error instanceof SettingFailure))throw error;
+    const row={id,label,reason:error.message};
+    result.failed.push(row);
+    progress(position,'Failed — '+label+'. '+row.reason,row);
+    // A silent or resetting radio must prove it is still the approved target.
+    await checkIdentity();
+  };
+  const read=async(operation,phase)=>{
+    const {get,label,id}=operation,checking=phase!=='Readback';
+    const status=commonCliReplyState(await request(get,label),get);
+    if(checking&&status.state==='unsupported'){
+      skip(operation,'Target firmware does not support this setting.');return null;
     }
-    const capability=settingCapability(targetCapabilities,operation.get.slice(4));
-    if(capability&&(capability.state==='not_applicable'||capability.state==='fixed'||capability.readable&&!capability.writable)){result.skipped.push({id:operation.id,label:operation.label,reason:'This is not a configurable setting on the target.'});continue;}
-    const spec=specByQuery.get(operation.get),status=commonCliReplyState(await request(operation.get,operation.label),operation.get);
-    if(status.state==='unsupported'){result.skipped.push({id:operation.id,label:operation.label,reason:'Target firmware does not support this setting.'});continue;}
-    if(status.state!=='complete')fail(`Target ${operation.label} could not be read. No settings were written.`);
-    let actual;try{actual=operation.id==='acl'?parseAcl(status.text):spec.parse(status.text);}catch(error){if(error.message==='manual-only'){result.skipped.push({id:operation.id,label:operation.label,reason:'Target automatic or masked state needs manual review.'});continue;}fail(`Target ${operation.label} reply is not recognized. No settings were written.`);}
+    if(status.state!=='complete')throw new SettingFailure(phase+' failed. '+problemFor(status));
+    const spec=specByQuery.get(get);
+    let actual;
+    try{actual=id==='acl'?parseAcl(status.text):spec.parse(status.text);}
+    catch(error){
+      if(checking&&error.message==='manual-only'){
+        skip(operation,'Target automatic or masked state needs manual review.');return null;
+      }
+      throw new SettingFailure(phase+' failed. The reply format was not recognized.');
+    }
     let actualPreamble;
-    if(operation.id==='radio'&&operation.preamble!==undefined){
-      const preambleCapability=settingCapability(targetCapabilities,'radio.preamble');
-      if(preambleCapability&&(preambleCapability.state==='not_applicable'||preambleCapability.state==='fixed'||preambleCapability.readable&&!preambleCapability.writable)){result.skipped.push({id:'radio',label:operation.label,reason:'Target firmware cannot configure the saved preamble; primary radio settings were retained.'});continue;}
+    if(operation.preamble!==undefined){
       const saved=commonCliReplyState(await request('get radio.preamble','primary radio preamble'),'get radio.preamble');
-      if(saved.state==='unsupported'){result.skipped.push({id:'radio',label:operation.label,reason:'Target firmware cannot verify the saved preamble; primary radio settings were retained.'});continue;}
-      try{if(saved.state!=='complete')throw Error();actualPreamble=radioPreamble(saved.text);}catch{fail('Target primary radio preamble could not be verified. No settings were written.');}
+      if(checking&&saved.state==='unsupported'){
+        skip(operation,'Target firmware cannot verify the saved preamble. Primary radio settings were retained.');return null;
+      }
+      if(saved.state!=='complete')throw new SettingFailure(phase+' failed for the primary radio preamble. '+problemFor(saved));
+      try{actualPreamble=radioPreamble(saved.text);}
+      catch{throw new SettingFailure(phase+' failed. The primary radio preamble was not recognized.');}
     }
-    ready.push({...operation,actual,spec,...(actualPreamble!==undefined?{actualPreamble}:{})});
+    return {actual,actualPreamble,spec};
+  };
+  const configurable=key=>{
+    const capability=settingCapability(targetCapabilities,key);
+    return !capability||!(capability.state==='not_applicable'||capability.state==='fixed'||capability.readable&&!capability.writable);
+  };
+  // All source validation and all target probes precede the first write.
+  for(const operation of plan.operations){
+    if(retry&&!retry.ids.has(operation.id))continue;
+    progress(0,'Checking '+operation.label);
+    try{
+      if(operation.id==='regions'){
+        const prepared=await prepareRegionRestore(link,operation.desired,{assertCurrent});
+        ready.push({...operation,prepared});continue;
+      }
+      if(!configurable(operation.get.slice(4))){skip(operation,'This is not a configurable setting on the target.');continue;}
+      if(operation.preamble!==undefined&&!configurable('radio.preamble')){
+        skip(operation,'Target firmware cannot configure the saved preamble. Primary radio settings were retained.');continue;
+      }
+      const current=await read(operation,'Initial check');
+      if(current)ready.push({...operation,...current});
+    }catch(error){
+      if(!retry&&error instanceof SettingFailure&&error.regionsUnsupported)skip(operation,error.message);
+      else await recordFailure(operation,error,0);
+    }
   }
   await checkIdentity();
-  if(!ready.length&&!(replaceIdentity&&key&&targetKey!==sourceKey)){result.warnings.push('No target settings were changed; the saved settings are unsupported on this target.');progress(1,'No supported target settings were changed');return result;}
-  let regionsApplied=false;
+  if(!ready.length&&!result.failed.length&&!(replaceIdentity&&key&&targetKey!==sourceKey)){
+    result.warnings.push('No target settings were changed. The saved settings are unsupported on this target.');
+    progress(1,'No supported target settings were changed');return result;
+  }
+  let regionsAttempted=false;
   for(const [index,operation] of ready.entries()){
-    progress(index/Math.max(1,ready.length),'Restoring '+operation.label);
-    if(operation.id==='regions'){
-      const regionResult=await restoreRegions(link,operation.desired,{prepared:operation.prepared,assertCurrent,beforeWrite:async()=>{await checkIdentity();beforeWrite();}},(value,message)=>progress((index+value)/Math.max(1,ready.length),message));
-      result.restored.push(...regionResult.restored);result.skipped.push(...regionResult.skipped);result.warnings.push(...regionResult.warnings);regionsApplied=true;continue;
-    }
-    // Selecting a default region can reconcile radio2 automatically. Never
-    // skip a later setting using the value read before that policy change.
-    if(regionsApplied){
-      const current=commonCliReplyState(await request(operation.get,operation.label),operation.get);
-      try{if(current.state!=='complete')throw Error();operation.actual=operation.id==='acl'?parseAcl(current.text):operation.spec.parse(current.text);}
-      catch(error){if(current.state==='unsupported'||error.message==='manual-only'){result.skipped.push({id:operation.id,label:operation.label,reason:'Setting became unsupported or automatically managed after region restoration.'});continue;}fail(`Target ${operation.label} could not be checked after restoring regions. Restore stopped.`);}
-      if(operation.id==='radio'&&operation.preamble!==undefined){const saved=commonCliReplyState(await request('get radio.preamble','primary radio preamble'),'get radio.preamble');try{if(saved.state!=='complete')throw Error();operation.actualPreamble=radioPreamble(saved.text);}catch{fail('Target primary radio preamble could not be checked after restoring regions. Restore stopped.');}}
-    }
-    if(operation.id!=='acl'&&(operation.spec.equal?operation.spec.equal(operation.actual,operation.desired):norm(operation.actual)===norm(operation.desired))&&(operation.preamble===undefined||operation.actualPreamble===operation.preamble)){result.restored.push({id:operation.id,label:operation.label,unchanged:true});continue;}
-    for(const command of operation.commands){
-      await checkIdentity();const status=commonCliReplyState(await request(command,operation.label,true),command);
-      const accepted=operation.id==='password'?status.state==='complete'&&status.text===`password now: ${operation.desired}`:status.state==='complete'&&/^OK\b/i.test(status.text);
-      if(!accepted)fail(`${operation.label} was rejected. Restore stopped; earlier settings may already have changed.`);
-      if(/reboot|restart/i.test(status.text)&&['wifi.ssid','wifi.pwd'].includes(operation.id))result.restartRequired=true;
-      if(/reboot|restart/i.test(status.text)&&!['wifi.ssid','wifi.pwd'].includes(operation.id))fail(`${operation.label} needs a manual restart. Restore stopped without restarting the radio.`);
-    }
-    const status=commonCliReplyState(await request(operation.get,operation.label),operation.get);let actual;
-    try{if(status.state!=='complete')throw Error();actual=operation.id==='acl'?parseAcl(status.text):operation.spec.parse(status.text);}catch{fail(`${operation.label} readback failed. Restore stopped; earlier settings may already have changed.`);}
-    const matches=operation.id==='acl'?operation.desired.every(row=>actual.some(candidate=>candidate.key===row.key&&candidate.permissions===row.permissions)):operation.spec.equal?operation.spec.equal(actual,operation.desired):norm(actual)===norm(operation.desired);
-    if(!matches)fail(`${operation.label} readback did not match. Restore stopped; earlier settings may already have changed.`);
-    if(operation.id==='radio'&&operation.preamble!==undefined){const saved=commonCliReplyState(await request('get radio.preamble','primary radio preamble'),'get radio.preamble');let actualPreamble;try{if(saved.state!=='complete')throw Error();actualPreamble=radioPreamble(saved.text);}catch{fail('Primary radio preamble readback failed. Restore stopped; earlier settings may already have changed.');}if(actualPreamble!==operation.preamble)fail('Primary radio preamble readback did not match. Restore stopped; earlier settings may already have changed.');}
-    result.restored.push({id:operation.id,label:operation.label});
+    const {id,label,desired,commands}=operation,position=index/ready.length;
+    progress(position,'Restoring '+label);
+    try{
+      if(id==='regions'){
+        // Even an unconfirmed save can leave changed settings in RAM.
+        regionsAttempted=true;
+        const regionResult=await restoreRegions(link,operation.desired,{prepared:operation.prepared,assertCurrent,beforeWrite:async()=>{await checkIdentity();beforeWrite();}},(value,message)=>progress((index+value)/ready.length,message));
+        result.restored.push(...regionResult.restored);continue;
+      }
+      const dependency=id==='wifi.pwd'?'wifi.ssid':id==='radio2.cross'?'radio2':null;
+      if(dependency&&[...result.failed,...result.skipped].some(row=>row.id===dependency)){
+        skip(operation,dependency==='wifi.ssid'?'The Wi-Fi network was not verified.':'The secondary radio was not verified.');continue;
+      }
+      if(retry&&dependency){
+        const previous=plan.operations.find(row=>row.id===dependency);
+        if(previous){
+          const {actual,spec}=await read(previous,'Prerequisite check');
+          if(!(spec.equal?spec.equal(actual,previous.desired):norm(actual)===norm(previous.desired)))
+            throw new SettingFailure(previous.label+' has changed. Review the backup again.');
+        }
+      }
+      const current=regionsAttempted?await read(operation,'Check after region changes'):operation;
+      if(!current)continue;
+      const matches=actual=>id==='acl'?desired.every(row=>actual.some(candidate=>candidate.key===row.key&&candidate.permissions===row.permissions)):
+        current.spec.equal?current.spec.equal(actual,desired):norm(actual)===norm(desired);
+      // A rejected write can change RAM before persistence fails. Explicit
+      // retry must reissue that step even if its getter already matches.
+      if(!unconfirmed.has(id)&&matches(current.actual)&&current.actualPreamble===operation.preamble){
+        result.restored.push({id,label,unchanged:true});continue;
+      }
+      const firstStep=unconfirmed.get(id)??0;
+      for(const [step,command] of commands.entries()){
+        if(step<firstStep)continue;
+        await checkIdentity();
+        const status=commonCliReplyState(await request(command,label,true),command);
+        const accepted=status.state==='complete'&&(id==='password'?status.text==='password now: '+desired:/^OK\b/i.test(status.text));
+        const stage=commands.length===1?'Write':'Write '+(step+1)+'/'+commands.length;
+        if(!accepted){
+          unconfirmed.set(id,step);
+          throw new SettingFailure(stage+' failed. '+problemFor(status));
+        }
+        unconfirmed.delete(id);
+        if(id!=='password'&&/reboot|restart/i.test(status.text)){
+          result.restartRequired=true;
+          if(!['wifi.ssid','wifi.pwd'].includes(id))throw new SettingFailure('The radio requested a manual restart. Verify this setting afterward.');
+        }
+      }
+      const saved=await read(operation,'Readback');
+      if(!matches(saved.actual))throw new SettingFailure('The value read back did not match the backup.');
+      if(saved.actualPreamble!==operation.preamble)throw new SettingFailure('Primary radio preamble readback did not match.');
+      result.restored.push({id,label});
+    }catch(error){await recordFailure(operation,error,position);}
   }
   await checkIdentity();
-  if(replaceIdentity&&key&&targetKey!==sourceKey){
+  if(!retry&&replaceIdentity&&key&&targetKey!==sourceKey){
     progress(.98,'Saving private identity for manual reboot');
     const command=`set prv.key ${key}`,status=commonCliReplyState(await request(command,'private identity',true),command);
     const match=/^OK, reboot to apply! New pubkey: ([a-f0-9]{64})$/i.exec(status.text);
     if(status.state!=='complete'||!match||match[1].toLowerCase()!==sourceKey)fail('Private identity save was not confirmed. No reboot was sent; verify the target manually.');
     await checkIdentity();result.identityPendingReboot=true;result.restartRequired=true;result.warnings.push('Private identity was saved but is not active or startup-verified. Manually reboot and verify the expected public identity before using this radio.');
   }
-  progress(1,'Supported CommonCLI settings restored and read back');return result;
+  if(retry)retries.delete(retryOf);
+  if(result.failed.length)retries.set(result,{payload,newHardware,replaceIdentity,targetKey,role,board,unconfirmed,ids:new Set(result.failed.map(row=>row.id))});
+  progress(1,result.failed.length?`Restore finished with ${result.failed.length} failed. Check the restore report.`:'Supported CommonCLI settings restored and read back');return result;
 }

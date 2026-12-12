@@ -7,6 +7,8 @@ import { createPlannerService } from '../src/planner-runtime.js';
 import { hash,words } from '../src/firmware.js';
 import { sealBackup,parseBackup,verifyBackup,publicFromPrivate } from '../src/meshcore.js';
 import { exportNativeBackup } from '../src/backup-native.js';
+import { g3Regions } from './fixtures/g3-regions.js';
+import { commonCliRestorePreview } from '../src/common-cli.js';
 import { parseSettingCapabilities } from '../src/setting-capabilities.js';
 
 const sources={};for(const name of ['meshcore_partition_expansion.py','meshcore_backup.py'])sources[name]=new Uint8Array(await readFile(new URL('../../tools/'+name,import.meta.url)));
@@ -63,6 +65,20 @@ test('script-shaped CommonCLI settings and separately typed identity/ACL/regions
   const sealed=await service.call('sealBackup',{payload,privateHex:p.privateKey.slice(2),expectedPub:p.publicKey}),raw=JSON.stringify(sealed.archive),imported=await parseBackup(raw,{validatePython:args=>service.call('validateBackup',args)}),restored=verifyBackup(imported);
   assert.equal(restored.replies['get name'],'> Bench');assert.equal(restored.replies['get prv.key'],'> '+p.privateKey.slice(2));assert.equal(restored.replies['get acl'],'ACL: empty');assert.equal(restored.replies.region,'0: Global');
   const damaged=structuredClone(sealed.archive);damaged.payload.sections.settings.data['get name'].text='changed';await assert.rejects(()=>parseBackup(JSON.stringify(damaged),{validatePython:args=>service.call('validateBackup',args)}),/digest mismatch/);
+});
+
+test('G3 backup preserves the six public regions and keeps its storage layout diagnostic only',async()=>{
+  const {data,raw,layout}=g3Regions(),publicKey=snapshot().payload.publicKey;
+  const common=sealBackup({role:'common-cli',publicKey,safeForWipe:false,
+    replies:{'get public.key':'> '+publicKey,'get role':'> repeater',board:'Station G3 ESP32',
+      'get name':'> Bench',region:raw,'get storage.layout':layout},regions:{state:'complete',data}});
+  const native=await exportNativeBackup(common,options);
+  assert.deepEqual(native.payload.sections.regions.data,{snapshot:data,raw});
+  assert.equal(native.payload.sections.storage_layout.data.text,layout);
+  const imported=await parseBackup(JSON.stringify(native),{validatePython:args=>service.call('validateBackup',args)});
+  const payload=verifyBackup(imported);
+  assert.deepEqual(payload.regions.data,data);
+  assert.deepEqual(commonCliRestorePreview(payload).operations.map(row=>row.id),['regions','name']);
 });
 
 test('complete typed public regions survive exact Python sealing, native validation and browser import',async()=>{

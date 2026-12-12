@@ -8,7 +8,7 @@ import {after, before, test} from 'node:test';
 import {chromium} from 'playwright';
 import {BOOTLOADER_REPOSITORY} from '../../src/bootloader-catalog.js';
 import {nrfPackage} from '../../src/firmware.js';
-import {publicFromPrivate} from '../../src/meshcore.js';
+import {publicFromPrivate,sealBackup} from '../../src/meshcore.js';
 import {legacyZip} from '../fixtures/legacy-dfu.js';
 
 const dist = new URL('../../dist/', import.meta.url);
@@ -1174,6 +1174,60 @@ test('a G3 in radio recovery gets its console instructions and a direct link to 
   assert.deepEqual(await page.evaluate(()=>window.commands),['get public.key']);
   await visit(page,new URL('#esp32-boot-loop',site));
   assert.equal(await page.locator('#esp32-boot-loop p').filter({hasText:'Station G3'}).isVisible(),true);
+  verifyTraffic();
+});
+
+test('a G3 restore in the built flasher reports region save failure and still verifies the node name', {timeout:30000}, async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  await page.addInitScript(()=>{
+    window.commands=[];
+    const values={'get public.key':'11'.repeat(32),'get role':'repeater',board:'Station G3 ESP32',
+      'get name':'Original',region:'*^ F\n','region home':'home is *','region default':'default scope is <null>',
+      'region get *':'* F','region save':'Err - save failed','set name Restored':'OK'};
+    const port={
+      getInfo:()=>({usbVendorId:0x303a,usbProductId:0x1001}),
+      async open(){
+        let receive;
+        this.readable=new ReadableStream({start(controller){receive=controller;}});
+        this.writable=new WritableStream({write(bytes){
+          const command=new TextDecoder().decode(bytes).trim();
+          window.commands.push(command);
+          if(command==='set name Restored')values['get name']='Restored';
+          receive.enqueue(new TextEncoder().encode(command+'\r\n  -> '+(values[command]??'Unknown command')+'\r\n'));
+          if(command==='region save')values[command]='OK';
+        }});
+      },
+      async setSignals(){},async close(){}
+    };
+    Object.defineProperty(navigator,'serial',{value:Object.assign(new EventTarget(),{requestPort:async()=>port})});
+  });
+  await visit(page);
+  await page.locator('#advanced-options > summary').click();
+  await page.locator('#connection-options > summary').click();
+  await page.locator('#auto-detect-board').uncheck();
+  await page.locator('#select-port').click();
+  await page.locator('#backups > summary').click();
+  const archive=sealBackup({role:'common-cli',publicKey:'11'.repeat(32),safeForWipe:false,
+    replies:{'get role':'> repeater',board:'Station G3 ESP32','get name':'> Restored'},
+    regions:{state:'complete',data:{schema:'org.meshfirmware.regions/v1',entries:[],wildcardFloodAllowed:true,home:'*',default:null}}});
+  await page.locator('#backup-file').setInputFiles({name:'g3.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(archive))});
+  await page.locator('#restore').click({timeout:5000});
+  await page.locator('#confirm-submit').click({timeout:5000});
+  await page.locator('#restore-summary').filter({hasText:'1 restored · 0 unchanged · 1 failed'}).waitFor({timeout:15000});
+  assert.match(await page.locator('#restore-report').textContent(),/^Failed .*region save.*Err - save failed.*\nRestored: Node name/);
+  assert.match(await page.locator('#log').textContent(),/region save.*Err - save failed/);
+  const commands=await page.evaluate(()=>window.commands);
+  assert.equal(commands.filter(c=>c==='region save').length,1);
+  assert.ok(commands.indexOf('set name Restored')>commands.indexOf('region save'));
+  assert.ok(commands.lastIndexOf('get name')>commands.indexOf('set name Restored'));
+  await page.locator('#retry-restore').click({timeout:3000});
+  await page.locator('#restore-summary').filter({hasText:'1 restored · 1 unchanged · 0 failed'}).waitFor({timeout:12000});
+  assert.equal(await page.locator('#retry-restore').isVisible(),false);
+  assert.doesNotMatch(await page.locator('#restore-report').textContent(),/Failed|Err - save failed/);
+  const retryCommands=await page.evaluate(count=>window.commands.slice(count),commands.length);
+  assert.equal(retryCommands[0],'get public.key');
+  assert.deepEqual(retryCommands.filter(c=>c==='region save'||c.startsWith('set ')),['region save']);
+  assert.ok(!retryCommands.includes('get name'));
   verifyTraffic();
 });
 

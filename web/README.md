@@ -1006,8 +1006,8 @@ Imported MeshCore archives
 are validated from their original JSON text to preserve Python's canonical
 floating-point integrity. Diagnostic firmware versions are never restored.
 Known optional CLI settings unsupported by the target produce visible restore
-warnings while core settings can still be restored. Unreadable logging state,
-transport failures and genuine command errors still stop the restore.
+warnings while core settings can still be restored. For Companion restores,
+unreadable logging state, transport failures and command errors still stop the restore.
 Unstructured optional CLI settings remain available for manual comparison.
 
 Revision-constrained ESP images are checked before erasing or writing. A
@@ -1385,11 +1385,20 @@ completely are reported rather than silently restored from truncated text.
 Restore uses allowlisted getter/setter pairs, never the archive's command text or
 `restore_method` metadata as a script. It checks the selected target's public
 identity, role and available board model, probes supported settings before
-writing, and reads each applied value back. Unsupported target settings are
-reported and skipped; malformed values, rejected commands, transport failures
-or changed target identity stop further writes. A restore is not atomic: earlier
-settings may already have changed when a later step fails. The report lists
-restored, unchanged and skipped items without exposing saved secrets.
+writing, and reads each applied value back. If a setting fails, the flasher
+checks the radio’s identity again and continues with independent settings.
+The report lists failures first, followed by restored, unchanged and skipped
+settings. It omits private values. Choose **Retry failed settings** to try
+those settings again on the same radio. The flasher checks the target and
+reads the current values again. It never repeats a private identity write.
+A malformed backup, a lost USB connection
+or a change of target stops the restore.
+
+The region map is restored as one group. The flasher waits up to 12 seconds
+for `region save` and verifies the map after the radio acknowledges the save.
+If the save fails or goes unanswered, changes may be active only until restart.
+Keep the JSON and check the regions after restarting. There is no need to
+erase or reflash the radio to retry a settings restore.
 
 **Moving to different hardware** must be selected deliberately; hardware-specific
 TX power, gain/CAD, RX power-saving, display and power-saving preferences are

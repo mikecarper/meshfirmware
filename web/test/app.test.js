@@ -5071,7 +5071,7 @@ test('cross-hardware and identity choices refresh the local preview without chan
 });
 
 test('restore cancellation retains the old flash proof and includes limitations in the final button confirmation',async()=>{
-  const ui=await commonRestoreWorkbench();ui.context.plan={sha256:'b'.repeat(64)};ui.evaluate('state.plan=plan;');ui.context.confirm=async(title,detail,warning,action)=>{assert.match(title,/serial console/);assert.match(detail,/1 serial settings/);assert.match(warning,/automatic preamble/);assert.match(warning,/not atomic/);assert.match(action,/^RESTORE /);return false;};await ui.elements.get('restore').onclick();assert.equal(ui.evaluate('state.plan'),ui.context.plan);assert.deepEqual(ui.calls,[]);
+  const ui=await commonRestoreWorkbench();ui.context.plan={sha256:'b'.repeat(64)};ui.evaluate('state.plan=plan;');ui.context.confirm=async(title,detail,warning,action)=>{assert.match(title,/serial console/);assert.match(detail,/Checking 1 setting\..*continues with independent settings/);assert.match(warning,/automatic preamble/);assert.match(warning,/not atomic/);assert.match(action,/^RESTORE /);return false;};await ui.elements.get('restore').onclick();assert.equal(ui.evaluate('state.plan'),ui.context.plan);assert.deepEqual(ui.calls,[]);
 });
 
 test('changed target, imported JSON, flash context or identity choices stop restore before opening serial',async()=>{
@@ -5084,7 +5084,7 @@ test('reviewed CommonCLI restore uses guarded serial settings, invalidates flash
   const ui=await commonRestoreWorkbench();ui.context.plan={sha256:'b'.repeat(64)};ui.evaluate('state.plan=plan;state.backupApproved={};state.verification={sha256:"c".repeat(64)};');ui.context.confirm=async()=>true;
   ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){ui.calls.push('close');}async command(command){ui.calls.push(command);return 'SECRET_TEST_VALUE';}};
   ui.context.restoreCommonCli=async(link,payload,options,report)=>{assert.equal(payload,ui.archive.payload);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.verification'),null);options.assertCurrent();assert.equal(await link.command('get name'),'SECRET_TEST_VALUE');await link.command('set name Restored');report(.9,'Node name checked');return {restored:[{id:'name',label:'Node name'}],skipped:ui.preview.skipped,warnings:['Some saved options require a manual restart.']};};
-  await ui.elements.get('restore').onclick();assert.deepEqual(ui.calls,['open','get name','set name Restored','close']);assert.match(ui.elements.get('restore-summary').textContent,/1 settings restored; 1 skipped/);assert.match(ui.elements.get('restore-report').textContent,/Restored: Node name/);assert.match(ui.elements.get('notice').textContent,/serial settings restored and checked/);assert.ok(!ui.elements.get('log').textContent.includes('SECRET_TEST_VALUE'));assert.equal(ui.evaluate('state.restore'),ui.archive);
+  await ui.elements.get('restore').onclick();assert.deepEqual(ui.calls,['open','get name','set name Restored','close']);assert.match(ui.elements.get('restore-summary').textContent,/1 restored · 0 unchanged · 0 failed · 1 skipped/);assert.match(ui.elements.get('restore-report').textContent,/Restored: Node name/);assert.match(ui.elements.get('notice').textContent,/serial settings restored and checked/);assert.ok(!ui.elements.get('log').textContent.includes('SECRET_TEST_VALUE'));assert.equal(ui.evaluate('state.restore'),ui.archive);
 });
 
 test('serial context changes during restore prevent another setter and never claim completion',async()=>{
@@ -5101,6 +5101,27 @@ test('a failed restore keeps the failed setting and guidance beside the backup',
   await ui.elements.get('restore').onclick();
   assert.match(ui.elements.get('restore-summary').textContent,/Latitude readback did not match.*No erase is needed/);
   assert.equal(ui.evaluate('state.restore'),ui.archive);
+});
+
+test('partial serial restore puts failures first and keeps the identity reminder and the backup',async()=>{
+  const ui=await commonRestoreWorkbench();ui.context.confirm=async()=>true;
+  ui.context.SerialLink=class{async open(){} async close(){}};
+  ui.context.restoreCommonCli=async(_link,_payload,options,report)=>{
+    const failure={id:'regions',label:'Region map',reason:'No reply to region save.'};
+    options.beforeWrite();report(.5,'Failed — Region map. No reply to region save.',failure);
+    assert.match(ui.elements.get('restore-report').textContent,/^Failed .*region save/);
+    return {restored:[{label:'Node name'},{label:'Repeating',unchanged:true}],failed:[failure],skipped:ui.preview.skipped,identityPendingReboot:true};
+  };
+  await ui.elements.get('restore').onclick();
+  assert.match(ui.elements.get('restore-summary').textContent,/1 restored · 1 unchanged · 1 failed · 1 skipped.*No erase.*verify the saved identity/);
+  assert.match(ui.elements.get('restore-report').textContent,/^Failed .*region save\.\nRestored: Node name\nUnchanged: Repeating\nSkipped:/);
+  assert.match(ui.elements.get('notice').textContent,/1 failed.*region save/);
+  assert.equal(ui.evaluate('state.restore'),ui.archive);
+  assert.equal(ui.elements.get('retry-restore').hidden,false);
+  ui.evaluate('state.generation++;controls();');
+  assert.equal(ui.elements.get('retry-restore').hidden,true);
+  ui.context.restoreCommonCli=async()=>assert.fail('Stale retries must not write');
+  await ui.elements.get('retry-restore').onclick();
 });
 
 test('restore completion distinguishes skipped-only results, saved identity and changes requiring restart',async()=>{

@@ -116,6 +116,7 @@ state.nrfManualDfu=null;state.nrfDfuEvidence=null;state.nrfLastAttempt=null;
 state.dfuBootProbe=null;
 state.connectionTrial=null;
 state.restorePreview=null;
+state.restoreRetry=null;
 state.rippleBackup=null;
 state.wadameshBackup=null;
 state.bootloaderInfo=null;state.nrfSoftDeviceInfo=null;state.applicationProbeFailed=false;
@@ -1029,6 +1030,8 @@ function controls() {
   $('wadamesh-settings').disabled ||= !state.wadameshBackup?.archive.payload.privateKey;
   $('wadamesh-files').disabled ||= !state.wadameshBackup?.archive.payload.wadamesh?.files.length;
   if(isNonMeshCore())for(const id of ['backup','restore','send-command','binary-mode'])$(id).disabled=true;
+  $('retry-restore').hidden=!canRetryRestore();
+  $('retry-restore').disabled=$('restore').disabled||$('retry-restore').hidden;
   updateQuickSettingsControls();
   syncRadioDefaultsControls();
   $('wadamesh-config-cross').disabled ||= $('wadamesh-config-media').value!=='custom';
@@ -6064,7 +6067,13 @@ async function runQuickSetting(action){
   }
 }
 for(const [id,action] of Object.entries({'quick-logging-on':'logging-on','quick-logging-off':'logging-off','quick-wifi-status':'wifi-status','quick-wifi-on':'wifi-on','quick-wifi-off':'wifi-off','quick-wifi-ota-ap':'wifi-ota-ap','quick-name-save':'name','quick-password-save':'password','quick-wifi-save':'wifi-save'}))$(id).onclick=()=>operation(()=>runQuickSetting(action));
+function canRetryRestore(){
+  const retry=state.restoreRetry;
+  return !!retry&&retry.archive===state.restore&&retry.port===state.port&&retry.generation===state.generation&&
+    retry.newHardware===$('new-hardware').checked&&retry.replaceIdentity===$('replace-identity').checked;
+}
 function showRestorePreview(){
+  state.restoreRetry=null;
   state.restorePreview=null;$('restore-preview').hidden=!state.restore;$('restore-summary').textContent='';$('restore-report').textContent='';
   if(!state.restore)return;
   const p=verifyBackup(state.restore);
@@ -6104,6 +6113,7 @@ $('import-backup-json').onclick=()=>{if(!state.busy){$('backup-file').value='';$
 for(const id of ['new-hardware','replace-identity'])$(id).onchange=()=>{if(state.busy)return;try{showRestorePreview();}catch(error){notice(error.message||String(error),true);}controls();};
 $('backup-file').onchange = () => operation(async () => {
   revealPanel('backups');
+  state.restoreRetry=null;
   state.restore=null;state.restorePreview=null;$('restore-preview').hidden=true;$('restore-summary').textContent='';$('restore-report').textContent='';$('new-hardware').checked=false;$('replace-identity').checked=false;
   const file=$('backup-file').files[0];if(!file)return;if(file.size>(8<<20))fail('Backup exceeds 8 MiB.');
   let raw;try{raw=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());}
@@ -6175,7 +6185,7 @@ async function restoreAppConfigBackup(archive){
   if(session)return restore(session.link);
   return linkOperation(restore);
 }
-async function restoreSelectedBackup(bootloaderBackup=null){
+async function restoreSelectedBackup(bootloaderBackup=null,retry=null){
   if(restoreWorkflowBlocked())fail('Finish the pending write, reset, migration or recovery before restoring settings.');
   if(state.restore?.payload?.role==='app-config')return restoreAppConfigBackup(state.restore);
   requireMeshCoreApplication();
@@ -6186,19 +6196,37 @@ async function restoreSelectedBackup(bootloaderBackup=null){
   const expectedTargetPublicKey=bootloaderBackup?state.device.publicKey:null;
   const keepTargetIdentity=!!expectedTargetPublicKey&&expectedTargetPublicKey!==p.publicKey&&!p.privateKey;
   const common=p.role==='common-cli',ripple=p.role==='ripple',preview=common?commonCliRestorePreview(p,options):null;
+  if(retry&&(!common||retry!==state.restoreRetry||!canRetryRestore()))fail('Review the backup again before retrying.');
   if(!common&&!ripple&&p.role!=='companion')fail('This backup role is not supported for restore.');
   if(common&&!preview.operations.length&&!(options.replaceIdentity&&preview.privateIdentity))fail('This JSON has no supported settings selected for restore. Review the skipped-settings report.');
   const current=()=>state.restore===archive&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&$('new-hardware').checked===options.newHardware&&$('replace-identity').checked===options.replaceIdentity&&!restoreWorkflowBlocked()&&!$('already-bootloader').checked;
-  const detail=`Backup identity ${p.publicKey}. Different hardware: ${options.newHardware?'YES':'NO'}. Replace identity: ${options.replaceIdentity?'YES':'NO'}.`+(common?` ${preview.operations.length} serial settings will be reviewed; unsupported settings are reported, not replayed.`:'');
+  const detail=`Backup identity ${p.publicKey}. Different hardware: ${options.newHardware?'YES':'NO'}. Replace identity: ${options.replaceIdentity?'YES':'NO'}.`+(common?` Checking ${preview.operations.length} ${preview.operations.length===1?'setting':'settings'}. If one fails, restore continues with independent settings.`:'');
   const warning=[...(bootloaderBackup?['Confirm this is the same physical radio you backed up before the bootloader update.']:[]),
     ...(keepTargetIdentity?['The backup has no private key. The radio will keep its new identity.']:[]),
     'This writes only supported configuration values. It is not atomic. Firmware versions, partition layout, messages and logs are never restored. The previous startup reminder and prepared flash approval will be cleared. Keep power connected.',...(preview?.warnings||[])].join('\n');
-  if(!await confirm(ripple?'Restore Ripple identity to MeshCore or Wadamesh?':common?'Restore settings through the serial console?':'Restore companion settings?',detail,warning,`RESTORE ${p.publicKey.slice(0,8)}`))return;
+  if(!retry&&!await confirm(ripple?'Restore Ripple identity to MeshCore or Wadamesh?':common?'Restore settings through the serial console?':'Restore companion settings?',detail,warning,`RESTORE ${p.publicKey.slice(0,8)}`))return;
   if(!current()||(bootloaderBackup&&(state.bootloaderBackup!==bootloaderBackup||state.device?.publicKey!==expectedTargetPublicKey||!canRestoreBootloaderBackup(bootloaderBackup))))fail('Selected device, backup or restore options changed during confirmation. Nothing was written.');
   verifyBackup(archive);if(state.verification)clearVerification();invalidateApplicationEvidence();invalidateFirmwareSelection();const approvedGeneration=state.generation;
+  state.restoreRetry=null;
+  if(retry){
+    options.retryOf=retry.result;
+    notice('Retrying failed settings…');
+    log('Restore: Retrying failed settings only.');
+  }
   let writeAttempted=false;
   const assertCurrent=()=>{if(state.restore!==archive||state.port!==port||state.generation!==approvedGeneration||$('new-hardware').checked!==options.newHardware||$('replace-identity').checked!==options.replaceIdentity||restoreWorkflowBlocked()||$('already-bootloader').checked)fail('Restore stopped. Selected device, backup or restore options changed.');};
-  const report=(value,message)=>{progress(value,message);$('restore-summary').textContent=`${Number.isFinite(value)?Math.round(Math.max(0,Math.min(1,value))*100):0}% · ${message}`;log('Restore: '+message);};
+  const problems=[];
+  const failureText=item=>`Failed — ${item.label}. ${item.reason}`;
+  const report=(value,message,failure)=>{
+    progress(value,message);
+    $('restore-summary').textContent=`${Number.isFinite(value)?Math.round(Math.max(0,Math.min(1,value))*100):0}% · ${message}`;
+    log('Restore: '+message);
+    if(common&&failure){
+      problems.push(failureText(failure));
+      $('restore-report').textContent=problems.join('\n');
+      $('restore-report').scrollTop=0;
+    }
+  };
   let result;try{result=await linkOperation(async link=>{
     assertCurrent();const guarded={};for(const method of ['command','read','write'])guarded[method]=async(...args)=>{assertCurrent();const value=await link[method](...args);assertCurrent();return value;};
     return ripple?restoreRippleIdentity(new MeshCore(guarded),p,{...options,assertCurrent}):common?restoreCommonCli(guarded,p,{...options,assertCurrent,beforeWrite:()=>{writeAttempted=true;}},report):new MeshCore(guarded).restore(archive,{...options,...(expectedTargetPublicKey?{expectedTargetPublicKey,keepTargetIdentity}:{})},report);
@@ -6215,8 +6243,20 @@ async function restoreSelectedBackup(bootloaderBackup=null){
   if(result?.warnings?.length)log(result.warnings.join('\n'));
   if(ripple){$('restore-summary').textContent=result.identityChanged?'Ripple identity restored and verified.':'The companion already has this verified identity.';$('restore-report').textContent='Only the identity was imported. Original Ripple SD files remain available through Download SD files.';notice('Ripple identity verified on the companion.');return;}
   if(common){
-    const restored=result?.restored||[],skipped=result?.skipped||[];$('restore-summary').textContent=`${restored.length} settings restored; ${skipped.length} skipped.`;
-    $('restore-report').textContent=[...restored.map(item=>'Restored: '+item.label),...skipped.map(item=>`Skipped: ${item.label||item.id} — ${item.reason}`),...(result?.warnings||[])].join('\n');
+    const restored=result?.restored||[],failed=result?.failed||[],skipped=result?.skipped||[];
+    const unchanged=restored.filter(item=>item.unchanged).length;
+    const counts=`${restored.length-unchanged} restored · ${unchanged} unchanged · ${failed.length} failed · ${skipped.length} skipped.`;
+    $('restore-report').textContent=[...failed.map(failureText),...restored.map(item=>(item.unchanged?'Unchanged: ':'Restored: ')+item.label),...skipped.map(item=>`Skipped: ${item.label||item.id} — ${item.reason}`),...(result?.warnings||[])].join('\n');
+    $('restore-report').scrollTop=0;
+    $('restore-summary').textContent=counts;
+    if(failed.length){
+      state.restoreRetry={archive,port,generation:approvedGeneration,newHardware:options.newHardware,replaceIdentity:options.replaceIdentity,result};
+      const restart=result.identityPendingReboot?'Reboot manually and verify the saved identity.':result.restartRequired?'Some settings require a manual restart.':'';
+      const guidance=[counts,'Keep your backup. No erase is needed.',restart].filter(Boolean).join(' ');
+      $('restore-summary').textContent=guidance;
+      notice(guidance+' '+failureText(failed[0]),true);
+      return;
+    }
     notice(result?.identityPendingReboot?'Supported settings restored. The replacement identity is saved but requires a manual reboot; its running identity has not yet been verified.':!restored.length?'No settings were changed. Review the skipped-settings report.':result?.restartRequired?'Supported settings saved and checked. A manual restart is required to apply some changes; see the restore report.':`Supported serial settings restored and checked. ${skipped.length} skipped; see the restore report${result?.warnings?.length?' for limitations and any manual restart requirements':''}.`);
   }else {
     if(p.wadamesh){$('restore-summary').textContent='Supported Wadamesh mesh settings restored and read back.';$('restore-report').textContent=(result?.warnings||[]).join('\n')+'\nUI and Wi-Fi preferences require Download saved files and offline copyback to the same device/storage layout. These files were not written over USB.';}
@@ -6225,6 +6265,11 @@ async function restoreSelectedBackup(bootloaderBackup=null){
     notice('Supported companion settings restored and read back. '+(result?.warnings?.length?result.warnings.join(' ')+' ':'')+(p.wadamesh?'Restore saved UI and Wi-Fi files separately while the device is off.':'Review optional CLI snapshots separately.'));
   }
 }
+$('retry-restore').onclick=()=>{
+  if(state.busy||$('retry-restore').disabled||!canRetryRestore())return;
+  const retry=state.restoreRetry;
+  return operation(()=>restoreSelectedBackup(null,retry),{scrollNextStep:false});
+};
 $('restore').onclick = () => {
   if(state.busy)return;
   if(restoreWorkflowBlocked()){notice('Finish the pending write, reset, migration or recovery before restoring settings.',true);return;}

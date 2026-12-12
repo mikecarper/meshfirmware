@@ -1,12 +1,15 @@
 // Public CommonCLI region settings. This intentionally does not restore private
 // transport keys or execute the interactive `region load` protocol.
-import { fail } from './firmware.js';
+import { fail as abort } from './firmware.js';
+import { SettingFailure, replyProblem } from './restore-diagnostics.js';
 
 const schema='org.meshfirmware.regions/v1',maxEntries=32,exportCapacity=159;
 const encode=value=>new TextEncoder().encode(value),plans=new WeakMap();
 const ansi=/\x1b\[[0-?]*[ -/]*[@-~]/g;
 const own=(value,key)=>Object.hasOwn(value,key);
-const unsupported=message=>{throw Object.assign(new Error(message),{regionsUnsupported:true});};
+const fail=message=>{throw new SettingFailure(message);};
+const unsupported=message=>{throw Object.assign(new SettingFailure(message),{regionsUnsupported:true});};
+const saveTimeoutMs=12000;
 const name=value=>{
   if(typeof value!=='string'||!value||value==='*'||value.startsWith('#')||!/^[-_\p{L}\p{M}\p{N}]+$/u.test(value)||encode(value).length>30)fail('Region name is invalid or cannot be safely represented.');
   return value;
@@ -34,9 +37,10 @@ export function validateRegions(value){
   return {schema,entries,wildcardFloodAllowed:value.wildcardFloodAllowed,home,default:defaultName};
 }
 
-function unwrap(raw,command,{tree=false}={}){
+function unwrap(raw,command,{tree=false,write=false}={}){
   if(typeof raw!=='string'||raw.length>8192||/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/.test(raw))fail('Region serial reply is invalid or oversized.');
   let body=raw.replace(ansi,'');
+  if(body.trim()===command)body='';
   // Remove only an exact leading command echo. Indentation belongs to the map.
   for(;;){const end=body.indexOf('\n');if(end<0)break;const first=body.slice(0,end).replace(/\r$/,'');if(first.trim()!==command&&first.trim()!=='')break;body=body.slice(end+1);}
   const wrapper=/^[ \t]*-> ?/.exec(body);
@@ -50,7 +54,8 @@ function unwrap(raw,command,{tree=false}={}){
   if(tree)return body;
   const text=body.replace(/\r\n/g,'\n').split('\n').map(line=>line.trim().replace(/^(?:->\s*)?\s*>\s?/,'' )).filter(Boolean).join('\n');
   if(/^(?:unsupported|unknown command|unknown setting|(?:err|error)[^\n]*(?:unknown command|unknown setting|not supported|unsupported|\?\?))/i.test(text))unsupported('Region commands are not supported by this firmware.');
-  if(!text||/^(?:err|error)\b/i.test(text))fail('Region command did not return a usable response.');
+  if(!text&&command==='region save')fail(`No reply within ${saveTimeoutMs/1000}s.`);
+  if(!text||/^(?:err|error)\b/i.test(text))fail((write?'':'Region command failed. ')+replyProblem(text));
   return text;
 }
 
@@ -88,8 +93,8 @@ function requests(link,assertCurrent,{framedReplies=false}={}){
     // A save persists both preferences and the region map. Allow time for
     // flash I/O but finish on the first complete, echoed single-line reply.
     const save=command==='region save';
-    try{reply=await link.command(command,save?4000:900,{framedReply:save||framedReplies&&scalarRead});}
-    catch{fail('A region serial request failed. No automatic retry or restart was sent.');}
+    try{reply=await link.command(command,save?saveTimeoutMs:900,{framedReply:save||framedReplies&&scalarRead});}
+    catch{abort(`USB communication failed during ${command.split(' ').slice(0,2).join(' ')}. Reconnect the same radio before retrying.`);}
     assertCurrent();return reply;
   };
 }
@@ -132,16 +137,16 @@ export function regionRestorePreview(snapshot){
   return {operations:[{id:'regions',label:`Region map (${source.entries.length} public regions)`}],warnings:['Region settings are merged; unrelated target regions are retained. Region writes are not atomic. Private transport keys are not restored.']};
 }
 export async function prepareRegionRestore(link,snapshot,{assertCurrent=()=>{}}={}){
-  const source=validateRegions(snapshot),captured=await captureRegions(link,{assertCurrent,framedReplies:true});
-  if(captured.state==='unsupported')unsupported(captured.reason);
-  if(captured.state!=='complete')fail('The target region map could not be verified before restore. No region settings were written.');
-  const target=captured.data,merged=mergeSnapshots(target,source);
+  // Unlike a best-effort backup, a restore must propagate transport and
+  // selection failures instead of treating them as unreadable settings.
+  const source=validateRegions(snapshot);
+  const target=await readSnapshot(requests(link,assertCurrent,{framedReplies:true})),merged=mergeSnapshots(target,source);
   if(exportSize(merged)>=exportCapacity)unsupported('The merged region map would exceed this firmware’s readable export buffer. No region settings were written.');
   const token=Object.freeze({kind:'verified-region-restore',regionCount:source.entries.length});plans.set(token,{link,source:freeze(source),target:freeze(target),merged:freeze(merged)});return token;
 }
 export async function restoreRegions(link,snapshot,{prepared=null,assertCurrent=()=>{},beforeWrite=async()=>{}}={},progress=()=>{}){
   const source=validateRegions(snapshot),token=prepared||await prepareRegionRestore(link,source,{assertCurrent}),plan=plans.get(token);
-  if(!plan||plan.link!==link||!equal(plan.source,source))fail('Region restore approval does not match this snapshot and serial link.');
+  if(!plan||plan.link!==link||!equal(plan.source,source))abort('Region restore approval does not match this snapshot and serial link.');
   const request=requests(link,assertCurrent,{framedReplies:true}),current=await readSnapshot(request);
   if(!equal(current,plan.target))fail('The target region map changed after preflight. No region settings were written.');
   let written=0;const working=structuredClone(current),byName=new Map(working.entries.map(row=>[row.name,row])),sourceByName=new Map(source.entries.map(row=>[row.name,row]));
@@ -149,12 +154,15 @@ export async function restoreRegions(link,snapshot,{prepared=null,assertCurrent=
     await beforeWrite();assertCurrent();
     const action=command.split(' ')[1];
     const raw=await request(command);written++;
-    let text;
-    try{text=unwrap(raw,command);}
-    catch{fail(`Region write (region ${action}) was rejected or could not be confirmed. Restore stopped; earlier region settings may already have changed.`);}
-    if(verify(text)!==true)fail(`Region write (region ${action}) was not acknowledged or read back. Restore stopped; earlier region settings may already have changed.`);
+    try{
+      const text=unwrap(raw,command,{write:true});
+      if(verify(text)!==true)fail(replyProblem(text));
+    }catch(error){
+      if(!(error instanceof SettingFailure))throw error;
+      fail(`Region write (region ${action}) failed. ${error.message} Check regions after restart.`);
+    }
   };
-  const verifyEntry=async expected=>{const command='region get '+expected.name;if(!equal(parseEntry(unwrap(await request(command),command)),expected))fail('Region entry readback did not match. Restore stopped; earlier region settings may already have changed.');};
+  const verifyEntry=async expected=>{const command='region get '+expected.name;if(!equal(parseEntry(unwrap(await request(command),command)),expected))fail('Region entry readback did not match. Earlier region settings may already have changed.');};
   const entries=[...source.entries].sort((a,b)=>depth(a,sourceByName)-depth(b,sourceByName));
   for(const [index,row]of entries.entries()){
     const existing=byName.get(row.name);if(!existing||existing.parent!==row.parent){
@@ -164,7 +172,7 @@ export async function restoreRegions(link,snapshot,{prepared=null,assertCurrent=
       // Older region-put implementations default to denied flood. Read that
       // actual policy rather than guessing from a generic OK acknowledgement.
       byName.set(row.name,changed);
-    }progress(index/(entries.length+4),'Restoring public region hierarchy');
+    }progress((index+1)/(entries.length+4),`Checked public region ${index+1}/${entries.length}`);
   }
   if(working.default!==source.default){await send(`region default ${source.default??'<null>'}`,text=>parseDefault(text,true)===source.default);working.default=source.default;if(source.default!==null)byName.get(source.default).floodAllowed=true;}
   for(const row of [{name:'*',parent:'*',floodAllowed:source.wildcardFloodAllowed},...source.entries]){
@@ -172,7 +180,7 @@ export async function restoreRegions(link,snapshot,{prepared=null,assertCurrent=
     if(actual.floodAllowed!==row.floodAllowed){await send(`region ${row.floodAllowed?'allowf':'denyf'} ${row.name}`,text=>text==='OK');await verifyEntry(row);actual.floodAllowed=row.floodAllowed;if(row.name==='*')working.wildcardFloodAllowed=row.floodAllowed;}
   }
   if(working.home!==source.home){await send(`region home ${source.home}`,text=>parseHome(text,true)===source.home);working.home=source.home;}
-  const settingsChanged=written>0;progress(.9,'Saving region settings');await send('region save',text=>text==='OK');
+  const settingsChanged=written>0;progress(.9,`Saving region settings (region save, up to ${saveTimeoutMs/1000}s)`);await send('region save',text=>text==='OK');
   const actual=await readSnapshot(request);if(!equal(actual,plan.merged))fail('Final region map readback did not match. Earlier region settings may already have changed.');
   plans.delete(token);progress(1,'Public region settings saved and verified');return {restored:[{id:'regions',label:'Public region hierarchy, flood policy, home and default',unchanged:!settingsChanged}],skipped:[],warnings:regionRestorePreview(source).warnings,saved:true};
 }

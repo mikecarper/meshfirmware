@@ -89,10 +89,12 @@ test('float conversions accept only the printed readback while bandwidth, SF, co
   const ok=mockLink(actual);await restoreCommonCli(ok,p);assert.deepEqual(writes(ok),[]);
   for(const wrong of ['910.5250244,125,7,5','910.5250244,62.5,8,5','910.5250244,62.5,7,6','910.524,62.5,7,5']){
     const link=mockLink({...actual,'get radio':wrong},command=>command.startsWith('set radio ')?'OK':undefined);
-    await assert.rejects(restoreCommonCli(link,p),/Primary radio readback did not match/);
+    const result=await restoreCommonCli(link,p);
+    assert.equal(result.failed[0].label,'Primary radio');assert.match(result.failed[0].reason,/did not match/);
   }
   const wrongMode=mockLink({...actual,'get radio2':'911.1500244,250,7,5,rxtx,16'},command=>command.startsWith('set radio2 ')?'OK':undefined);
-  await assert.rejects(restoreCommonCli(wrongMode,p),/Secondary radio readback did not match/);
+  const result=await restoreCommonCli(wrongMode,p);
+  assert.equal(result.failed[0].label,'Secondary radio');assert.match(result.failed[0].reason,/did not match/);
 });
 
 test('unchanged values are verified without writes and unsupported targets are explicit skips',async()=>{
@@ -143,11 +145,86 @@ test('archive insertion order cannot enable logging before core or ACL restorati
   const plan=commonCliRestorePreview(snapshot({'get usb.logging':'> on','get acl':`ACL:\n01 ${otherKey}`,'get name':'> Name'}));assert.deepEqual(plan.operations.map(row=>row.id),['name','acl','usb.logging']);
 });
 
-test('preflight errors, setter rejections, readback mismatches and identity changes stop without retry',async()=>{
+test('failed checks, rejected writes and readback mismatches are isolated without retry',async()=>{
   const source=snapshot({'get name':'> New','get lat':'> 47.6'});
-  const unreadable=mockLink({'get name':'Old','get lat':'Error: query failed'});await assert.rejects(restoreCommonCli(unreadable,source),/No settings were written/);assert.deepEqual(writes(unreadable),[]);
-  const rejected=mockLink({'get name':'Old','get lat':'0'},command=>command.startsWith('set name ')?command+'\n -> Error: rejected':undefined);await assert.rejects(restoreCommonCli(rejected,source),/was rejected/);assert.deepEqual(writes(rejected),['set name New']);
-  const mismatch=mockLink({'get name':'Old','get lat':'0'},command=>command.startsWith('set name ')?command+'\n -> OK':undefined);await assert.rejects(restoreCommonCli(mismatch,source),/readback did not match/);assert.deepEqual(writes(mismatch),['set name New']);
+  const unreadable=mockLink({'get name':'Old','get lat':'Error: query failed'});
+  const result=await restoreCommonCli(unreadable,source);
+  assert.deepEqual(result.failed.map(row=>row.id),['lat']);
+  assert.match(result.failed[0].reason,/Initial check failed/);
+  assert.deepEqual(writes(unreadable),['set name New']);
+  for(const [answer,expected] of [['Error: rejected',/rejected/],['OK',/did not match/],['',/No usable serial reply/]]){
+    const link=mockLink({'get name':'Old','get lat':'0'},command=>command.startsWith('set name ')?command+'\n -> '+answer:undefined);
+    const result=await restoreCommonCli(link,source);
+    assert.deepEqual(result.failed.map(row=>row.id),['name']);
+    assert.match(result.failed[0].reason,expected);
+    assert.deepEqual(result.restored.map(row=>row.id),['lat']);
+    assert.deepEqual(writes(link),['set name New','set lat 47.6']);
+  }
+});
+
+test('failures keep values private, skip dependent writes and allow unrelated settings',async()=>{
+  const source=snapshot({'get wifi.ssid':'> PrivateSSID','get wifi.pwd':'> SecretPassword','get radio2':'> 911.15,250,7,5,rx,16','get radio2.cross':'> on','get usb.logging':'> off'});
+  const link=mockLink({'get wifi.ssid':'Old','get wifi.pwd':'Old','get radio2':'off','get radio2.cross':'off','get usb.logging':'on'},
+    command=>/^set (wifi.ssid|radio2) /.test(command)?command+'\n -> Error: rejected '+command:undefined);
+  const messages=[],result=await restoreCommonCli(link,source,{},(_,message)=>messages.push(message));
+  assert.deepEqual(result.failed.map(row=>row.id),['radio2','wifi.ssid']);
+  assert.deepEqual(result.skipped.map(row=>row.id),['radio2.cross','wifi.pwd']);
+  assert.deepEqual(result.restored.map(row=>row.id),['usb.logging']);
+  assert.ok(!writes(link).some(command=>/^set (wifi.pwd|radio2.cross) /.test(command)));
+  assert.doesNotMatch(JSON.stringify({messages,result}),/PrivateSSID|SecretPassword|911\.15/);
+});
+
+test('explicit retry re-saves an unconfirmed in-memory change without repeating other settings or identity',async()=>{
+  const source=snapshot({'get prv.key':'> '+privateKey,'get name':'> New','get repeat':'> on'});
+  let attempts=0;
+  const link=mockLink({'get public.key':otherKey,'get name':'Old','get repeat':'off'},(command,link)=>{
+    if(command==='set name New'&&++attempts<3){
+      link.state['get name']='New';
+      return 'Error: save unconfirmed; changes may be active; reboot may differ';
+    }
+  });
+  let result=await restoreCommonCli(link,source,{replaceIdentity:true});
+  assert.equal(result.identityPendingReboot,true);
+  assert.deepEqual(writes(link),['set name New','set repeat on','set prv.key '+privateKey]);
+  for(const remaining of [1,0]){
+    link.calls.length=0;
+    const previous=result;
+    result=await restoreCommonCli(link,source,{replaceIdentity:true,retryOf:previous});
+    assert.deepEqual(writes(link),['set name New']);
+    assert.equal(result.failed.length,remaining);
+    assert.equal(result.identityPendingReboot,true);
+    assert.equal(result.restored.filter(row=>row.id==='repeat').length,1);
+    await assert.rejects(restoreCommonCli(link,source,{replaceIdentity:true,retryOf:previous}),/Retry requires/);
+  }
+  assert.ok(result.restored.some(row=>row.id==='name'));
+});
+
+test('retry refuses another backup, changed restore options, a different target, or a fabricated result',async()=>{
+  const source=snapshot({'get name':'> New','get prv.key':'> '+privateKey});
+  const link=mockLink({'get public.key':otherKey,'get name':'Old'},command=>command==='set name New'?'Error: rejected':undefined);
+  const retryOf=await restoreCommonCli(link,source,{replaceIdentity:true});
+  link.calls.length=0;
+  await assert.rejects(restoreCommonCli(link,source,{retryOf,replaceIdentity:true,newHardware:true}),/Retry requires/);
+  await assert.rejects(restoreCommonCli(link,structuredClone(source),{retryOf,replaceIdentity:true}),/Retry requires/);
+  await assert.rejects(restoreCommonCli(link,source,{retryOf:structuredClone(retryOf),replaceIdentity:true}),/Retry requires/);
+  assert.deepEqual(link.calls,[]);
+  link.state['get public.key']='33'.repeat(32);
+  await assert.rejects(restoreCommonCli(link,source,{retryOf,replaceIdentity:true}),/radio changed/);
+  assert.deepEqual(writes(link),[]);
+});
+
+test('retrying a Wi-Fi password cannot apply it to a different network',async()=>{
+  const source=snapshot({'get wifi.ssid':'> Original','get wifi.pwd':'> NewSecret'});
+  const link=mockLink({'get wifi.ssid':'Original','get wifi.pwd':'OldSecret'},command=>command==='set wifi.pwd NewSecret'?'Error: rejected':undefined);
+  const retryOf=await restoreCommonCli(link,source);
+  link.calls.length=0;link.state['get wifi.ssid']='Different';
+  const result=await restoreCommonCli(link,source,{retryOf});
+  assert.match(result.failed[0].reason,/Wi-Fi SSID has changed/);
+  assert.deepEqual(writes(link),[]);
+});
+
+test('target identity changes still stop subsequent writes',async()=>{
+  const source=snapshot({'get name':'> New','get lat':'> 47.6'});
   const switched=mockLink({'get name':'Old','get lat':'0'},(command,link)=>{if(command==='set name New')link.state['get public.key']=otherKey;});await assert.rejects(restoreCommonCli(switched,source),/Target identity changed/);assert.deepEqual(writes(switched),['set name New']);
 });
 
@@ -196,7 +273,9 @@ test('CommonCLI cannot write a saved preamble to a confirmed fixed, unavailable 
 });
 
 test('a preamble that did not change after a radio acknowledgement cannot be reported as restored',async()=>{
-  const link=mockLink({'get radio':'911.3,125,10,5','get radio.preamble':'32'},command=>command.startsWith('set radio ')?'OK':undefined);await assert.rejects(restoreCommonCli(link,snapshot({'get radio':'> 911.3,125,10,5','get radio.preamble':'> 64'})),/preamble readback did not match/);assert.deepEqual(writes(link),['set radio 911.3,125,10,5,64']);
+  const link=mockLink({'get radio':'911.3,125,10,5','get radio.preamble':'32'},command=>command.startsWith('set radio ')?'OK':undefined);
+  const result=await restoreCommonCli(link,snapshot({'get radio':'> 911.3,125,10,5','get radio.preamble':'> 64'}));
+  assert.match(result.failed[0].reason,/preamble readback did not match/);assert.deepEqual(writes(link),['set radio 911.3,125,10,5,64']);
 });
 
 test('confirmed non-applicable, fixed and read-only settings are not written while legacy targets still use getter probes',async()=>{

@@ -86,7 +86,9 @@ test('home can return to wildcard and default can explicitly return to null with
 
 test('an approved matching RAM map still must be saved and a failed save cannot claim success',async()=>{
   const source=snapshot([row('north')]),link=mockRegions(source),result=await restoreRegions(link,source);assert.deepEqual(mutations(link),['region save']);assert.equal(result.saved,true);assert.equal(result.restored[0].unchanged,true);
-  const failed=mockRegions(source,{hook:command=>command==='region save'?'Err - save failed':undefined});await assert.rejects(restoreRegions(failed,source),/Region write.*rejected|confirmed/);assert.deepEqual(mutations(failed),['region save']);
+  const failed=mockRegions(source,{hook:command=>command==='region save'?'Err - save failed':undefined});await assert.rejects(restoreRegions(failed,source),/Region write .*region save.*Err - save failed/);assert.deepEqual(mutations(failed),['region save']);
+  const echo=mockRegions(source,{hook:command=>command==='region save'?command:undefined});
+  await assert.rejects(restoreRegions(echo,source),/region save.*No reply within 12s/);
 });
 
 test('preflight rejects an unverifiable merged export or capacity overflow before any mutation',async()=>{
