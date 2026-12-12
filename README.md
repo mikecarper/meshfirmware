@@ -7,11 +7,17 @@ or [Meshtastic](https://github.com/meshtastic/firmware) firmware over USB.
 (hardware preview; desktop Chrome/Edge, no local helper).
 See [browser features and limits](web/README.md).
 
-ESP32 board stuck after an update? Choose **Recover boot-looping ESP32** at the
-first Linux/Windows flasher menu. Select firmware for your exact board from the
-catalog, or use a local merged BIN. Settings are kept when the partition layout
-matches; factory erase is a separate choice.
-See the [ESP32 recovery guide](ESP32-RECOVERY.md) or [download the standalone recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip).
+## ESP32 stuck in a boot loop?
+
+If USB keeps disappearing and no write is in progress, hold **BOOT** (or **PRG**),
+tap **RESET**, then release **BOOT**. [See the manual button steps](ESP32-RECOVERY.md#if-the-usb-port-keeps-disappearing).
+
+Choose **Recover boot-looping ESP32** in the first menu of
+[firmware.cmd for Windows](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true)
+or [mcfirmware.sh for Linux](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true).
+For macOS or standalone recovery, [download the recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip).
+Follow the [ESP32 recovery guide](ESP32-RECOVERY.md) to reinstall firmware
+with **Keep settings** when the partition layout matches.
 
 ## Windows
 

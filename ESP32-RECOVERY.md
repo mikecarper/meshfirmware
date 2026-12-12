@@ -1,32 +1,56 @@
 # Recover a boot-looping ESP32 over USB
 
-Choose **Recover boot-looping ESP32** at the first menu in `mcfirmware.sh` or
-`firmware.cmd`. Recovery talks directly to the chip's ROM downloader; it does
-not need the broken firmware to answer commands.
+If the radio keeps restarting or its USB port disappears, use a **USB data
+cable** and the desktop recovery wizard. It talks directly to the ESP32's
+built-in downloader even when the application won't start.
 
-1. Choose **Keep settings** (default), **Factory reset**, or **Reset only**.
-2. Select your exact board, firmware provider, role and image from the catalog.
-   You can also select a local merged USB `.bin` or paste its HTTPS URL.
-3. Connect a USB data cable and select the board's USB/COM port.
-4. Review the firmware and operation. Type `RECOVER`, or `ERASE` for factory reset.
-5. Leave power connected until verification and the startup check finish.
+**Wait for any active flash or partition migration to finish before resetting.**
+Close the web flasher and any serial console using the radio before running a script.
 
-Recovery supports ESP32, S2, S3, C2, C3, C6 and the other ESP32 families supported
-by the included esptool 5.1.0. Board pin mappings, radio hardware, screen and
-PSRAM cannot be identified from the chip: choose the correct physical variant.
-The tool checks the image chip against the detected chip and checks physical
-flash capacity. It retains the firmware's flash mode and clock settings.
+**Already in download mode?** To try the installed firmware again, release
+**BOOT** and tap **RESET** once. This doesn't erase anything. If the radio
+keeps restarting, follow the steps below.
 
 ## If the USB port keeps disappearing
 
-Hold the board's **BOOT/FLASH** button, press and release **RESET/EN**, then
-release BOOT. Alternatively hold BOOT while connecting USB. Select **Already
-entered BOOT mode with buttons** in recovery. The port number may change.
-Follow the manufacturer's instructions for boards with a different button
-arrangement. BOOT is not GPIO0 on every ESP32 family.
+1. With USB connected, hold **BOOT** (also labeled **PRG** or **FLASH**).
+2. Keep holding **BOOT** while you press and release **RESET** (**RST** or **EN**).
+3. Release **BOOT**. Wait for the USB port to appear. Its name or COM number
+   may change. Entering download mode alone doesn't erase settings.
 
-Close serial terminals, browser flashers and services using that board first.
-The tool does not stop other programs or switch to another device mid-flash.
+If there's no reset button and USB is the only power source, hold **BOOT**
+while plugging in USB, then release it. For other button layouts, check your
+board's instructions. See [Espressif's manual bootloader guide](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html#manual-bootloader).
+
+## Run the recovery wizard
+
+Use [Python 3.10 or newer](https://www.python.org/downloads/) and choose one
+option below. If a script opens as text, save it with the filename shown.
+
+| Computer | Download and run |
+| --- | --- |
+| Windows | Save [firmware.cmd](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true), double-click it and choose **Recover boot-looping ESP32** in the first menu. |
+| Linux | Save [mcfirmware.sh](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true) and run `bash mcfirmware.sh --recover-esp32` in its folder. |
+| macOS or standalone | Extract the [complete recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip). In the extracted folder, run `sh recover-esp32.sh` on macOS/Linux or double-click `recover-esp32.cmd` on Windows. Keep the `tools` folder alongside the scripts. |
+
+1. Start with **Keep settings (matching layout)**. It makes no backup.
+   **Reset only** restarts the board without writing firmware. **Factory reset**
+   erases the radio's identity, settings and files.
+2. For a reinstall, choose the exact board variant, provider, role and firmware
+   from the catalog, or supply a merged USB `.bin`. The ESP32 chip alone
+   can't identify your radio chip, display or pin layout.
+3. If you used the buttons above, choose **Already entered BOOT mode with buttons**.
+   Otherwise choose **Try automatic USB reset**. Select the radio's current USB port.
+4. Check the board and operation, then type `RECOVER` to confirm.
+   Only type `ERASE` if you intend to factory reset.
+5. Keep USB and power connected through verification and the startup check.
+   If the radio stays in download mode after the tool finishes, release **BOOT**
+   and tap **RESET** once.
+
+Recovery supports ESP32, S2, S3, C2, C3, C6 and the other ESP32 families supported
+by the included esptool 5.1.0. The tool checks the image chip against the detected
+chip and checks physical flash capacity. It retains the firmware's flash mode
+and clock settings.
 
 ## What is preserved
 
@@ -53,10 +77,9 @@ chip-specific reset implementation. No eFuses are changed.
 
 ## Standalone scripts and command-line use
 
-Extract the complete [recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip).
-Windows: double-click `recover-esp32.cmd`. Linux/macOS: `sh recover-esp32.sh`.
-Keep the `tools` folder. Python 3.10 or newer is required; Linux may also need
-its `python3-venv` package. USB tools are installed in a separate user cache.
+The [Windows launcher](recover-esp32.cmd) and [macOS/Linux launcher](recover-esp32.sh)
+need the rest of the [recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip).
+Linux may also need its `python3-venv` package. USB tools are installed in a separate user cache.
 The catalog and first tool installation require internet access.
 
 ```sh

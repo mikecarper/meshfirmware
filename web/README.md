@@ -28,6 +28,18 @@ flashing, erase/new installs, partition migration and browser crash/reload
 recovery persistence remain unverified. Start with a recoverable bench radio,
 not a remote USB-only node.
 
+## ESP32 boot-loop recovery
+
+Open **Advanced options & troubleshooting → ESP32 boot-loop recovery** for
+button instructions and desktop script downloads. If the USB port keeps
+disappearing and no write or migration is active, hold **BOOT** (or **PRG**),
+tap **RESET**, then release **BOOT**. The port number may change.
+
+Close the web flasher before starting the [desktop recovery wizard](../ESP32-RECOVERY.md#run-the-recovery-wizard).
+Choose **Keep settings** and your exact board, then **Already entered BOOT
+mode with buttons** if you used the steps above. **Interrupted ESP32 write**
+is for resuming a specific failed browser write.
+
 ## Verify a Pages build
 
 Each Pages deploy publishes a SHA-256 list of the HTML, scripts, catalog and
