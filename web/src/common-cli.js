@@ -55,6 +55,26 @@ const credential=(value,max,{empty=false}={})=>{if(value!==value.trim())throw Er
 const radioTuple=value=>{const fields=one(value).split(',');if(fields.length!==4)throw Error();return [decimal(fields[0],100,3000),decimal(fields[1],1,1000),decimal(fields[2],5,12,true),decimal(fields[3],5,8,true)];};
 const radioPreamble=value=>{const s=one(value).replace(/^radio\.preamble\s+/i,'');return s.toLowerCase()==='auto'||s==='0'?'auto':decimal(s,8,65528,true);};
 const norm=value=>JSON.stringify(value);
+// The CLI accepts plain decimals only, even for a coordinate near zero.
+const cliDecimal=n=>String(n).replace(/^(-?)(\d)(?:\.(\d+))?e-(\d+)$/,(_,sign,first,rest='',exponent)=>sign+'0.'+'0'.repeat(Number(exponent)-1)+first+rest);
+// MeshCore's parseDecimalStrict adds decimal digits in single precision.
+// StrHelper::ftoa then prints up to seven digits from a 24-bit fraction.
+// Match the actual conversion, without a blanket tolerance for nearby values.
+function cliFloatMatches(actual,desired){
+  if(actual===desired)return true;
+  if(actual===0||desired===0)return false;
+  const [whole,fraction='']=cliDecimal(Math.abs(desired)).split('.');
+  let value=Number(whole),place=Math.fround(.1);
+  for(const digit of fraction){
+    value=Math.fround(value+Math.fround(Number(digit)*place));
+    place=Math.fround(place*Math.fround(.1));
+  }
+  const printed=n=>Math.sign(desired)*Math.floor(Math.floor(n*2**24)/2**24*1e7)/1e7;
+  return actual===printed(value)||actual===printed(Math.fround(Math.abs(desired)));
+}
+function radioMatches(actual,desired){
+  return cliFloatMatches(actual[0],desired[0])&&actual.slice(1).every((value,index)=>value===desired[index+1]);
+}
 function parseCad(value){
   const match=/^(?:radio\.cad\s+)?(on|off),\s*scan=(auto|\d+)(?:\(\d+\))?\s*ms,\s*retry=(auto|\d+)\s*ms,\s*max=(auto|\d+)\s*ms(?:,\s*busy=\d+)?$/i.exec(one(value));
   if(!match)throw Error();return match.slice(1).map((s,index)=>index===0||s.toLowerCase()==='auto'?s.toLowerCase():decimal(s,0,60000,true));
@@ -78,20 +98,21 @@ function parseAcl(value){
   const rows=[];const keys=new Set();for(const line of lines.slice(1)){const m=/^([a-f0-9]{2})\s+([a-f0-9]{64})$/i.exec(line);if(!m||m[1]==='00'||keys.has(m[2].toLowerCase()))throw Error();keys.add(m[2].toLowerCase());rows.push({key:m[2].toLowerCase(),permissions:parseInt(m[1],16)});}
   if(rows.length>350||(/empty/i.test(lines[0])&&rows.length))throw Error();return rows;
 }
-const scalar=(id,label,parse,{hardware=false,setter=null}={})=>({id,label,get:`get ${id}`,parse,hardware,commands:value=>[setter?setter(value):`set ${id} ${Array.isArray(value)?value.join(','):value}`]});
+const scalar=(id,label,parse,{hardware=false,setter=null,equal}={})=>({id,label,get:`get ${id}`,parse,hardware,equal,commands:value=>[setter?setter(value):`set ${id} ${Array.isArray(value)?value.join(','):value}`]});
+const floatSetting=(id,label,min,max)=>scalar(id,label,s=>decimal(s,min,max),{equal:cliFloatMatches,setter:value=>'set '+id+' '+cliDecimal(value)});
 const specs=[
   scalar('name','Node name',s=>finiteText(s,31)),
-  scalar('lat','Latitude',s=>decimal(s,-90,90)),scalar('lon','Longitude',s=>decimal(s,-180,180)),
+  floatSetting('lat','Latitude',-90,90),floatSetting('lon','Longitude',-180,180),
   scalar('tx','TX power',s=>decimal(s,-20,40,true),{hardware:true}),
-  scalar('radio','Primary radio',radioTuple),scalar('repeat','Repeating',flag),
-  scalar('rxdelay','RX delay',s=>decimal(s,0,20)),scalar('txdelay','TX delay',s=>decimal(s,0,2)),
-  scalar('af','Airtime factor',s=>decimal(s,0,10000)),scalar('multi.acks','Multiple acknowledgements',s=>decimal(s,0,1,true)),
+  scalar('radio','Primary radio',radioTuple,{equal:radioMatches}),scalar('repeat','Repeating',flag),
+  floatSetting('rxdelay','RX delay',0,20),floatSetting('txdelay','TX delay',0,2),
+  floatSetting('af','Airtime factor',0,10000),scalar('multi.acks','Multiple acknowledgements',s=>decimal(s,0,1,true)),
   scalar('advert.interval','Local advertisement interval',s=>decimal(s,0,240,true)),
   scalar('flood.advert.interval','Flood advertisement interval',s=>{const n=decimal(s,0,168,true);if(n>0&&n<3)throw Error();return n;}),
   ...['flood.max','flood.max.advert','flood.max.unscoped'].map(id=>scalar(id,id,s=>decimal(s,0,64,true))),
   {...scalar('flood.channel.data','Flood channel data',s=>{const m=/^(on|off)(?:\s+(h=all|h>[1-7]))?$/i.exec(one(s));if(!m)throw Error();return {enabled:m[1].toLowerCase(),hops:m[2]?(m[2].toLowerCase()==='h=all'?'all':m[2].slice(2)):null};}),commands:v=>[...(v.hops?[`set flood.channel.data.hops ${v.hops}`]:[]),`set flood.channel.data ${v.enabled}`]},
   scalar('allow.read.only','Read-only access',flag),scalar('telemetry.access','Telemetry access',s=>choice(s,['all','acl'])),
-  {...scalar('radio2','Secondary radio',parseRadio2),commands:v=>[`set radio2 ${v.mode==='off'?'off':[...v.tuple,v.mode,v.preamble||'auto'].join(',')}`]},
+  {...scalar('radio2','Secondary radio',parseRadio2),equal:(a,b)=>a.mode===b.mode&&a.preamble===b.preamble&&(a.mode==='off'||radioMatches(a.tuple,b.tuple)),commands:v=>[`set radio2 ${v.mode==='off'?'off':[...v.tuple,v.mode,v.preamble||'auto'].join(',')}`]},
   scalar('radio2.cross','Radio crossing',s=>choice(s,['auto','on','off'])),
   scalar('cad','Channel activity detection',s=>{const m=/^(on|off)(?:\. # channel busy: \d+)?$/i.exec(one(s));if(!m)throw Error();return m[1].toLowerCase();},{hardware:true}),
   {...scalar('radio.cad','CAD timings',parseCad,{hardware:true}),commands:v=>[`set radio.cad timings ${v.slice(1).join(' ')}`,`set radio.cad ${v[0]}`]},
@@ -160,11 +181,20 @@ export function commonCliRestorePreview(payload,{newHardware=false}={}){
   return {operations,skipped,warnings:[...new Set(warnings)],privateIdentity:!!key,sourceRole:role};
 }
 
-export async function restoreCommonCli(link,payload,{newHardware=false,replaceIdentity=false,assertCurrent=()=>{}}={},progress=()=>{}){
+export async function restoreCommonCli(link,payload,{newHardware=false,replaceIdentity=false,assertCurrent=()=>{},beforeWrite=()=>{}}={},progress=()=>{}){
   const plan=commonCliRestorePreview(payload,{newHardware}),key=privateIdentity(payload),result={restored:[],skipped:[...plan.skipped],warnings:[...plan.warnings],identityPendingReboot:false,restartRequired:false};
   const sourceKey=payload.publicKey.toLowerCase(),sourceBoard=commonCliReplyState(payload.replies.board,'board');
   if(!plan.operations.length&&!(replaceIdentity&&key))fail('This backup has no supported settings to restore.');
-  const request=async(command,label)=>{assertCurrent();let reply;try{reply=await link.command(command,1200);}catch{fail(`Serial request failed while checking ${label}.`);}assertCurrent();return reply;};
+  const request=async(command,label,write=false)=>{
+    assertCurrent();
+    const scalarWrite=write&&/^set (?:name|lat|lon|tx|rxdelay|txdelay|af|repeat|radio) /.test(command);
+    const framedReply=scalarWrite||isCommonCliScalarBackupQuery(command)||command==='get public.key'||command==='get config.cap';
+    if(write)beforeWrite();
+    let reply;
+    try{reply=await link.command(command,scalarWrite?4000:1200,{framedReply});}
+    catch{fail(`Serial request failed while ${write?'saving':'checking'} ${label}.`);}
+    assertCurrent();return reply;
+  };
   const getKey=async()=>{const s=commonCliReplyState(await request('get public.key','node identity'),'get public.key');if(s.state!=='complete'||!/^[a-f0-9]{64}$/i.test(s.text))fail('The selected port is not answering as a CommonCLI application.');return s.text.toLowerCase();};
   const targetKey=await getKey(),roleState=commonCliReplyState(await request('get role','node role'),'get role'),role=roleState.text.toLowerCase().replace(/[- ]/g,'');
   if(roleState.state!=='complete'||!['repeater','roomserver','sensor'].includes(role))fail('The selected application is not a supported CommonCLI role.');
@@ -180,6 +210,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
   // Probe every target getter before the first setter. Unknown/unsupported
   // settings are skipped, but transport failures and malformed replies stop.
   for(const operation of plan.operations){
+    progress(0,'Checking '+operation.label);
     if(operation.id==='regions'){
       try{const prepared=await prepareRegionRestore(link,operation.desired,{assertCurrent});ready.push({...operation,prepared});}
       catch(error){if(!error.regionsUnsupported)throw error;result.skipped.push({id:'regions',label:operation.label,reason:typeof error.message==='string'&&error.message.length<=512?error.message:'Target firmware could not provide a complete supported region snapshot; regions were not changed.'});}
@@ -207,7 +238,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
   for(const [index,operation] of ready.entries()){
     progress(index/Math.max(1,ready.length),'Restoring '+operation.label);
     if(operation.id==='regions'){
-      const regionResult=await restoreRegions(link,operation.desired,{prepared:operation.prepared,assertCurrent,beforeWrite:checkIdentity},(value,message)=>progress((index+value)/Math.max(1,ready.length),message));
+      const regionResult=await restoreRegions(link,operation.desired,{prepared:operation.prepared,assertCurrent,beforeWrite:async()=>{await checkIdentity();beforeWrite();}},(value,message)=>progress((index+value)/Math.max(1,ready.length),message));
       result.restored.push(...regionResult.restored);result.skipped.push(...regionResult.skipped);result.warnings.push(...regionResult.warnings);regionsApplied=true;continue;
     }
     // Selecting a default region can reconcile radio2 automatically. Never
@@ -220,7 +251,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
     }
     if(operation.id!=='acl'&&(operation.spec.equal?operation.spec.equal(operation.actual,operation.desired):norm(operation.actual)===norm(operation.desired))&&(operation.preamble===undefined||operation.actualPreamble===operation.preamble)){result.restored.push({id:operation.id,label:operation.label,unchanged:true});continue;}
     for(const command of operation.commands){
-      await checkIdentity();const status=commonCliReplyState(await request(command,operation.label),command);
+      await checkIdentity();const status=commonCliReplyState(await request(command,operation.label,true),command);
       const accepted=operation.id==='password'?status.state==='complete'&&status.text===`password now: ${operation.desired}`:status.state==='complete'&&/^OK\b/i.test(status.text);
       if(!accepted)fail(`${operation.label} was rejected. Restore stopped; earlier settings may already have changed.`);
       if(/reboot|restart/i.test(status.text)&&['wifi.ssid','wifi.pwd'].includes(operation.id))result.restartRequired=true;
@@ -236,7 +267,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
   await checkIdentity();
   if(replaceIdentity&&key&&targetKey!==sourceKey){
     progress(.98,'Saving private identity for manual reboot');
-    const command=`set prv.key ${key}`,status=commonCliReplyState(await request(command,'private identity'),command);
+    const command=`set prv.key ${key}`,status=commonCliReplyState(await request(command,'private identity',true),command);
     const match=/^OK, reboot to apply! New pubkey: ([a-f0-9]{64})$/i.exec(status.text);
     if(status.state!=='complete'||!match||match[1].toLowerCase()!==sourceKey)fail('Private identity save was not confirmed. No reboot was sent; verify the target manually.');
     await checkIdentity();result.identityPendingReboot=true;result.restartRequired=true;result.warnings.push('Private identity was saved but is not active or startup-verified. Manually reboot and verify the expected public identity before using this radio.');

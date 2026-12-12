@@ -85,7 +85,10 @@ function requests(link,assertCurrent,{framedReplies=false}={}){
   return async command=>{
     assertCurrent();let reply;
     const scalarRead=command==='region home'||command==='region default'||command.startsWith('region get ');
-    try{reply=await link.command(command,900,{framedReply:framedReplies&&scalarRead});}
+    // A save persists both preferences and the region map. Allow time for
+    // flash I/O but finish on the first complete, echoed single-line reply.
+    const save=command==='region save';
+    try{reply=await link.command(command,save?4000:900,{framedReply:save||framedReplies&&scalarRead});}
     catch{fail('A region serial request failed. No automatic retry or restart was sent.');}
     assertCurrent();return reply;
   };
@@ -129,7 +132,7 @@ export function regionRestorePreview(snapshot){
   return {operations:[{id:'regions',label:`Region map (${source.entries.length} public regions)`}],warnings:['Region settings are merged; unrelated target regions are retained. Region writes are not atomic. Private transport keys are not restored.']};
 }
 export async function prepareRegionRestore(link,snapshot,{assertCurrent=()=>{}}={}){
-  const source=validateRegions(snapshot),captured=await captureRegions(link,{assertCurrent});
+  const source=validateRegions(snapshot),captured=await captureRegions(link,{assertCurrent,framedReplies:true});
   if(captured.state==='unsupported')unsupported(captured.reason);
   if(captured.state!=='complete')fail('The target region map could not be verified before restore. No region settings were written.');
   const target=captured.data,merged=mergeSnapshots(target,source);
@@ -139,10 +142,18 @@ export async function prepareRegionRestore(link,snapshot,{assertCurrent=()=>{}}=
 export async function restoreRegions(link,snapshot,{prepared=null,assertCurrent=()=>{},beforeWrite=async()=>{}}={},progress=()=>{}){
   const source=validateRegions(snapshot),token=prepared||await prepareRegionRestore(link,source,{assertCurrent}),plan=plans.get(token);
   if(!plan||plan.link!==link||!equal(plan.source,source))fail('Region restore approval does not match this snapshot and serial link.');
-  const request=requests(link,assertCurrent),current=await readSnapshot(request);
+  const request=requests(link,assertCurrent,{framedReplies:true}),current=await readSnapshot(request);
   if(!equal(current,plan.target))fail('The target region map changed after preflight. No region settings were written.');
   let written=0;const working=structuredClone(current),byName=new Map(working.entries.map(row=>[row.name,row])),sourceByName=new Map(source.entries.map(row=>[row.name,row]));
-  const send=async(command,verify)=>{await beforeWrite();assertCurrent();const raw=await request(command);written++;let text;try{text=unwrap(raw,command);}catch{fail('Region write was rejected or could not be confirmed. Restore stopped; earlier region settings may already have changed.');}if(verify(text)!==true)fail('Region write was not acknowledged or read back. Restore stopped; earlier region settings may already have changed.');};
+  const send=async(command,verify)=>{
+    await beforeWrite();assertCurrent();
+    const action=command.split(' ')[1];
+    const raw=await request(command);written++;
+    let text;
+    try{text=unwrap(raw,command);}
+    catch{fail(`Region write (region ${action}) was rejected or could not be confirmed. Restore stopped; earlier region settings may already have changed.`);}
+    if(verify(text)!==true)fail(`Region write (region ${action}) was not acknowledged or read back. Restore stopped; earlier region settings may already have changed.`);
+  };
   const verifyEntry=async expected=>{const command='region get '+expected.name;if(!equal(parseEntry(unwrap(await request(command),command)),expected))fail('Region entry readback did not match. Restore stopped; earlier region settings may already have changed.');};
   const entries=[...source.entries].sort((a,b)=>depth(a,sourceByName)-depth(b,sourceByName));
   for(const [index,row]of entries.entries()){

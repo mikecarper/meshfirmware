@@ -133,6 +133,10 @@
       <p id="new-radio-hint" class="hint" hidden>Flash another device, or optionally verify the previous radio’s startup.</p>
     </header>
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
+    <div id="esp-reconnect-help" class="notice error" role="alert" hidden>
+      USB keeps reconnecting. Startup is unverified. Check power and the data cable before another erase.
+      <a href="#esp32-boot-loop">ESP32 boot-loop recovery</a>
+    </div>
     <div id="detection-status" class="detection-status" role="group" aria-label="USB detection progress" hidden><span id="detection-stage" role="status" aria-live="polite"></span><strong id="detection-timer" role="timer" aria-live="off" hidden></strong></div>
 
     <section class="card workflow" aria-label="Firmware update">
@@ -371,7 +375,9 @@
           </details>
           <details id="esp32-boot-loop"><summary>ESP32 boot-loop recovery</summary>
             <p>Wait for any flash or migration to finish. To retry normal startup, tap <strong>RESET</strong> with <strong>BOOT</strong> released.</p>
+            <p><strong>Station G3</strong> · Keep the motherboard powered and connect USB to the MCU board. If the console says “Station G3 radio unavailable”, press Enter and send <code>!g3 help</code>. Keep your backup. A failed restore alone does not require an erase.</p>
             <p>If the radio keeps restarting, connect a USB data cable. Hold <strong>BOOT</strong> (PRG or FLASH), tap <strong>RESET</strong> (RST or EN), then release <strong>BOOT</strong>.</p>
+            <p>If USB still drops in BOOT mode, stop here. Check the power supply, cable and USB port before writing anything.</p>
             <p>Save the tool for your computer, then close this tab to free the USB port. Recovery requires Python 3.10+.</p>
             <ul>
               <li>Windows · Run <a href="https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true" target="_blank" rel="noopener noreferrer">firmware.cmd</a> and choose <strong>Recover boot-looping ESP32</strong>.</li>

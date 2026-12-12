@@ -808,7 +808,16 @@ export async function detectMeshCoreCompanion(link,{timeoutMs=1500,publicKey=nul
 }
 
 export async function detectMeshCore(link,{timeoutMs=1500,expectedCompanionKey=null,assertCurrent=()=>{}}={}) {
+  // The G3 has a separate USB console if its radio fails to initialize.
+  // Do not continue probing binary protocols or claim normal startup.
+  const checkG3Recovery=text=>{
+    if(/(?:^|[\r\n])Station G3 radio unavailable; USB recovery is active\.\r?\nPress Enter, then send !g3 help \(no erase required\)\.\r?\n/.test(text)){
+      throw Object.assign(Error('Station G3 reports that its radio is unavailable. USB recovery is active. In the serial console, press Enter and send !g3 help. No erase is needed.'),{code:'STATION_G3_RECOVERY',meshcoreApplicationIdentified:true});
+    }
+  };
+  if(link.buffer?.length)checkG3Recovery(new TextDecoder().decode(Uint8Array.from(link.buffer.slice(0,4096))));
   async function textDevice(reply,{fullTerminalProven=false}={}){
+    checkG3Recovery(reply);
     // A quiet Companion prints the same key in its banner and its getter.
     // Embedded log text is not evidence; conflicting complete keys fail closed.
     const keys=[...new Set(cleanCliReply(reply,'get public.key').split('\n').filter(line=>/^[a-f0-9]{64}$/i.test(line)).map(key=>key.toLowerCase()))];

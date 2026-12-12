@@ -22,6 +22,29 @@ If there's no reset button and USB is the only power source, hold **BOOT**
 while plugging in USB, then release it. For other button layouts, check your
 board's instructions. See [Espressif's manual bootloader guide](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html#manual-bootloader).
 
+If USB still disappears in download mode, stop before writing. Check the
+power supply and try a known-good USB data cable directly on the computer.
+If USB stays connected there but cycles during normal startup, save the first
+reset reason and any panic or brownout lines from the serial console.
+Keep passwords, private keys and the backup file private.
+
+## Station G3 with ESP32-S3
+
+Keep the [G3 motherboard powered separately](https://meshcore.ca/hardware/station-g3/)
+and connect the laptop to the MCU board’s USB data port. Leave the antenna connected.
+
+* If the application answers `ver`, keep your original backup. Check which
+  setting failed and retry the restore on the same radio once USB is stable.
+  A restore error alone does not call for another erase.
+* If the console reports **Station G3 radio unavailable** and **USB recovery
+  is active**, press Enter, then send `!g3 help` and `!g3 get radio.slot`.
+  If the wrong socket was forced, use `!g3 set radio.slot auto`, check the
+  reply, then send `!g3 reboot`. This [G3 recovery console](https://github.com/mikecarper/MeshCore/blob/d63a64a0/variants/station_g3_esp32/StationG3BootRecovery.cpp)
+  selects the physical radio socket. It leaves the firmware partitions alone.
+* If normal startup keeps failing and USB is stable in download mode, use
+  **Keep settings** below with a known-working **Station G3 ESP32** build
+  for your role and layout. Verify startup before attempting a restore.
+
 ## Run the recovery wizard
 
 Use [Python 3.10 or newer](https://www.python.org/downloads/) and choose one

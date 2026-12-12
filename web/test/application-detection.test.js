@@ -16,6 +16,17 @@ test('existing MeshCore identity takes precedence without sending a Meshtastic q
   const events=[],result=await detectApplication(link,{...options,onProgress:event=>events.push(event)});assert.equal(result.firmwareFamily,'meshcore');assert.equal(result.model,'Heltec T114');assert.equal(result.role,'common-cli');assert.equal(link.writes.length,0);assert.deepEqual(events,[{stage:'meshcore'}]);
 });
 
+test('Station G3 recovery banner stops identification without starting a second protocol or sending settings',async()=>{
+  const banner='\r\nStation G3 radio unavailable; USB recovery is active.\r\nPress Enter, then send !g3 help (no erase required).\r\n';
+  for(const initial of [false,true]){
+    const link=radio();
+    if(initial)link.buffer.push(...new TextEncoder().encode(banner));
+    link.command=async command=>{link.commands.push(command);return banner;};
+    await assert.rejects(detectApplication(link,{...options,afterEspMergedTransfer:true}),error=>error.code==='STATION_G3_RECOVERY'&&/!g3 help.*No erase/.test(error.message));
+    assert.deepEqual(link.writes,[]);assert.deepEqual(link.commands,initial?[]:['get public.key']);
+  }
+});
+
 test('Meshtastic fallback uses the same selected serial connection and returns only its local identity',async()=>{
   const link=radio(),events=[],result=await detectApplication(link,{...options,onProgress:event=>events.push(event)});assert.equal(result.firmwareFamily,'meshtastic');assert.equal(result.meshtasticHardware,69);assert.equal(result.publicKey,null);assert.equal(result.nodeNum,9);assert.deepEqual(link.writes.slice(-2),[wake,request]);assert.ok(!link.commands.some(command=>/^set |reboot/.test(command)));assert.deepEqual(events,[{stage:'meshcore'},{stage:'meshtastic',elapsedSeconds:0,timeoutSeconds:1}]);
 });

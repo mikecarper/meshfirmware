@@ -44,7 +44,42 @@ test('an unsupported or truncated target region export is skipped without region
 });
 
 test('region save failures stop the later scalar setters and do not claim restore success',async()=>{
-  const link=radio({failSave:true});link.state.name='Before';await assert.rejects(restoreCommonCli(link,source()),/region|save/i);assert.ok(link.calls.includes('region save'));assert.ok(!link.calls.includes('set name Same'));
+  const link=radio({failSave:true});link.state.name='Before';await assert.rejects(restoreCommonCli(link,source()),/region save/i);assert.ok(link.calls.includes('region save'));assert.ok(!link.calls.includes('set name Same'));
+});
+
+test('G3 repeater restores after region save despite single-precision GPS readback, but stops on a different coordinate',async()=>{
+  for(const mismatch of [false,true]){
+    const backup=source(),link=radio(),original=link.command,options=new Map();
+    Object.assign(backup.replies,{board:'Station G3 ESP32','get lat':'> 47.6062011','get lon':'> -122.4499969','get repeat':'> on'});
+    const values={lat:'0',lon:'0',repeat:'off'};
+    link.command=async(command,ms,flags)=>{
+      options.set(command,{ms,...flags});
+      if(command==='board')return 'Station G3 ESP32';
+      const [verb,field,value]=command.split(' ');
+      if(!Object.hasOwn(values,field))return original(command);
+      link.calls.push(command);
+      if(verb==='get')return command+'\r\n  -> > '+values[field]+'\r\n';
+      values[field]=field==='lat'?(mismatch?'47.6061935':'47.6061973'):field==='lon'?'-122.4500045':value;
+      return command+'\r\n  -> OK\r\n';
+    };
+    let attempts=0;
+    const restore=()=>restoreCommonCli(link,backup,{beforeWrite:()=>attempts++});
+    if(mismatch){
+      await assert.rejects(restore(),/Latitude readback did not match/);
+      assert.equal(values.repeat,'off');assert.equal(values.lon,'0');
+    }else{
+      const result=await restore();
+      assert.deepEqual(result.restored.map(row=>row.id),['regions','name','lat','lon','repeat']);
+      assert.equal(values.repeat,'on');
+      await restore();
+      assert.deepEqual(setters(link).filter(c=>c.startsWith('set ')),['set lat 47.6062011','set lon -122.4499969','set repeat on']);
+    }
+    assert.ok(link.calls.indexOf('region save')<link.calls.indexOf('set lat 47.6062011'));
+    assert.equal(attempts,setters(link).length);
+    assert.equal(options.get('region').framedReply,false);
+    for(const command of ['get public.key','get lat','region get *','region save'])assert.equal(options.get(command).framedReply,true);
+    assert.equal(options.get('region save').ms,4000);
+  }
 });
 
 test('region mutations retain the CommonCLI target identity guard before the next write',async()=>{

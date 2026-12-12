@@ -1150,6 +1150,33 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
   verifyTraffic();
 });
 
+test('a G3 in radio recovery gets its console instructions and a direct link to the recovery panel', {timeout: 15000}, async t => {
+  const {page,verifyTraffic}=await openSite(t);
+  await page.addInitScript(()=>{
+    window.commands=[];
+    const port={
+      getInfo:()=>({usbVendorId:0x303a,usbProductId:0x1001}),
+      async open(){
+        let receive;
+        this.readable=new ReadableStream({start(controller){receive=controller;}});
+        this.writable=new WritableStream({write(bytes){
+          window.commands.push(new TextDecoder().decode(bytes).trim());
+          receive.enqueue(new TextEncoder().encode('\r\nStation G3 radio unavailable; USB recovery is active.\r\nPress Enter, then send !g3 help (no erase required).\r\n'));
+        }});
+      },
+      async setSignals(){},async close(){}
+    };
+    Object.defineProperty(navigator,'serial',{value:Object.assign(new EventTarget(),{requestPort:async()=>port})});
+  });
+  await visit(page);
+  await page.locator('#select-port').click();
+  await page.locator('#notice').filter({hasText:'!g3 help'}).waitFor({timeout:5000});
+  assert.deepEqual(await page.evaluate(()=>window.commands),['get public.key']);
+  await visit(page,new URL('#esp32-boot-loop',site));
+  assert.equal(await page.locator('#esp32-boot-loop p').filter({hasText:'Station G3'}).isVisible(),true);
+  verifyTraffic();
+});
+
 test('built radio check uses read-only serial commands and shares only support fields', {timeout: 30000}, async t => {
   const {page, context, verifyTraffic} = await openSite(t);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);

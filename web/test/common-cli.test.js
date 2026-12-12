@@ -80,6 +80,21 @@ test('restore probes every target setting before any setter and verifies each re
   assert.deepEqual(result.restored.map(row=>row.id),['name','lat','repeat']);assert.equal(result.identityPendingReboot,false);assert.equal(link.state['get public.key'],publicKey);
 });
 
+test('float conversions accept only the printed readback while bandwidth, SF, coding rate and mode still match exactly',async()=>{
+  const nearZero=mockLink({'get lat':'0','get lon':'0'});
+  await restoreCommonCli(nearZero,snapshot({'get lat':'> 0.0000005','get lon':'> -0.0000002'}));
+  assert.deepEqual(writes(nearZero),['set lat 0.0000005','set lon -0.0000002']);
+  const p=snapshot({'get radio':'> 910.525,62.5,7,5','get radio2':'> 911.15,250,7,5,rx,16','get af':'> 1.1'});
+  const actual={'get radio':'910.5250244,62.5,7,5','get radio2':'911.1500244,250,7,5,rx,16','get af':'1.1'};
+  const ok=mockLink(actual);await restoreCommonCli(ok,p);assert.deepEqual(writes(ok),[]);
+  for(const wrong of ['910.5250244,125,7,5','910.5250244,62.5,8,5','910.5250244,62.5,7,6','910.524,62.5,7,5']){
+    const link=mockLink({...actual,'get radio':wrong},command=>command.startsWith('set radio ')?'OK':undefined);
+    await assert.rejects(restoreCommonCli(link,p),/Primary radio readback did not match/);
+  }
+  const wrongMode=mockLink({...actual,'get radio2':'911.1500244,250,7,5,rxtx,16'},command=>command.startsWith('set radio2 ')?'OK':undefined);
+  await assert.rejects(restoreCommonCli(wrongMode,p),/Secondary radio readback did not match/);
+});
+
 test('unchanged values are verified without writes and unsupported targets are explicit skips',async()=>{
   const link=mockLink({'get name':'Same'}),result=await restoreCommonCli(link,snapshot({'get name':'> Same','get radio.rxgain':'> on'}));assert.deepEqual(writes(link),[]);assert.equal(result.restored[0].unchanged,true);assert.ok(result.skipped.some(row=>row.id==='radio.rxgain'));
   const noSupport=mockLink(),none=await restoreCommonCli(noSupport,snapshot({'get name':'> Name'}));assert.equal(none.restored.length,0);assert.ok(none.warnings.some(message=>/No target settings were changed/.test(message)));assert.deepEqual(writes(noSupport),[]);

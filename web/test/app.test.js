@@ -360,6 +360,26 @@ test('a USB control error after ESP32 readback requests a manual restart without
   assert.match(ui.elements.get('notice').textContent,/Flash verified.*press Reset once/);
 });
 
+test('repeated reconnects on the flashed ESP32 port show recovery without opening USB or declaring a boot failure',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.context.pkg=fakePackage({architecture:'esp32',name:'Station_G3_ESP32_repeater-merged.bin',destructive:true,merged:true});
+  ui.context.session={port:ui.port,finish:async()=>{},close:async()=>{}};
+  ui.evaluate('state.pkg=pkg;state.esp=session;state.port=session.port;state.plan={merged:true,written:true,sha256:pkg.sha256};queueVerification(pkg);state.flashResult={sha256:pkg.sha256};');
+  ui.elements.get('flash-progress-dialog').open=true;
+  await ui.evaluate('finishVerifiedEsp();');
+  const cycle=port=>{ui.serialEvents.disconnect({port});ui.serialEvents.connect({port});};
+  const help=ui.elements.get('esp-reconnect-help');
+  cycle(ui.port);
+  for(let i=0;i<4;i++)cycle({getInfo:ui.port.getInfo});
+  for(let i=0;i<4;i++)ui.serialEvents.connect({port:ui.port});
+  assert.equal(help.hidden,true);
+  cycle(ui.port);cycle(ui.port);
+  assert.equal(help.hidden,false);assert.match(ui.elements.get('flash-progress-warning').textContent,/USB keeps reconnecting.*unverified/);
+  assert.equal(ui.evaluate('state.verification.espMerged'),true);
+  ui.evaluate('clearVerification();controls();');cycle(ui.port);
+  assert.equal(help.hidden,true);assert.deepEqual(ui.calls,[]);
+});
+
 const t114MeshtasticItem=(more={})=>({project:'MeshCore',provider:'Keymind Cascade',hardware:'Heltec T114',architecture:'nrf52',role:'companionFull',version:'v1.18.0.1',name:'Heltec_t114_companion_radio_full-v1.18.0.1.zip',action:'flash',url:'https://example.test/t114.zip',...more});
 function radioDefaultsImage(){
   const bytes=new Uint8Array(240),view=new DataView(bytes.buffer);bytes[0]=0xe9;bytes[1]=1;bytes[12]=9;view.setUint32(28,192,true);view.setUint32(32,0xabcd5432,true);
@@ -1272,6 +1292,7 @@ test('first-startup identity guidance requires a matching completed erase or a m
     if(scenario.startsWith('esp'))ui.evaluate(`state.plan={merged:${scenario!=='esp-update'},sha256:${scenario==='esp-wrong-plan'?"'c'.repeat(64)":'pkg.sha256'}};`);
     const advice=ui.evaluate('firstStartupAdvice(pkg)'),record=ui.evaluate('verificationRecord(pkg)'),expected=['nrf-erased','esp-merged'].includes(scenario);
     assert.equal(!!advice,expected,scenario);assert.equal(!!record.startupAdvice,expected,scenario);
+    assert.equal(!!record.espMerged,scenario==='esp-merged',scenario);
     if(expected){assert.match(advice,/First startup may create a new private identity and initialize storage/);assert.doesNotMatch(advice,/generating|generated|\d+%/i);}
     assert.deepEqual(ui.calls,[],scenario);
   }
@@ -1786,6 +1807,21 @@ async function automaticStartupWorkbench(){
   ui.evaluate('state.handoff=true;');ui.serialEvents.disconnect({port:appPort});ui.evaluate('state.port=dfuPort;state.verification={sha256:pkg.sha256,name:pkg.name,architecture:"nrf52",publicKey:knownDevice.publicKey,model:knownDevice.model,role:knownDevice.role};state.handoff=false;');
   return {...ui,appPort,dfuPort,device};
 }
+
+test('a merged G3 repeater install gets the MeshCore startup window without a Companion backup',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.context.pkg=fakePackage({architecture:'esp32',merged:true,destructive:true,name:'Station_G3_ESP32_repeater-merged.bin'});
+  ui.context.appPort=ui.port;
+  ui.evaluate('state.port=appPort;state.plan={sha256:pkg.sha256,merged:true};queueVerification(pkg);state.plan=null;');
+  ui.context.detectApplication=async(_link,{afterEspMergedTransfer,meshCoreOnly,onProgress})=>{
+    assert.equal(afterEspMergedTransfer,true);assert.equal(meshCoreOnly,true);
+    onProgress({stage:'startup',elapsedSeconds:17,timeoutSeconds:25});
+    assert.match(ui.elements.get('notice').textContent,/Waiting for the flashed radio.*17s \/ 25s/);
+    return {role:'common-cli',catalogRole:'repeater',model:'Station G3 ESP32',publicKey:'11'.repeat(32)};
+  };
+  await ui.evaluate('readApplication({},{verification:state.verification})');
+  assert.equal(ui.evaluate('state.verification.publicKey'),null);assert.deepEqual(ui.calls,[]);
+});
 
 test('reselecting the fresh nRF52 application port waits for startup on the confirmed port',async()=>{
   const ui=workbench();await Promise.resolve();
@@ -5052,7 +5088,19 @@ test('reviewed CommonCLI restore uses guarded serial settings, invalidates flash
 });
 
 test('serial context changes during restore prevent another setter and never claim completion',async()=>{
-  const ui=await commonRestoreWorkbench();ui.context.confirm=async()=>true;ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){ui.calls.push('close');}async command(command){ui.calls.push(command);ui.evaluate('state.generation++;');return '> value';}};ui.context.restoreCommonCli=async link=>{await link.command('get name');await link.command('set name Do not write');};await ui.elements.get('restore').onclick();assert.deepEqual(ui.calls,['open','get name','close']);assert.match(ui.elements.get('notice').textContent,/Restore stopped/);assert.match(ui.elements.get('restore-summary').textContent,/Restore stopped.*Earlier settings may already have changed/);assert.doesNotMatch(ui.elements.get('notice').textContent,/restored and checked/);
+  const ui=await commonRestoreWorkbench();ui.context.confirm=async()=>true;ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){ui.calls.push('close');}async command(command){ui.calls.push(command);ui.evaluate('state.generation++;');return '> value';}};ui.context.restoreCommonCli=async link=>{await link.command('get name');await link.command('set name Do not write');};await ui.elements.get('restore').onclick();assert.deepEqual(ui.calls,['open','get name','close']);assert.match(ui.elements.get('notice').textContent,/Restore stopped/);assert.match(ui.elements.get('restore-summary').textContent,/Restore stopped.*No settings were written/);assert.doesNotMatch(ui.elements.get('notice').textContent,/restored and checked/);
+});
+
+test('a failed restore keeps the failed setting and guidance beside the backup',async()=>{
+  const ui=await commonRestoreWorkbench();ui.context.confirm=async()=>true;
+  ui.context.SerialLink=class{async open(){} async close(){}};
+  ui.context.restoreCommonCli=async(_link,_payload,options,report)=>{
+    options.beforeWrite();report(.4,'Public region settings saved and verified');
+    throw Error('Latitude readback did not match. Restore stopped; earlier settings may already have changed.');
+  };
+  await ui.elements.get('restore').onclick();
+  assert.match(ui.elements.get('restore-summary').textContent,/Latitude readback did not match.*No erase is needed/);
+  assert.equal(ui.evaluate('state.restore'),ui.archive);
 });
 
 test('restore completion distinguishes skipped-only results, saved identity and changes requiring restart',async()=>{

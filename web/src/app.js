@@ -481,12 +481,15 @@ function flashCompletionAdvice(result){
   if(!result||result.failed||result.completionPhase==='erase')return '';
   return [!result.verified&&!result.applicationVerified?result.startupAdvice:'',result.completionAdvice].filter(Boolean).join(' ');
 }
+function isMergedEspInstall(pkg){
+  return pkg?.architecture==='esp32'&&!pkg.expert&&pkg.merged===true&&state.plan?.merged===true&&state.plan.sha256===pkg.sha256;
+}
 function firstStartupAdvice(pkg){
   if(!pkg||pkg.expert||pkg.erase)return '';
   const slotAdvice=inactiveEspSlotAdvice();if(slotAdvice)return slotAdvice;
   if(wadameshSelected())return WADAMESH_STARTUP_NOTICE;
   const erasedNrf=pkg.architecture==='nrf52'&&pkg.kind==='application'&&state.recovery?.phase==='final'&&state.recovery.eraseComplete===true&&state.recovery.sha256===pkg.sha256;
-  const erasedEsp=pkg.architecture==='esp32'&&pkg.merged===true&&state.plan?.merged===true&&state.plan.sha256===pkg.sha256;
+  const erasedEsp=isMergedEspInstall(pkg);
   if(erasedNrf||erasedEsp)return 'First startup may create a new private identity and initialize storage. Give the radio time to start, then reconnect its application USB port to verify.';
   if(pkg.architecture==='nrf52'&&pkg.kind==='application'&&state.item?.hardware==='Seeed Studio Xiao nRF52 WIO'&&state.item.name===pkg.name&&(!state.device?.publicKey||isNonMeshCore())){
     return 'On its first MeshCore startup, the XIAO may need time to prepare storage and create its identity. Reconnect its application USB port to verify startup.';
@@ -606,7 +609,7 @@ function revealPanel(id) {
 function openLinkedPanel() {
   const id=window.location?.hash?.slice(1);
   // Only known tool links are expanded; arbitrary fragments are not selectors.
-  if(['firmware-choices','backups','console','capabilities','advanced-options','reader-books','pet-tracking'].includes(id))revealPanel(id);
+  if(['firmware-choices','backups','console','capabilities','advanced-options','esp32-boot-loop','reader-books','pet-tracking'].includes(id))revealPanel(id);
 }
 function installModeLocked(){
   return !!(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.verification||state.plan?.written||(state.handoff&&!state.esp));
@@ -740,6 +743,7 @@ function updateArtifactChoiceHighlight(){
   return needed;
 }
 function updateReconnectCallout(){
+  $('esp-reconnect-help').hidden=!(state.verification&&state.espStartup?.expected===state.verification&&state.espStartup.cycling);
   const waitingApproval=state.migrationApproval&&['waiting-rom','waiting-application'].includes(state.migrationApproval.phase);
   const application=!!state.verification||state.migrationApproval?.phase==='waiting-application';
   const mergedRestore=pendingMergedCompanionRestore();
@@ -1284,7 +1288,7 @@ function choose(title,detail,buttons,{backupJson=null,backupDetails=''}={}) {
 function persistFlow(field,key) { if(state[field])localStorage.setItem(key,JSON.stringify(state[field]));else localStorage.removeItem(key); }
 function persistEspRecovery(){try{persistFlow('espRecovery','meshfirmware.espRecovery');}catch{log(state.espRecovery?'ESP retry state could not be saved in browser storage. It remains in memory only; keep this page open until recovery finishes.':'The old ESP retry record could not be removed from browser storage and may reappear after reload. Keep this page open and review any stale retry record before another operation.');}}
 function invalidateApplicationEvidence(){clearBackupJson();state.nrfPrepareResume=null;state.backupApproved=null;state.backup=null;state.device=null;state.boardDetected=false;state.handoff=false;state.knownApplicationPort=null;state.autoVerifyAttempt=null;$('skip-backup').checked=false;}
-function clearVerification(){state.verification=null;persistFlow('verification','meshfirmware.verifyApplication');}
+function clearVerification(){state.verification=null;state.espStartup=null;persistFlow('verification','meshfirmware.verifyApplication');}
 function isMeshtastic(device=state.device){return device?.firmwareFamily==='meshtastic'||device?.role==='meshtastic';}
 function isBootloaderInfo(device=state.device){return device?.firmwareFamily==='bootloader'||device?.role==='bootloader';}
 function isNonMeshCore(device=state.device){return isMeshtastic(device)||isBootloaderInfo(device);}
@@ -2522,7 +2526,8 @@ async function readApplication(link,{verification=null,reportOnly=false,expected
     if(verification&&state.verification!==verification)fail('The firmware awaiting startup verification changed.');
   };
   const afterNrfTransfer=verification?.architecture==='nrf52';
-  const afterEspMergedTransfer=!!pendingMergedCompanionRestore(verification);
+  const afterEspMergedTransfer=!!pendingMergedCompanionRestore(verification)||
+    (verification?.architecture==='esp32'&&verification.espMerged===true&&['common-cli','companion'].includes(verification.role));
   const observedRomBoot=link.startupEvidence?.observedRomBoot===true;
   const verificationStartup=afterNrfTransfer||afterEspMergedTransfer;
   const detection=reportOnly?null:applicationDetectionProgress(assertCurrent,{afterTransfer:verificationStartup&&!observedRomBoot});
@@ -3477,7 +3482,7 @@ function verificationRecord(pkg,{requiresStorageLayout=false}={}) {
   const espSlot=selection?{selection,label:selectedPart?.label||null,offset:selectedPart?.offset??null,size:selectedPart?.size??null}:null;
   const approval=state.backupApproved,bluetoothKey=approval?.sourceFirmware==='meshcore-bluetooth'&&approval.sha256===pkg.sha256&&approval.port===state.port?approval.publicKey:null;
   const retainsIdentity=!pkg.destructive&&!state.recovery&&!bootloaderApplicationToReinstall(pkg);
-  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:retainsIdentity?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,...(catalogRole?{catalogRole}:{}),version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
+  return {sha256:pkg.sha256,name:pkg.name,architecture:pkg.architecture,hardware:canonicalHardware(state.item?.hardware||selectedHardware())||null,publicKey:retainsIdentity?state.device?.publicKey||bluetoothKey:null,model:['rak4631','rak3401'].includes(family)&&rakFamily(model)!==family?null:model,family,role,...(catalogRole?{catalogRole}:{}),version:identity?.versionText||catalogVersion||null,...(layoutRequired?{requiresStorageLayout:true}:{}),...(isMergedEspInstall(pkg)?{espMerged:true}:{}),...(espSlot?{espSlot}:{}),...(completionAdvice?{completionAdvice}:{}),...(startupAdvice?{startupAdvice}:{}),...(settingsSummary?{postFlashSettingsSummary:settingsSummary}:{})};
 }
 function verificationModelMatches(expected,device){
   if(!expected.model||!device.model||expected.model.toLowerCase()===device.model.toLowerCase())return true;
@@ -3945,7 +3950,7 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   }finally{await link.close();}
   assertCurrent();
   if(automaticApproval&&state.migrationApproval!==automaticApproval)fail('Automatic continuation was stopped; startup verification remains available manually.');
-  state.verification=null;state.handoff=false;state.backupApproved=null;persistFlow('verification','meshfirmware.verifyApplication');$('already-bootloader').checked=false;
+  clearVerification();state.handoff=false;state.backupApproved=null;$('already-bootloader').checked=false;
   const backup=state.bootloaderBackup;
   if(backup?.phase==='verify'&&backup.applicationSha===expected.sha256&&backup.applicationName===expected.name&&
     backup.hardware===expected.hardware&&device.role==='companion'&&
@@ -5337,6 +5342,28 @@ $('discard-esp-recovery').onclick=()=>operation(async()=>{
   state.espRecovery=null;persistEspRecovery();await closeEsp();state.port=null;state.generation++;
   notice('ESP retry record discarded; no device commands were sent. Re-select and inspect before a fresh write. '+(state.migration?'The partition migration remains pending; use its original image and a no-reset ROM connection.':''));
 });
+// Watch only the granted port that just finished a write. One disconnect is
+// normal during reset. USB events alone never establish a crash or identity.
+function observeEspReconnect(port,connected){
+  const watch=state.espStartup;
+  if(!watch||watch.expected!==state.verification||port!==watch.port||watch.cycling||
+    state.flashProgress||state.migration||state.migrationApproval||state.espRecovery)return;
+  if(!connected){watch.disconnected=true;return;}
+  if(!watch.disconnected)return;
+  watch.disconnected=false;
+  const now=Date.now();
+  watch.times=watch.times.filter(t=>now-t<15000);
+  watch.times.push(now);
+  if(watch.times.length<3)return;
+  watch.cycling=true;
+  $('esp-reconnect-help').hidden=false;
+  const message='USB keeps reconnecting. Startup is unverified. Check power and the USB cable before using ESP32 boot-loop recovery. Avoid another erase.';
+  log(message);
+  if(state.flashResult?.sha256===watch.expected.sha256&&$('flash-progress-dialog').open){
+    $('flash-progress-title').textContent='Check radio startup';
+    $('flash-progress-warning').textContent=message;
+  }
+}
 async function finishVerifiedEsp(){
   if (!state.plan?.written) fail('No verified write to finish.');
   const standalone=wadameshSelected(),pkg=state.pkg,slotAdvice=inactiveEspSlotAdvice();
@@ -5377,6 +5404,9 @@ async function finishVerifiedEsp(){
       notice(manualReset?resetAdvice:(slotAdvice||WADAMESH_STARTUP_NOTICE)+' No MeshCore startup check or settings commands were sent.');return;
     }
     const merged=pendingMergedCompanionRestore();
+    if(!approval&&previousPort&&pkg&&state.verification?.architecture==='esp32'&&state.verification.sha256===pkg.sha256){
+      state.espStartup={expected:state.verification,port:previousPort,times:[],disconnected:false,cycling:false};
+    }
     if(merged&&state.flashResult&&$('flash-progress-dialog').open){
       $('flash-progress-title').textContent='Firmware written';
       $('flash-progress-warning').textContent='Keep USB connected while the flasher checks startup and restores your backup. If the browser needs you to choose a port, use Reconnect to restore settings.';
@@ -6166,12 +6196,21 @@ async function restoreSelectedBackup(bootloaderBackup=null){
   if(!await confirm(ripple?'Restore Ripple identity to MeshCore or Wadamesh?':common?'Restore settings through the serial console?':'Restore companion settings?',detail,warning,`RESTORE ${p.publicKey.slice(0,8)}`))return;
   if(!current()||(bootloaderBackup&&(state.bootloaderBackup!==bootloaderBackup||state.device?.publicKey!==expectedTargetPublicKey||!canRestoreBootloaderBackup(bootloaderBackup))))fail('Selected device, backup or restore options changed during confirmation. Nothing was written.');
   verifyBackup(archive);if(state.verification)clearVerification();invalidateApplicationEvidence();invalidateFirmwareSelection();const approvedGeneration=state.generation;
-  const assertCurrent=()=>{if(state.restore!==archive||state.port!==port||state.generation!==approvedGeneration||$('new-hardware').checked!==options.newHardware||$('replace-identity').checked!==options.replaceIdentity||restoreWorkflowBlocked()||$('already-bootloader').checked)fail('Selected device, backup or restore options changed. Restore stopped; earlier settings may already have been applied.');};
+  let writeAttempted=false;
+  const assertCurrent=()=>{if(state.restore!==archive||state.port!==port||state.generation!==approvedGeneration||$('new-hardware').checked!==options.newHardware||$('replace-identity').checked!==options.replaceIdentity||restoreWorkflowBlocked()||$('already-bootloader').checked)fail('Restore stopped. Selected device, backup or restore options changed.');};
   const report=(value,message)=>{progress(value,message);$('restore-summary').textContent=`${Number.isFinite(value)?Math.round(Math.max(0,Math.min(1,value))*100):0}% · ${message}`;log('Restore: '+message);};
   let result;try{result=await linkOperation(async link=>{
     assertCurrent();const guarded={};for(const method of ['command','read','write'])guarded[method]=async(...args)=>{assertCurrent();const value=await link[method](...args);assertCurrent();return value;};
-    return ripple?restoreRippleIdentity(new MeshCore(guarded),p,{...options,assertCurrent}):common?restoreCommonCli(guarded,p,{...options,assertCurrent},report):new MeshCore(guarded).restore(archive,{...options,...(expectedTargetPublicKey?{expectedTargetPublicKey,keepTargetIdentity}:{})},report);
-  });}catch(error){$('restore-summary').textContent='Restore stopped. Earlier settings may already have changed; see the operation log before retrying.';throw error;}
+    return ripple?restoreRippleIdentity(new MeshCore(guarded),p,{...options,assertCurrent}):common?restoreCommonCli(guarded,p,{...options,assertCurrent,beforeWrite:()=>{writeAttempted=true;}},report):new MeshCore(guarded).restore(archive,{...options,...(expectedTargetPublicKey?{expectedTargetPublicKey,keepTargetIdentity}:{})},report);
+  });}catch(error){
+    if(common){
+      // CommonCLI substitutes reviewed field names for raw replies and commands.
+      const reason=error.message||'Restore stopped.';
+      const next=writeAttempted?'Keep the backup. Check the radio before retrying. No erase is needed.':/no (?:region )?settings were written|nothing was (?:written|restored)/i.test(reason)?'':'No settings were written.';
+      $('restore-summary').textContent=[reason,next].filter(Boolean).join(' ');
+    }else $('restore-summary').textContent='Restore stopped. Earlier settings may already have changed; see the operation log before retrying.';
+    throw error;
+  }
   assertCurrent();
   if(result?.warnings?.length)log(result.warnings.join('\n'));
   if(ripple){$('restore-summary').textContent=result.identityChanged?'Ripple identity restored and verified.':'The companion already has this verified identity.';$('restore-report').textContent='Only the identity was imported. Original Ripple SD files remain available through Download SD files.';notice('Ripple identity verified on the companion.');return;}
@@ -6282,6 +6321,7 @@ if ('serial' in navigator) {
   $('browser-status').textContent = 'Web Serial available';
   navigator.serial.addEventListener('connect',event=>{
     const port=event.port||event.target;
+    observeEspReconnect(port,true);
     if(openingApplication?.port===port)openingApplication.disconnected=false;
     if(state.knownApplicationPort?.port===port){
       state.knownApplicationPort.available=true;
@@ -6297,6 +6337,7 @@ if ('serial' in navigator) {
   });
   navigator.serial.addEventListener('disconnect',event => {
     const disconnected=event.port||event.target;
+    observeEspReconnect(disconnected,false);
     if(state.backupApplicationRequest?.quitPort===disconnected)state.backupApplicationRequest.quitDisconnected=true;
     if(state.espChipFilter?.port===disconnected&&!(state.chipInspection?.port===disconnected&&state.chipInspection.finishing))state.espChipFilter=null;
     if(state.knownApplicationPort?.port===disconnected)state.knownApplicationPort.available=false;
