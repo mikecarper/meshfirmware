@@ -1347,6 +1347,20 @@ settings, then press **Review & restore settings** and confirm with the button.
 The archive stays on this computer. Firmware versions, partition layout, unread
 messages, logs and arbitrary commands embedded in JSON are never restored.
 
+**Selective import** in **Backup & restore** compares an imported JSON
+backup with the connected radio before writing. Use USB for repeaters,
+room servers and sensors. Companion backups and MeshCore app configs
+also work over Bluetooth. The picker selects differences by default.
+Use **Clear** to start with nothing selected, choose the settings,
+channels or contacts you want, then choose **Review selected**.
+Passwords, PINs and keys stay hidden. Replacing an identity requires
+its separate checkbox. Ripple exports contain only an identity for restore.
+
+Selective import merges individual channels by key or hashtag and adds
+or updates selected contacts. Other slots are retained. Settings that
+share a radio command preserve the unchecked values from the radio.
+The public region map and access permissions are separate merge groups.
+
 Repeater/CommonCLI backups now read the available core settings plus USB logging,
 logging-always/debug, Bluetooth state/name, CAD settings, RX/FEM gain, RX power
 saving, display rotation, power saving, and locally exposed administrator,

@@ -187,12 +187,29 @@ function problemFor(status){
   return status.text?replyProblem(status.text):status.reason||replyProblem('');
 }
 
+function matchesValue(operation,actual){
+  const {id,desired,spec}=operation;
+  if(id==='acl')return desired.every(row=>actual.some(candidate=>candidate.key===row.key&&candidate.permissions===row.permissions));
+  return spec.equal?spec.equal(actual,desired):norm(actual)===norm(desired);
+}
+function comparisonRow(operation){
+  const {id,label,actual,desired,actualPreamble,preamble,prepared}=operation;
+  const same=prepared?prepared.unchanged:matchesValue(operation,actual)&&actualPreamble===preamble;
+  const format=(value,prefix)=>Array.isArray(value)?value.join(' / ')+(prefix===undefined?'':' · preamble '+prefix):String(value);
+  // Omit credentials, keys, ACLs and structured records from the UI.
+  const simple=!credentialQueries.has(operation.get)&&(typeof desired!=='object'||id==='radio');
+  const detail=simple?format(actual,actualPreamble)+' → '+format(desired,preamble):'';
+  return {id,label,same,detail};
+}
+
 // Retry scope comes from an actual partial restore in this tab, never from
 // imported JSON or arbitrary commands in the operation log.
 const retries=new WeakMap();
-export async function restoreCommonCli(link,payload,{newHardware=false,replaceIdentity=false,retryOf=null,assertCurrent=()=>{},beforeWrite=()=>{}}={},progress=()=>{}){
+export async function restoreCommonCli(link,payload,{newHardware=false,replaceIdentity=false,retryOf=null,fields=null,compareOnly=false,expectedTargetPublicKey=null,assertCurrent=()=>{},beforeWrite=()=>{}}={},progress=()=>{}){
   const plan=commonCliRestorePreview(payload,{newHardware}),key=privateIdentity(payload);
   const retry=retries.get(retryOf);
+  if(fields!==null&&(!Array.isArray(fields)||!fields.length||fields.some(id=>!plan.operations.some(row=>row.id===id))))
+    fail('Choose settings from the current backup.');
   if(retryOf&&(!retry||retry.payload!==payload||retry.newHardware!==newHardware||retry.replaceIdentity!==replaceIdentity))
     fail('Retry requires the same backup and restore options. Review the backup again.');
   const result={restored:[...(retryOf?.restored||[])],failed:[],skipped:[...(retryOf?.skipped||plan.skipped)],warnings:[...(retryOf?.warnings||plan.warnings)],
@@ -211,10 +228,11 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
   };
   const getKey=async()=>{const s=commonCliReplyState(await request('get public.key','node identity'),'get public.key');if(s.state!=='complete'||!/^[a-f0-9]{64}$/i.test(s.text))fail('The selected port is not answering as a CommonCLI application.');return s.text.toLowerCase();};
   const targetKey=await getKey(),roleState=commonCliReplyState(await request('get role','node role'),'get role'),role=roleState.text.toLowerCase().replace(/[- ]/g,'');
+  if(expectedTargetPublicKey&&targetKey!==expectedTargetPublicKey)fail('The radio changed. Compare the backup again.');
   if(roleState.state!=='complete'||!['repeater','roomserver','sensor'].includes(role))fail('The selected application is not a supported CommonCLI role.');
   if(plan.sourceRole!=='commoncli'&&plan.sourceRole!==role)fail('Backup and target roles differ. No settings were written.');
-  if(targetKey!==sourceKey&&!replaceIdentity)fail('Target identity differs. Explicit identity replacement approval is required.');
-  if(targetKey!==sourceKey&&!key)fail('This backup cannot replace the target identity because its private key is unavailable.');
+  if(!compareOnly&&targetKey!==sourceKey&&!replaceIdentity)fail('Target identity differs. Explicit identity replacement approval is required.');
+  if(!compareOnly&&targetKey!==sourceKey&&!key)fail('This backup cannot replace the target identity because its private key is unavailable.');
   const boardStatus=commonCliReplyState(await request('board','board model'),'board'),hint=sourceBoard.state==='complete'?sourceBoard.text:null;
   const board=boardStatus.state==='complete'?boardStatus.text:null;
   if(retry&&(retry.targetKey!==targetKey||retry.role!==role||retry.board!==board))
@@ -272,6 +290,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
   // All source validation and all target probes precede the first write.
   for(const operation of plan.operations){
     if(retry&&!retry.ids.has(operation.id))continue;
+    if(fields&&!fields.includes(operation.id))continue;
     progress(0,'Checking '+operation.label);
     try{
       if(operation.id==='regions'){
@@ -290,6 +309,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
     }
   }
   await checkIdentity();
+  if(compareOnly)return {targetKey,rows:ready.map(comparisonRow),unavailable:[...result.failed,...result.skipped]};
   if(!ready.length&&!result.failed.length&&!(replaceIdentity&&key&&targetKey!==sourceKey)){
     result.warnings.push('No target settings were changed. The saved settings are unsupported on this target.');
     progress(1,'No supported target settings were changed');return result;
@@ -309,7 +329,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
       if(dependency&&[...result.failed,...result.skipped].some(row=>row.id===dependency)){
         skip(operation,dependency==='wifi.ssid'?'The Wi-Fi network was not verified.':'The secondary radio was not verified.');continue;
       }
-      if(retry&&dependency){
+      if((retry||fields)&&dependency){
         const previous=plan.operations.find(row=>row.id===dependency);
         if(previous){
           const {actual,spec}=await read(previous,'Prerequisite check');
@@ -319,11 +339,9 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
       }
       const current=regionsAttempted?await read(operation,'Check after region changes'):operation;
       if(!current)continue;
-      const matches=actual=>id==='acl'?desired.every(row=>actual.some(candidate=>candidate.key===row.key&&candidate.permissions===row.permissions)):
-        current.spec.equal?current.spec.equal(actual,desired):norm(actual)===norm(desired);
       // A rejected write can change RAM before persistence fails. Explicit
       // retry must reissue that step even if its getter already matches.
-      if(!unconfirmed.has(id)&&matches(current.actual)&&current.actualPreamble===operation.preamble){
+      if(!unconfirmed.has(id)&&matchesValue(operation,current.actual)&&current.actualPreamble===operation.preamble){
         result.restored.push({id,label,unchanged:true});continue;
       }
       const firstStep=unconfirmed.get(id)??0;
@@ -344,7 +362,7 @@ export async function restoreCommonCli(link,payload,{newHardware=false,replaceId
         }
       }
       const saved=await read(operation,'Readback');
-      if(!matches(saved.actual))throw new SettingFailure('The value read back did not match the backup.');
+      if(!matchesValue(operation,saved.actual))throw new SettingFailure('The value read back did not match the backup.');
       if(saved.actualPreamble!==operation.preamble)throw new SettingFailure('Primary radio preamble readback did not match.');
       result.restored.push({id,label});
     }catch(error){await recordFailure(operation,error,position);}

@@ -142,7 +142,7 @@ export async function prepareRegionRestore(link,snapshot,{assertCurrent=()=>{}}=
   const source=validateRegions(snapshot);
   const target=await readSnapshot(requests(link,assertCurrent,{framedReplies:true})),merged=mergeSnapshots(target,source);
   if(exportSize(merged)>=exportCapacity)unsupported('The merged region map would exceed this firmware’s readable export buffer. No region settings were written.');
-  const token=Object.freeze({kind:'verified-region-restore',regionCount:source.entries.length});plans.set(token,{link,source:freeze(source),target:freeze(target),merged:freeze(merged)});return token;
+  const token=Object.freeze({kind:'verified-region-restore',regionCount:source.entries.length,unchanged:equal(target,merged)});plans.set(token,{link,source:freeze(source),target:freeze(target),merged:freeze(merged)});return token;
 }
 export async function restoreRegions(link,snapshot,{prepared=null,assertCurrent=()=>{},beforeWrite=async()=>{}}={},progress=()=>{}){
   const source=validateRegions(snapshot),token=prepared||await prepareRegionRestore(link,source,{assertCurrent}),plan=plans.get(token);

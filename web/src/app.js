@@ -117,6 +117,7 @@ state.dfuBootProbe=null;
 state.connectionTrial=null;
 state.restorePreview=null;
 state.restoreRetry=null;
+state.importSelection=null;
 state.rippleBackup=null;
 state.wadameshBackup=null;
 state.bootloaderInfo=null;state.nrfSoftDeviceInfo=null;state.applicationProbeFailed=false;
@@ -1032,6 +1033,7 @@ function controls() {
   if(isNonMeshCore())for(const id of ['backup','restore','send-command','binary-mode'])$(id).disabled=true;
   $('retry-restore').hidden=!canRetryRestore();
   $('retry-restore').disabled=$('restore').disabled||$('retry-restore').hidden;
+  syncImportSelection();
   updateQuickSettingsControls();
   syncRadioDefaultsControls();
   $('wadamesh-config-cross').disabled ||= $('wadamesh-config-media').value!=='custom';
@@ -1402,6 +1404,7 @@ function wirelessRestoreContext(){
 function syncWirelessRestore(){
   const context=wirelessRestoreContext();
   $('wireless-restore').hidden=!context;
+  $('wireless-selective-import').disabled=state.busy||!context||!!state.port||restoreWorkflowBlocked();
   $('wireless-restore-identity-label').hidden=!context?.canReplace;
   if(!context?.canReplace)$('wireless-restore-identity').checked=false;
   $('apply-wireless-restore').disabled=state.busy||!context||
@@ -6067,12 +6070,120 @@ async function runQuickSetting(action){
   }
 }
 for(const [id,action] of Object.entries({'quick-logging-on':'logging-on','quick-logging-off':'logging-off','quick-wifi-status':'wifi-status','quick-wifi-on':'wifi-on','quick-wifi-off':'wifi-off','quick-wifi-ota-ap':'wifi-ota-ap','quick-name-save':'name','quick-password-save':'password','quick-wifi-save':'wifi-save'}))$(id).onclick=()=>operation(()=>runQuickSetting(action));
+function importCurrent(s){
+  return s&&state.restore===s.archive&&state.port===s.port&&state.generation===s.generation&&
+    s.session===appConfigBluetoothTarget()&&s.newHardware===$('new-hardware').checked&&
+    s.replaceIdentity===$('replace-identity').checked&&!restoreWorkflowBlocked()&&
+    (!!s.session||!$('already-bootloader').checked);
+}
+function clearImportSelection(){
+  state.importSelection=null;
+  $('import-rows').replaceChildren();
+  $('restore-report').hidden=false;
+}
+function syncImportSelection(){
+  const role=state.restore?.payload?.role;
+  if(state.importSelection&&!importCurrent(state.importSelection))clearImportSelection();
+  const selection=state.importSelection;
+  const supported=['common-cli','app-config','companion'].includes(role);
+  const bluetooth=role!=='common-cli'&&appConfigBluetoothTarget();
+  $('selective-import').hidden=!supported||!!selection;
+  $('selective-import').disabled=state.busy||restoreWorkflowBlocked()||(!bluetooth&&$('restore').disabled);
+  $('import-selection').hidden=!selection;
+  $('restore').hidden=!!selection;
+  if(selection){
+    $('retry-restore').hidden=true;
+    const n=selection.rows.filter(row=>row.input.checked).length;
+    $('import-selected').textContent='Review selected ('+n+')';
+    $('import-selected').disabled=state.busy||!n;
+    if(selection.contactSummary)selection.contactSummary.textContent='Contacts · '+selection.contacts.filter(row=>row.input.checked).length+' of '+selection.contacts.length+' selected';
+  }
+}
+function renderImportSelection(context,comparison){
+  const container=$('import-rows');
+  container.replaceChildren();
+  const rows=comparison.rows.slice().sort((a,b)=>Number(a.same)-Number(b.same));
+  const contacts=rows.filter(row=>row.id.startsWith('contact-'));
+  const group=document.createElement('details'),contactSummary=document.createElement('summary');
+  group.append(contactSummary);
+  for(const row of rows){
+    const label=document.createElement('label'),input=document.createElement('input'),title=document.createElement('span'),detail=document.createElement('small');
+    input.type='checkbox';input.checked=!row.same;input.value=row.id;input.onchange=syncImportSelection;
+    title.textContent=row.label;
+    detail.textContent=row.same?'Matches':row.detail||'Different';
+    label.append(input,title,detail);
+    (row.id.startsWith('contact-')?group:container).append(label);
+    row.input=input;
+  }
+  const unavailable=comparison.unavailable;
+  if(contacts.length)container.append(group);
+  if(unavailable.length){
+    const details=document.createElement('details'),summary=document.createElement('summary'),reasons=document.createElement('pre');
+    summary.textContent='Unavailable ('+unavailable.length+')';reasons.className='restore-report';
+    reasons.textContent=unavailable.map(row=>row.label+' — '+row.reason).join('\n');
+    details.append(summary,reasons);container.append(details);
+  }
+  state.importSelection={...context,rows,targetKey:comparison.targetKey,contacts,contactSummary};
+  const changed=rows.filter(row=>!row.same).length;
+  $('restore-summary').textContent=changed+' different · '+(rows.length-changed)+' matching · '+unavailable.length+' unavailable. Nothing written.';
+  $('restore-report').hidden=true;
+  $('import-selection').hidden=false;
+}
+async function compareImportedSettings(){
+  const archive=state.restore,p=verifyBackup(archive),session=appConfigBluetoothTarget();
+  if(!session)requireMeshCoreApplication();
+  const context={archive,port:state.port,generation:state.generation,session,newHardware:$('new-hardware').checked,replaceIdentity:$('replace-identity').checked};
+  const assertCurrent=()=>{if(!importCurrent(context))fail('Radio or backup changed. Compare again.');};
+  assertCurrent();
+  const report=(_value,message)=>{$('restore-summary').textContent=message;};
+  const compare=async link=>{
+    assertCurrent();
+    if(p.role==='common-cli'){
+      if(session)fail('Connect the running repeater over USB.');
+      return restoreCommonCli(link,p,{newHardware:context.newHardware,compareOnly:true,assertCurrent},report);
+    }
+    return new MeshCore(link).compareRestore(archive,report);
+  };
+  report(0,'Comparing settings…');
+  let comparison;
+  try{comparison=await (session?compare(session.link):linkOperation(compare));}
+  catch(error){$('restore-summary').textContent='Comparison stopped. Nothing was written.';throw error;}
+  assertCurrent();
+  if(session&&comparison.targetKey!==session.device.publicKey)fail('The Bluetooth radio changed. Reconnect and compare again.');
+  renderImportSelection(context,comparison);
+}
+$('selective-import').onclick=()=>operation(compareImportedSettings,{scrollNextStep:false});
+$('wireless-selective-import').onclick=()=>operation(async()=>{
+  const context=wirelessRestoreContext();
+  if(!context||state.port||appConfigBluetoothTarget()!==context.session)fail('Reconnect the Bluetooth Companion to compare settings.');
+  state.restore=context.archive;
+  $('new-hardware').checked=false;$('replace-identity').checked=false;
+  showRestorePreview();revealPanel('backups');
+  $('restore-preview').scrollIntoView({block:'start'});
+  await compareImportedSettings();
+},{scrollNextStep:false});
+for(const id of ['import-changes','import-clear'])$(id).onclick=()=>{
+  if(state.busy||!state.importSelection)return;
+  for(const row of state.importSelection.rows)row.input.checked=id==='import-changes'&&!row.same;
+  syncImportSelection();
+};
+$('import-cancel').onclick=()=>{if(!state.busy){showRestorePreview();controls();}};
+$('import-selected').onclick=()=>{
+  const selection=state.importSelection;
+  if(state.busy||!importCurrent(selection))return;
+  const selected=selection.rows.filter(row=>row.input.checked);
+  if(!selected.length)return;
+  const labels=selected.filter(row=>!row.id.startsWith('contact-')).map(row=>row.label);
+  if(selected.length>labels.length)labels.push('Contacts to merge · '+(selected.length-labels.length));
+  return operation(()=>restoreSelectedBackup(null,null,{...selection,fields:selected.map(row=>row.id),labels}),{scrollNextStep:false});
+};
 function canRetryRestore(){
   const retry=state.restoreRetry;
   return !!retry&&retry.archive===state.restore&&retry.port===state.port&&retry.generation===state.generation&&
     retry.newHardware===$('new-hardware').checked&&retry.replaceIdentity===$('replace-identity').checked;
 }
 function showRestorePreview(){
+  clearImportSelection();$('restore-report').hidden=false;
   state.restoreRetry=null;
   state.restorePreview=null;$('restore-preview').hidden=!state.restore;$('restore-summary').textContent='';$('restore-report').textContent='';
   if(!state.restore)return;
@@ -6113,6 +6224,7 @@ $('import-backup-json').onclick=()=>{if(!state.busy){$('backup-file').value='';$
 for(const id of ['new-hardware','replace-identity'])$(id).onchange=()=>{if(state.busy)return;try{showRestorePreview();}catch(error){notice(error.message||String(error),true);}controls();};
 $('backup-file').onchange = () => operation(async () => {
   revealPanel('backups');
+  clearImportSelection();
   state.restoreRetry=null;
   state.restore=null;state.restorePreview=null;$('restore-preview').hidden=true;$('restore-summary').textContent='';$('restore-report').textContent='';$('new-hardware').checked=false;$('replace-identity').checked=false;
   const file=$('backup-file').files[0];if(!file)return;if(file.size>(8<<20))fail('Backup exceeds 8 MiB.');
@@ -6133,7 +6245,7 @@ function appConfigBluetoothTarget(){
   const session=state.bluetooth;
   return !state.port&&session?.link.connected&&session.device.role==='companion'&&!isMeshtastic(session.device)?session:null;
 }
-async function restoreAppConfigBackup(archive){
+async function restoreAppConfigBackup(archive,selection=null){
   const session=appConfigBluetoothTarget(),port=state.port,replaceIdentity=$('replace-identity').checked;
   const preview=state.restorePreview;
   if(!preview||(!preview.operations.length&&!replaceIdentity))fail('This JSON has no supported settings selected for restore.');
@@ -6149,13 +6261,15 @@ async function restoreAppConfigBackup(archive){
     assertCurrent();
     const radio=new MeshCore(link),self=await radio.self(),target=bytesToHex(self.subarray(4,36));
     if(self[1]!==1||(session&&target!==session.device.publicKey))fail('Connect the intended MeshCore Companion.');
-    const detail=[`Target radio: ${target.slice(0,12)}`,...preview.operations,
+    if(selection&&selection.targetKey!==target)fail('The radio changed. Compare the backup again.');
+    const detail=[`Target radio: ${target.slice(0,12)}`,...(selection?.labels||preview.operations),
       replaceIdentity?'Replace the target identity':'Keep the target identity'].join('\n');
     if(!await confirm('Restore MeshCore app config?',detail,
       'Restore merges channels and contacts and writes the listed settings in order. Keep the radio connected until readback finishes.',
       'RESTORE APP CONFIG',{detailLines:true,primaryAction:true}))return;
     assertCurrent();
     if(state.verification)clearVerification();
+    clearImportSelection();
     invalidateApplicationEvidence();invalidateFirmwareSelection();generation=state.generation;
     const guarded={};
     for(const method of ['read','write','readFrame','writeFrame'])if(typeof link[method]==='function'){
@@ -6168,10 +6282,10 @@ async function restoreAppConfigBackup(archive){
     }
     if(session){session.backup=null;session.pendingBackup=null;session.reviewedUpdate=null;}
     let result;
-    try{result=await new MeshCore(guarded).restoreAppConfig(archive,{replaceIdentity,expectedTargetPublicKey:target},progress);}
+    try{result=await new MeshCore(guarded).restoreAppConfig(archive,{replaceIdentity,expectedTargetPublicKey:target,fields:selection?.fields},progress);}
     catch(error){$('restore-summary').textContent='Restore stopped. Check the operation status before retrying.';throw error;}
     if(session){
-      const channels=archive.payload.config.channels;
+      const channels=archive.payload.config.channels?.filter((_,i)=>!selection||selection.fields.includes('channel-'+i));
       if(channels?.length){
         const preferences=new Map((session.appConfigChannels||[]).map(channel=>[channel.secret,channel]));
         for(const channel of channels)preferences.set(channel.secret,channel);
@@ -6180,32 +6294,43 @@ async function restoreAppConfigBackup(archive){
       if(result.identityChanged)session.device.publicKey=result.publicKey;
     }
     $('restore-summary').textContent=`Restored and checked. Channels changed: ${result.channels}. Contacts changed: ${result.contacts}.`;
+    if(selection)$('restore-report').textContent=selection.labels.join('\n');
     notice('Supported app settings restored and checked.');
   };
   if(session)return restore(session.link);
   return linkOperation(restore);
 }
-async function restoreSelectedBackup(bootloaderBackup=null,retry=null){
+async function restoreSelectedBackup(bootloaderBackup=null,retry=null,selection=null){
   if(restoreWorkflowBlocked())fail('Finish the pending write, reset, migration or recovery before restoring settings.');
-  if(state.restore?.payload?.role==='app-config')return restoreAppConfigBackup(state.restore);
-  requireMeshCoreApplication();
-  if(!state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked)fail('Select the radio’s application USB port before restoring settings; restore cannot run in ROM/DFU.');
+  if(selection&&!importCurrent(selection))fail('Radio or backup changed. Compare again.');
+  if(state.restore?.payload?.role==='app-config')return restoreAppConfigBackup(state.restore,selection);
+  const session=selection?.session;
+  if(!session)requireMeshCoreApplication();
+  if(!session&&(!state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked))fail('Select the radio’s application USB port before restoring settings; restore cannot run in ROM/DFU.');
   const archive=state.restore,generation=state.generation,port=state.port,pkg=state.pkg,plan=state.plan,installMode=state.installMode,p=verifyBackup(archive),options={newHardware:$('new-hardware').checked,replaceIdentity:$('replace-identity').checked};
   if(bootloaderBackup&&(bootloaderBackup!==state.bootloaderBackup||archive!==bootloaderBackup.archive||!canRestoreBootloaderBackup(bootloaderBackup)))
     fail('Reconnect the same verified Companion to restore its saved settings.');
   const expectedTargetPublicKey=bootloaderBackup?state.device.publicKey:null;
   const keepTargetIdentity=!!expectedTargetPublicKey&&expectedTargetPublicKey!==p.publicKey&&!p.privateKey;
   const common=p.role==='common-cli',ripple=p.role==='ripple',preview=common?commonCliRestorePreview(p,options):null;
+  if(selection){
+    options.fields=selection.fields;
+    options.expectedTargetPublicKey=selection.targetKey;
+    if(session&&!options.replaceIdentity)options.keepTargetIdentity=true;
+  }
   if(retry&&(!common||retry!==state.restoreRetry||!canRetryRestore()))fail('Review the backup again before retrying.');
   if(!common&&!ripple&&p.role!=='companion')fail('This backup role is not supported for restore.');
   if(common&&!preview.operations.length&&!(options.replaceIdentity&&preview.privateIdentity))fail('This JSON has no supported settings selected for restore. Review the skipped-settings report.');
-  const current=()=>state.restore===archive&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&$('new-hardware').checked===options.newHardware&&$('replace-identity').checked===options.replaceIdentity&&!restoreWorkflowBlocked()&&!$('already-bootloader').checked;
-  const detail=`Backup identity ${p.publicKey}. Different hardware: ${options.newHardware?'YES':'NO'}. Replace identity: ${options.replaceIdentity?'YES':'NO'}.`+(common?` Checking ${preview.operations.length} ${preview.operations.length===1?'setting':'settings'}. If one fails, restore continues with independent settings.`:'');
+  const current=()=>state.restore===archive&&state.port===port&&state.generation===generation&&state.pkg===pkg&&state.plan===plan&&state.installMode===installMode&&$('new-hardware').checked===options.newHardware&&$('replace-identity').checked===options.replaceIdentity&&!restoreWorkflowBlocked()&&(session?appConfigBluetoothTarget()===session:!$('already-bootloader').checked);
+  const detail=selection?[...selection.labels,options.replaceIdentity?'Replace the target identity':'Keep the target identity'].join('\n'):
+    `Backup identity ${p.publicKey}. Different hardware: ${options.newHardware?'YES':'NO'}. Replace identity: ${options.replaceIdentity?'YES':'NO'}.`+(common?` Checking ${preview.operations.length} ${preview.operations.length===1?'setting':'settings'}. If one fails, restore continues with independent settings.`:'');
   const warning=[...(bootloaderBackup?['Confirm this is the same physical radio you backed up before the bootloader update.']:[]),
     ...(keepTargetIdentity?['The backup has no private key. The radio will keep its new identity.']:[]),
     'This writes only supported configuration values. It is not atomic. Firmware versions, partition layout, messages and logs are never restored. The previous startup reminder and prepared flash approval will be cleared. Keep power connected.',...(preview?.warnings||[])].join('\n');
-  if(!retry&&!await confirm(ripple?'Restore Ripple identity to MeshCore or Wadamesh?':common?'Restore settings through the serial console?':'Restore companion settings?',detail,warning,`RESTORE ${p.publicKey.slice(0,8)}`))return;
+  if(!retry&&!await confirm(selection?'Import selected settings?':ripple?'Restore Ripple identity to MeshCore or Wadamesh?':common?'Restore settings through the serial console?':'Restore companion settings?',detail,warning,`RESTORE ${p.publicKey.slice(0,8)}`,{detailLines:!!selection}))return;
   if(!current()||(bootloaderBackup&&(state.bootloaderBackup!==bootloaderBackup||state.device?.publicKey!==expectedTargetPublicKey||!canRestoreBootloaderBackup(bootloaderBackup))))fail('Selected device, backup or restore options changed during confirmation. Nothing was written.');
+  if(selection&&!importCurrent(selection))fail('Radio or backup changed. Compare again.');
+  clearImportSelection();
   verifyBackup(archive);if(state.verification)clearVerification();invalidateApplicationEvidence();invalidateFirmwareSelection();const approvedGeneration=state.generation;
   state.restoreRetry=null;
   if(retry){
@@ -6214,7 +6339,7 @@ async function restoreSelectedBackup(bootloaderBackup=null,retry=null){
     log('Restore: Retrying failed settings only.');
   }
   let writeAttempted=false;
-  const assertCurrent=()=>{if(state.restore!==archive||state.port!==port||state.generation!==approvedGeneration||$('new-hardware').checked!==options.newHardware||$('replace-identity').checked!==options.replaceIdentity||restoreWorkflowBlocked()||$('already-bootloader').checked)fail('Restore stopped. Selected device, backup or restore options changed.');};
+  const assertCurrent=()=>{if(state.restore!==archive||state.port!==port||state.generation!==approvedGeneration||$('new-hardware').checked!==options.newHardware||$('replace-identity').checked!==options.replaceIdentity||restoreWorkflowBlocked()||(session?appConfigBluetoothTarget()!==session:$('already-bootloader').checked))fail('Restore stopped. Selected device, backup or restore options changed.');};
   const problems=[];
   const failureText=item=>`Failed — ${item.label}. ${item.reason}`;
   const report=(value,message,failure)=>{
@@ -6227,10 +6352,12 @@ async function restoreSelectedBackup(bootloaderBackup=null,retry=null){
       $('restore-report').scrollTop=0;
     }
   };
-  let result;try{result=await linkOperation(async link=>{
-    assertCurrent();const guarded={};for(const method of ['command','read','write'])guarded[method]=async(...args)=>{assertCurrent();const value=await link[method](...args);assertCurrent();return value;};
+  const apply=async link=>{
+    assertCurrent();const guarded={};for(const method of (session?['readFrame','writeFrame']:['command','read','write']))guarded[method]=async(...args)=>{assertCurrent();const value=await link[method](...args);assertCurrent();return value;};
+    if(session){session.backup=null;session.pendingBackup=null;session.reviewedUpdate=null;}
     return ripple?restoreRippleIdentity(new MeshCore(guarded),p,{...options,assertCurrent}):common?restoreCommonCli(guarded,p,{...options,assertCurrent,beforeWrite:()=>{writeAttempted=true;}},report):new MeshCore(guarded).restore(archive,{...options,...(expectedTargetPublicKey?{expectedTargetPublicKey,keepTargetIdentity}:{})},report);
-  });}catch(error){
+  };
+  let result;try{result=await (session?apply(session.link):linkOperation(apply));}catch(error){
     if(common){
       // CommonCLI substitutes reviewed field names for raw replies and commands.
       const reason=error.message||'Restore stopped.';
@@ -6259,6 +6386,13 @@ async function restoreSelectedBackup(bootloaderBackup=null,retry=null){
     }
     notice(result?.identityPendingReboot?'Supported settings restored. The replacement identity is saved but requires a manual reboot; its running identity has not yet been verified.':!restored.length?'No settings were changed. Review the skipped-settings report.':result?.restartRequired?'Supported settings saved and checked. A manual restart is required to apply some changes; see the restore report.':`Supported serial settings restored and checked. ${skipped.length} skipped; see the restore report${result?.warnings?.length?' for limitations and any manual restart requirements':''}.`);
   }else {
+    if(session&&options.replaceIdentity)session.device.publicKey=p.publicKey;
+    if(selection){
+      $('restore-summary').textContent=result.warnings?.length?'Import finished. Review the warnings below.':'Selected settings restored and checked.';
+      $('restore-report').textContent=[...(result.warnings||[]),...selection.labels].join('\n');
+      notice($('restore-summary').textContent);
+      return;
+    }
     if(p.wadamesh){$('restore-summary').textContent='Supported Wadamesh mesh settings restored and read back.';$('restore-report').textContent=(result?.warnings||[]).join('\n')+'\nUI and Wi-Fi preferences require Download saved files and offline copyback to the same device/storage layout. These files were not written over USB.';}
     if(bootloaderBackup&&state.bootloaderBackup===bootloaderBackup&&!saveBootloaderBackup(null))
       log('Settings were restored. The browser could not remove the retained backup from tab storage.');

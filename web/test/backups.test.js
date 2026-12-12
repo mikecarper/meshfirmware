@@ -222,6 +222,73 @@ test('the reconnect comparison uses read-only frames and ignores changing contac
   self[4]^=1;
   await assert.rejects(()=>core.verifySavedData(proof),/identity differs/);
 });
+test('selective Companion import compares privately and writes only chosen values over USB or Bluetooth',async()=>{
+  for(const bluetooth of [false,true]){
+    const p=payload(),core=new MeshCore(bluetooth?{writeFrame(){}}:{}),commands=[];
+    const self=Buffer.from(p.self,'hex'),info=Buffer.from(p.info,'hex');
+    self.set(enc('live'),58);self[2]=7;self.set([1,2,23,1],44);info[80]=1;
+    self.writeUInt32LE(869000,48);info.writeUInt32LE(654321,4);
+    core.self=async()=>Uint8Array.from(self);core.info=async()=>Uint8Array.from(info);
+    core.cli=()=>assert.fail('Unselected logging and Bluetooth must stay untouched');
+    core.request=async bytes=>{
+      commands.push(bytes);
+      if(bytes[0]===8)self.set(bytes.slice(1),58);
+      if(bytes[0]===38)self.set(bytes.slice(1).reverse(),44);
+      if(bytes[0]===11){self.set(bytes.slice(1,11),48);info[80]=bytes[11]||0;}
+    };
+    const archive=sealBackup(p),comparison=await core.compareRestore(archive);
+    assert.deepEqual(commands,[]);
+    assert.doesNotMatch(JSON.stringify(comparison.rows),/123456|654321|40e20100|f1fb0900/i);
+    assert.equal(comparison.rows.find(row=>row.id==='name').detail,'live → test');
+    assert.ok(comparison.rows.find(row=>row.id==='position').same);
+    assert.equal(comparison.rows.find(row=>row.id==='pin').same,false);
+    await core.restore(archive,{fields:['name','telemetry_mode_base'],expectedTargetPublicKey:comparison.targetKey});
+    assert.deepEqual(commands.map(row=>row[0]),[8,38]);
+    assert.deepEqual(commands[1],[38,1,20,2,1]);
+    assert.equal(self[2],7);assert.equal(info.readUInt32LE(4),654321);
+    commands.length=0;
+    await core.restore(archive,{fields:['radio'],expectedTargetPublicKey:comparison.targetKey});
+    assert.equal(commands.length,1);assert.equal(info[80],1);assert.equal(self.readUInt32LE(48),910525);
+    commands.length=0;
+    self.writeUInt32LE(869000,48);
+    await core.restore(archive,{fields:['repeat'],expectedTargetPublicKey:comparison.targetKey});
+    assert.equal(commands.length,1);assert.equal(commands[0][11],0);assert.equal(self.readUInt32LE(48),869000);
+    commands.length=0;
+    await assert.rejects(core.restore(archive,{fields:['name'],expectedTargetPublicKey:'11'.repeat(32)}),/identity changed/);
+    assert.deepEqual(commands,[]);
+  }
+});
+
+test('selective native import merges chosen channels and contacts and leaves the other slots alone',async()=>{
+  const p=payload(),core=new MeshCore({}),info=Buffer.from(p.info,'hex'),calls=[];
+  const channels=['Local',''].map((name,i)=>{
+    const b=Buffer.alloc(50);b.set([18,i]);b.set(enc(name),2);if(name)b.fill(9,34);return b;
+  });
+  p.channels=['First','Second'].map((name,i)=>{
+    const b=Buffer.alloc(50);b.set([18,i]);b.set(enc(name),2);b.fill(i+1,34);return hex(b);
+  });
+  p.contacts=['Alice','Bob'].map((name,i)=>{
+    const b=Buffer.alloc(148);b.set([3,i+1]);b[33]=1;b.set(enc(name),100);return hex(b);
+  });
+  info[3]=2;p.info=hex(info);const archive=sealBackup(p),contacts=[];
+  core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>info;
+  core.channels=async()=>channels;core.contacts=async()=>contacts;
+  core.request=async command=>{
+    calls.push(command[0]);
+    if(command[0]===32)channels[command[1]]=Buffer.from([18,...command.slice(1)]);
+    if(command[0]===31)return channels[command[1]];
+    if(command[0]===9)contacts.push(Buffer.from([3,...command.slice(1),0,0,0,0]));
+  };
+  const diff=await core.compareRestore(archive);
+  assert.deepEqual(calls,[]);
+  assert.ok(diff.rows.some(row=>row.label.includes('Bob')&&!row.same));
+  assert.doesNotMatch(JSON.stringify(diff.rows),/0202020202020202/);
+  await core.restore(archive,{fields:['channel-1','contact-1'],expectedTargetPublicKey:diff.targetKey});
+  assert.deepEqual(calls,[32,31,9]);
+  assert.equal(channels[0][34],9);assert.equal(channels[1][34],2);
+  assert.deepEqual(contacts.map(hex),[p.contacts[1]]);
+});
+
 test('Bluetooth restores only the chosen groups without cycling its own connection',async()=>{
   for(const sections of [['channels'],['contacts'],['settings'],['channels','contacts','settings']]){
     const p=payload(),core=new MeshCore({writeFrame(){}}),queries=[],existing=[],savedChannel=Buffer.from(p.channels[0],'hex');

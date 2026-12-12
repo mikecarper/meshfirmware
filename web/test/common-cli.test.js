@@ -145,6 +145,21 @@ test('archive insertion order cannot enable logging before core or ACL restorati
   const plan=commonCliRestorePreview(snapshot({'get usb.logging':'> on','get acl':`ACL:\n01 ${otherKey}`,'get name':'> Name'}));assert.deepEqual(plan.operations.map(row=>row.id),['name','acl','usb.logging']);
 });
 
+test('read-only CommonCLI comparison and selective write protect secrets, target identity and omitted settings',async()=>{
+  const source=snapshot({'get name':'> New','get lat':'> 47.6','get password':'> secretNew','get repeat':'> on'});
+  const link=mockLink({'get name':'Old','get lat':'47.6','get password':'secretOld','get repeat':'off'});
+  const diff=await restoreCommonCli(link,source,{compareOnly:true});
+  assert.deepEqual(writes(link),[]);
+  assert.equal(diff.rows.find(r=>r.id==='name').detail,'Old → New');
+  assert.equal(diff.rows.find(r=>r.id==='lat').same,true);
+  assert.doesNotMatch(JSON.stringify(diff),/secretOld|secretNew/);
+  for(const fields of [[],['unknown']])await assert.rejects(restoreCommonCli(link,source,{fields}),/Choose settings/);
+  await assert.rejects(restoreCommonCli(link,source,{fields:['repeat'],expectedTargetPublicKey:otherKey}),/radio changed/);
+  const result=await restoreCommonCli(link,source,{fields:['repeat'],expectedTargetPublicKey:diff.targetKey});
+  assert.deepEqual(writes(link),['set repeat on']);
+  assert.deepEqual(result.restored.map(r=>r.id),['repeat']);
+});
+
 test('failed checks, rejected writes and readback mismatches are isolated without retry',async()=>{
   const source=snapshot({'get name':'> New','get lat':'> 47.6'});
   const unreadable=mockLink({'get name':'Old','get lat':'Error: query failed'});

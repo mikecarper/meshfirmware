@@ -417,11 +417,15 @@ for (const [mode,title] of [
     const channels=[{name:'#caf\u00e9\u{1f4fb}',secret:'07'+'00'.repeat(15),
       region_scope_name:'#region',region_scope_key:'18'.repeat(16),message_retention_duration_seconds:21600}];
     await page.locator('#backup-file').setInputFiles({name:'exported-config.json',mimeType:'application/json',
-      buffer:Buffer.from(JSON.stringify({channels}),'utf8')});
+      buffer:Buffer.from(JSON.stringify({channels,name:'Must stay unchanged'}),'utf8')});
     await page.locator('#restore-summary').getByText(/MeshCore app config ready/).waitFor({timeout:5000});
     assert.match(await page.locator('#restore-report').textContent(),new RegExp(channels[0].name));
     assert.equal(await page.locator('#replace-identity').isDisabled(),true);
-    await page.locator('#restore').click();
+    await page.locator('#selective-import').click();
+    await page.locator('#import-rows input[value=name]').uncheck({timeout:4000});
+    assert.doesNotMatch(await page.locator('#import-rows').textContent(),/0700000000|1818181818/);
+    await page.locator('#import-selected').click();
+    assert.doesNotMatch(await page.locator('#confirm-detail').textContent(),/Node name/);
     await page.locator('#confirm-submit').click();
     await page.locator('#restore-summary').getByText(/Channels changed: 1. Contacts changed: 0/).waitFor({timeout:5000});
     assert.equal(await page.evaluate(()=>window.channelWrites),2);
@@ -431,6 +435,18 @@ for (const [mode,title] of [
     const updated=JSON.parse(await readFile(await updatedBackup.path(),'utf8'));
     assert.deepEqual(updated.channels,channels);
     assert.equal(updated.public_key,archive.public_key);
+    await page.locator('#backup-file').setInputFiles({name:'original.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify(archive),'utf8')});
+    await page.locator('#restore-summary').filter({hasText:'Companion backup'}).waitFor({timeout:5000});
+    await page.locator('#selective-import').click({timeout:3000});
+    await page.locator('#import-rows input[value=channel-0]').waitFor({timeout:6000});
+    await page.locator('#import-clear').click();
+    await page.locator('#import-rows input[value=channel-0]').check();
+    await page.locator('#import-selected').click();
+    assert.match(await page.locator('#confirm-detail').textContent(),/Channel · Fixture channel/);
+    await page.locator('#confirm-submit').click();
+    await page.locator('#restore-summary').filter({hasText:'Selected settings restored and checked'}).waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.channelWrites),3);
   }
   verifyTraffic(local?['07'+'00'.repeat(15),'18'.repeat(16)]:[]);
 });
@@ -1182,7 +1198,7 @@ test('a G3 restore in the built flasher reports region save failure and still ve
   await page.addInitScript(()=>{
     window.commands=[];
     const values={'get public.key':'11'.repeat(32),'get role':'repeater',board:'Station G3 ESP32',
-      'get name':'Original',region:'*^ F\n','region home':'home is *','region default':'default scope is <null>',
+      'get name':'Original','get repeat':'off','set repeat on':'OK',region:'*^ F\n','region home':'home is *','region default':'default scope is <null>',
       'region get *':'* F','region save':'Err - save failed','set name Restored':'OK'};
     const port={
       getInfo:()=>({usbVendorId:0x303a,usbProductId:0x1001}),
@@ -1193,6 +1209,7 @@ test('a G3 restore in the built flasher reports region save failure and still ve
           const command=new TextDecoder().decode(bytes).trim();
           window.commands.push(command);
           if(command==='set name Restored')values['get name']='Restored';
+          if(command==='set repeat on')values['get repeat']='on';
           receive.enqueue(new TextEncoder().encode(command+'\r\n  -> '+(values[command]??'Unknown command')+'\r\n'));
           if(command==='region save')values[command]='OK';
         }});
@@ -1228,6 +1245,22 @@ test('a G3 restore in the built flasher reports region save failure and still ve
   assert.equal(retryCommands[0],'get public.key');
   assert.deepEqual(retryCommands.filter(c=>c==='region save'||c.startsWith('set ')),['region save']);
   assert.ok(!retryCommands.includes('get name'));
+  const partial=sealBackup({...archive.payload,replies:{...archive.payload.replies,'get name':'> Leave this out','get repeat':'> on'}});
+  await page.locator('#backup-file').setInputFiles({name:'selective.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(partial))});
+  await page.locator('#selective-import').click({timeout:3000});
+  const since=commands.length+retryCommands.length;
+  await page.locator('#import-rows input[value=repeat]').waitFor({timeout:5000});
+  assert.equal(await page.locator('#import-rows input[value=regions]').isChecked(),false);
+  assert.match(await page.locator('#import-rows').textContent(),/Restored → Leave this out/);
+  await page.locator('#import-clear').click();
+  assert.equal(await page.locator('#import-selected').isDisabled(),true);
+  await page.locator('#import-rows input[value=repeat]').check();
+  await page.locator('#import-selected').click();
+  assert.match(await page.locator('#confirm-detail').textContent(),/^Repeating\nKeep the target identity/);
+  await page.locator('#confirm-submit').click();
+  await page.locator('#restore-report').filter({hasText:'Restored: Repeating'}).waitFor({timeout:4000});
+  const selective=await page.evaluate(n=>window.commands.slice(n),since);
+  assert.deepEqual(selective.filter(c=>c==='region save'||c.startsWith('set ')),['set repeat on']);
   verifyTraffic();
 });
 

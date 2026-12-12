@@ -250,6 +250,15 @@ input[type=file] { display: block; font-size: 11px; max-width: 100%; margin-top:
 .optional { font-weight: 400; color: #8795a3; margin-left: 6px; }
 .digest { display: block; font-size: 10px; color: #64778a; overflow-wrap: anywhere; line-height: 1.7; margin-top: 7px; }
 .backup-options { max-width: 820px; }
+#import-selection { min-width: 0; margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
+#import-selection legend { padding: 0 6px; font-weight: 700; }
+#import-selection .inline-actions strong { margin-right: auto; }
+#import-rows { max-height: min(52vh, 470px); overflow: auto; margin: 12px 0; }
+#import-rows label { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; padding: 10px; cursor: pointer; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#import-rows label:has(:checked) { background: #ecf8f6; }
+#import-rows input { grid-row: span 2; width: 18px; height: 18px; }
+#import-rows small { font-weight: normal; }
+#restore-preview:has(#restore-report[hidden]) > p:last-child { display:none; }
 .backup-application-help { margin-top: 16px; padding: 20px; border: 2px solid #a96908; border-radius: 10px; background: #fff7e8; }
 .backup-application-help h2 { margin: 0 0 12px; color: #784908; font-size: clamp(24px, 3vw, 32px); }
 .backup-application-help p { font-size: 16.8px; line-height: 1.6; }
