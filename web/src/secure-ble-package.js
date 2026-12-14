@@ -1,4 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
+import { zipSync } from 'fflate';
+import { assessBootloaderVersion } from './bootloader-version.js';
 import { crc32, fail } from './firmware.js';
 
 // OTAFIX builds derive their Secure DFU hardware ID from the exact build
@@ -55,6 +57,22 @@ function securePacket(image, target, version, type) {
     ...message(3, varint(target.fwid)), ...integer(4, type), ...integer(type === 2 ? 6 : 7, image.length), ...digest];
   const command = Uint8Array.from(message(1, [...integer(1, 1), ...message(2, metadata)]));
   return {command, image};
+}
+
+// Nordic Android selects FE59 ahead of Legacy when both are present. Translate
+// only verified unsigned applications on known standard dual-service releases.
+export function nordicApplicationZip(pkg, info, installed) {
+  const version = assessBootloaderVersion(installed, '2.4.12');
+  const target = secureBleTarget(info);
+  if (version.status !== 'newer' || !/OTAFIX\d+\.\d+\.\d+$/i.test(version.reported) ||
+      !target || pkg.dfuVersion !== 0.5) return null;
+  const {command, image} = prepareUnsignedSecureDfu(pkg, target);
+  const application = {bin_file:'firmware.bin', dat_file:'firmware.dat'};
+  return zipSync({
+    'manifest.json': new TextEncoder().encode(JSON.stringify({manifest:{application}})),
+    'firmware.bin': image,
+    'firmware.dat': command,
+  }, {level:0});
 }
 
 // OTAFIX publishes a combined Legacy ZIP. Secure self-update may send only

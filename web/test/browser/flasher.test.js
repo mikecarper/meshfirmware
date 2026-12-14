@@ -177,7 +177,8 @@ for (const [mode,title] of [
       if(op===1||op===2)packetCount=0;
       if(op===2)interval=arg;
       const object=objects[selected];
-      if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
+      if(op===0xd0)notify(op,1,1|(4<<8)|(40960<<16));
+      else if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
       else if(op===3)notify(op,1,object.offset,object.crc);
       else{
         notify(op,1);
@@ -353,6 +354,8 @@ for (const [mode,title] of [
       document.getElementById('notice').classList.contains('error'),{},{timeout:8000});
     assert.equal(await page.locator('#flash-progress-title').textContent(),'DONE',await page.locator('#notice').textContent());
     assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),bl.image);
+    assert.match(await page.locator('#log').textContent(),/Previous DFU issue: Bluetooth connection lost/);
+    assert.match(await page.locator('#log').textContent(),/40960 bytes available, 40960 required/);
     await page.locator('#flash-progress-close').click();
     await connect.click({timeout:4000});
     await page.locator('#notice').getByText(/Bootloader verified · OTAFIX 2\.4\.17/).waitFor({timeout:4000});

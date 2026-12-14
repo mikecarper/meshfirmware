@@ -74,7 +74,10 @@ class Radio extends EventTarget {
   request(bytes) {
     const [op, kind] = bytes;
     this.operations.push([op, kind ?? this.kind]);
-    if (op === 6) {
+    if (op === 0xd0) {
+      if (this.unsupported) return this.notification(op, [], 2);
+      this.notification(op, [(this.schema ?? 1) | (this.reason << 8) | (this.space << 16)]);
+    } else if (op === 6) {
       this.kind = kind;
       this.notification(op, [kind === 1 ? 256 : this.maximum, ...this.check()]);
     } else if (op === 1) {
@@ -123,6 +126,35 @@ test('chooser filters on Secure DFU and leaves the radio untouched', async () =>
   } }), radio);
   assert.equal(radio.gatt.connected, false);
   assert.equal(radio.operations.length, 0);
+});
+
+test('OTAFIX checks staging space before the first object and reports the previous failure', async () => {
+  const radio = new Radio({ reason:8, space:0 }), log = [];
+  await assert.rejects(uploadSecureDfu(radio, { command, image, component:'bootloader',
+    onDiagnostic:message => log.push(message) }), /Insufficient space/);
+  assert.deepEqual(radio.operations, [[0xd0,0]]);
+  assert.equal(radio.packetWrites.length, 0);
+  assert.match(log[0], /60 seconds/);
+  assert.match(log[1], /0 bytes available/);
+  const ready = new Radio({ space:40960 });
+  await uploadSecureDfu(ready, { command, image, component:'bootloader', onDiagnostic:message => log.push(message) });
+  assert.match(log.at(-1), /40960 bytes/);
+  assert.deepEqual(Uint8Array.from(ready.data[2]), image);
+});
+
+test('status is optional for applications and older bootloaders, invalid status stops a bootloader write', async () => {
+  for (const options of [{unsupported:true}, {space:0}]) {
+    const radio = new Radio(options);
+    await uploadSecureDfu(radio, {command, image, diagnostics:true});
+    assert.equal(radio.operations[0][0], 0xd0);
+    assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+  }
+  const older = new Radio();
+  await uploadSecureDfu(older, {command, image});
+  assert.equal(older.operations[0][0], 6);
+  const invalid = new Radio({schema:9});
+  await assert.rejects(uploadSecureDfu(invalid, {command,image,component:'bootloader'}), /status version/);
+  assert.deepEqual(invalid.operations, [[0xd0,0]]);
 });
 
 for (const [browser, olderBrowser] of [['desktop Chromium split write methods', false], ['Bluefy-compatible writeValue fallback', true]]) {

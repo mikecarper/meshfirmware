@@ -55,10 +55,10 @@ import {advertisedPoint,nodeSetupSteps,nodeSetupReadback,nodeSetupMatches,nodeSe
 import {checkRadioClock,syncRadioClock} from '../src/radio-clock.js';
 import {hashtagChannel} from '../src/wadamesh-contacts-settings.js';
 import {gzipSync} from 'node:zlib';
-import {zipSync} from 'fflate';
+import {unzipSync,zipSync} from 'fflate';
 import {crc16} from '../src/firmware.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
-import {prepareUnsignedSecureDfu,secureBleTarget} from '../src/secure-ble-package.js';
+import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget} from '../src/secure-ble-package.js';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const source=(await readFile(new URL('../src/app.js',import.meta.url),'utf8')).replace(/^import .*;\r?$/gm,'');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
@@ -109,7 +109,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
     prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false,
     companionBackupProof:archive=>({publicKey:archive.payload.publicKey})});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
-  Object.assign(context,{chooseSecureDfuDevice,prepareUnsignedSecureDfu,secureBleTarget});
+  Object.assign(context,{chooseSecureDfuDevice,nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget});
   Object.assign(context,dualBoot);
   Object.assign(context,bluetoothSlots);
   context.petPanel=()=>({controls(){}});
@@ -3673,7 +3673,27 @@ test('a verified Companion Bluetooth update ZIP downloads for the native app wit
   await ui.elements.get('download-bluetooth-update').onclick();
   assert.equal(ui.evaluate('state.bluetooth.link.connected'),true);
   assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','fetch','save-update-zip']);
-  assert.match(ui.elements.get('notice').textContent,/Verified Bluetooth update ZIP.*Nordic DFU/);
+  assert.match(ui.elements.get('notice').textContent,/Downloaded the Legacy DFU ZIP.*Nordic DFU/);
+});
+
+test('the Nordic download button uses the installed dual-service bootloader and keeps application bytes',async()=>{
+  const payload=new Uint8Array(64),vectors=new DataView(payload.buffer);
+  vectors.setUint32(0,0x20020000,true);
+  vectors.setUint32(4,0x26009,true);
+  const init=new Uint8Array(14);
+  init[8]=1;
+  init[10]=0xb6;
+  const ui=await bluetoothDownloadWorkbench({packageFields:{dfuVersion:0.5,payload,init}});
+  ui.evaluate(`state.bluetooth.device.bootloaderVersion="v0.11.0-OTAFIX2.4.16";
+    state.items[0].bootloaderInfo={profile:"lilygo_techo",deviceName:"LGTE_DFU",url:"lilygo_techo_bootloader_s140_6.1.1.zip"};`);
+  let file;
+  ui.context.download=(name,data,type)=>{file={name,data,type};};
+  await ui.elements.get('download-bluetooth-update').onclick();
+  assert.match(ui.elements.get('notice').textContent,/Downloaded the Secure DFU ZIP/);
+  assert.match(file.name,/-secure-dfu\.zip$/);
+  assert.equal(file.type,'application/zip');
+  assert.deepEqual(unzipSync(file.data)['firmware.bin'],payload);
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','fetch']);
 });
 
 test('Bluetooth update downloads reject missing digest proof and destructive application ZIPs',async()=>{

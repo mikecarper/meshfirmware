@@ -12,7 +12,7 @@ import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions,
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
 import { chooseSecureDfuDevice, uploadSecureDfu } from './secure-ble-dfu.js';
-import { prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
+import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
 import { ripplePayload, addRippleSdFiles, rippleSavedFilesZip, restoreRippleIdentity, wadameshIdentityImport } from './ripple-backup.js';
@@ -1747,7 +1747,8 @@ async function updateOverSecureBluetooth() {
       return;
     }
     if(state.bluetooth!==session||!session.link.connected||selectedSecureBleItem()!==item)fail('Reconnect the intended Companion before continuing.');
-    const draft={...wirelessDraftFor('bluetooth',item,session.device,'handoff',digest),backupSaved:!!session.backup};
+    const draft={...wirelessDraftFor('bluetooth',item,session.device,'handoff',digest),backupSaved:!!session.backup,
+      bootloaderVersion:session.device.bootloaderVersion};
     state.wirelessDfuRequested=false;
     const saved=await rememberWirelessUpdate(draft,bytes,session.backup?.archive);
     if(saved)await offlinePage;
@@ -1779,7 +1780,8 @@ async function updateOverSecureBluetooth() {
   if (selectedSecureBleItem() !== item) fail('The firmware selection changed. Review the update again.');
   await withFlashProgress(pkg.name,'Connecting to the Bluetooth bootloader…',async recordBytes => {
     $('flash-progress-warning').textContent = 'Keep this page open and the radio powered until the Bluetooth transfer finishes.';
-    await uploadSecureDfu(device,{...packet,onProgress:progress,onBytesConfirmed:recordBytes});
+    const diagnostics=assessBootloaderVersion(prepared?.bootloaderVersion||appDevice?.bootloaderVersion,'2.4.15').status==='newer';
+    await uploadSecureDfu(device,{...packet,diagnostics,onDiagnostic:log,onProgress:progress,onBytesConfirmed:recordBytes});
   },{completionAdvice:'The Bluetooth bootloader accepted the application. Reconnect to the running radio to check its version.',
     failureAdvice:`If ${target.deviceName} is still available, close this window and select that same bootloader again to resume. If the radio has restarted into the app, use Connect via Bluetooth to check its installed version.`});
   const draft=prepared||wirelessDraftFor('bluetooth',item,appDevice,'transferred',digest);
@@ -1978,8 +1980,9 @@ async function downloadBluetoothUpdate(){
   if(pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.erase||pkg.destructive)fail('Bluetooth update downloads require an application-only nRF52 ZIP.');
   const check=assessFirmwareBoard({pkg,hardware:item.hardware,device:session.device,items:state.items});
   if(check.status==='mismatch')fail(check.reason);
-  download(item.name,bytes,'application/zip');
-  notice('Verified Bluetooth update ZIP downloaded. Disconnect here, then open the ZIP in the Nordic DFU app and choose the same Companion.');
+  const secure=nordicApplicationZip(pkg,item.bootloaderInfo,session.device.bootloaderVersion);
+  download(secure?item.name.replace(/\.zip$/i,'-secure-dfu.zip'):item.name,secure||bytes,'application/zip');
+  notice(`Downloaded the ${secure?'Secure':'Legacy'} DFU ZIP. Disconnect here, then open the ZIP in the Nordic DFU app and choose the same Companion.`);
 }
 $('download-bluetooth-update').onclick=()=>operation(downloadBluetoothUpdate,{scrollNextStep:false});
 
@@ -4460,7 +4463,7 @@ async function updateBluetoothBootloader(context){
   await withFlashProgress('OTAFIX '+info.version,'Connecting to the Bluetooth bootloader…',async recordBytes=>{
     $('flash-progress-title').textContent='Updating bootloader';
     $('flash-progress-warning').textContent='Keep this page open and the radio powered until it restarts.';
-    await uploadSecureDfu(device,{...packet,onProgress:progress,onBytesConfirmed:recordBytes});
+    await uploadSecureDfu(device,{...packet,onDiagnostic:log,onProgress:progress,onBytesConfirmed:recordBytes});
   },{completionAdvice:'Bootloader received. Keep power connected through restart, then reconnect to check the installed version.',
     failureAdvice:'Reconnect to the running radio to check its bootloader. Use USB if the bootloader cannot accept this update.'});
   session.expectedBootloader=info.version;

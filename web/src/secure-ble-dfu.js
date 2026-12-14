@@ -5,6 +5,12 @@ const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
+const otafixStatus = 0xd0;
+const lastFailure = {
+  2: 'DFU timed out', 3: 'image rejected', 4: 'Bluetooth connection lost',
+  5: 'Bluetooth failed to start', 6: 'insufficient space', 7: 'checksum failed',
+  8: 'no Bluetooth update progress for 60 seconds',
+};
 const standardPacketSize = 20, fastPacketSize = 180, receiptInterval = 8, timeoutMs = 30000;
 const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
 const timeoutCode = 'BLE_DFU_TIMEOUT', fastPacketCode = 'BLE_DFU_FAST_PACKET_UNAVAILABLE';
@@ -39,6 +45,10 @@ class SecureDfuLink {
       const value = event.target.value;
       if (value?.byteLength < 3 || value?.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
+      // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
+      if (op === otafixStatus && this.pending?.op === op && status === 2 && value.byteLength === 3) {
+        return this.pending.resolve(null);
+      }
       // OTAFIX uses 0x60/0x08/0x08 for a rejected packet write, which has
       // no request opcode. A control-point rejection is handled separately.
       if (op === 8 && status === 8 && value.byteLength === 3) {
@@ -193,8 +203,19 @@ class SecureDfuLink {
   }
 }
 
+async function readBootloaderStatus(link, component, size, log) {
+  const reply = await link.request([otafixStatus], 7);
+  if (!reply) return;
+  if (reply.getUint8(3) !== 1) throw new Error('Unrecognized OTAFIX status version.');
+  const reason = reply.getUint8(4), capacity = reply.getUint16(5, true);
+  if (reason) log(`Previous DFU issue: ${lastFailure[reason] || 'code ' + reason}.`);
+  if (component === 'bootloader') {
+    log(`Bootloader staging space: ${capacity} bytes available, ${size} required.`);
+    if (capacity < size) throw new Error('Insufficient space to stage this bootloader. No update was sent. Use USB to update the bootloader.');
+  }
+}
+
 async function transferImage(link, command, image, { interval, tryFast }, onReceipt, onProgress) {
-  await link.open();
   // Read both objects before CREATE or EXECUTE. Never erase another transfer
   // on reconnect. The command includes the expected image SHA-256.
   const staged = await link.select(commandObject, command);
@@ -239,7 +260,8 @@ async function transferImage(link, command, image, { interval, tryFast }, onRece
   return resumedFrom;
 }
 
-export async function uploadSecureDfu(device, { command, image, component = 'application', onProgress = () => {}, onBytesConfirmed = () => {} }) {
+export async function uploadSecureDfu(device, { command, image, component = 'application', diagnostics = false,
+  onDiagnostic = () => {}, onProgress = () => {}, onBytesConfirmed = () => {} }) {
   if (!(command instanceof Uint8Array) || !command.length || command.length > 256 ||
       !(image instanceof Uint8Array) || image.length < 8 || image.length > 1024 * 1024 || image.length % 4) {
     throw new Error('Choose a valid nRF52840 DFU package.');
@@ -258,6 +280,10 @@ export async function uploadSecureDfu(device, { command, image, component = 'app
   while (true) {
     const link = new SecureDfuLink(device);
     try {
+      await link.open();
+      if (diagnostics || component === 'bootloader') {
+        await readBootloaderStatus(link, component, image.length, onDiagnostic);
+      }
       const resumedFrom = await transferImage(link, command, image, profile, onReceipt, report);
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
       return { bytes: image.length, resumedFrom };

@@ -1,11 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
+import { unzipSync } from 'fflate';
+import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
 import {hash,inspectFirmware} from '../src/firmware.js';
 import {trackerBootloader} from './fixtures/legacy-dfu.js';
 
 const info = {profile:'heltec_t096',deviceName:'T096_DFU',url:'https://example.test/heltec_t096_bootloader_s140_6.1.1.zip'};
 const target = secureBleTarget(info);
+test('Nordic downloads preserve application bytes and select a ZIP for the installed services', () => {
+  const pkg = {...application(), dfuVersion:0.5};
+  for (const version of ['v0.11.0-OTAFIX2.4.13', 'OTAFIX2.4.16']) {
+    const zip = unzipSync(nordicApplicationZip(pkg, info, version));
+    const {application:entry} = JSON.parse(new TextDecoder().decode(zip['manifest.json'])).manifest;
+    assert.deepEqual(zip[entry.bin_file], pkg.payload);
+    assert.deepEqual(zip[entry.dat_file], prepareUnsignedSecureDfu(pkg, target).command);
+  }
+  for (const old of [undefined,'1.0.0','OTAFIX2.4.12','OTAFIX2.4.16-preview.1','S_OTAFIX2.4.16']) {
+    assert.equal(nordicApplicationZip(pkg, info, old), null);
+  }
+  assert.equal(nordicApplicationZip({...pkg,dfuVersion:0.8},info,'OTAFIX2.4.16'),null);
+  assert.equal(nordicApplicationZip(pkg,null,'OTAFIX2.4.16'),null);
+});
 test('Secure bootloader objects include the original BL only, bound to the stable target and stack',()=>{
   const {image,zip}=trackerBootloader();
   const info={profile:'t1000_e',deviceName:'T1KE_DFU',url:'https://example.test/t1000_e_bootloader_s140_7.3.0.zip',
