@@ -1532,7 +1532,12 @@ root. Runtime dependencies are pinned; third-party licenses ship with the app.
 verified assets from explicitly public GitHub repositories, plus the seven
 exact hash-pinned official erase/format utilities. It checks release metadata
 or registry pins and payload bytes, and refuses deployment below 90% current
-GitHub-application coverage. Publication checks every mirrored file and keeps
+GitHub-application coverage. The builder retries temporary network failures
+up to three times per request, with a limit of 32 retries across the build.
+It waits 1, 2 and 4 seconds between attempts and honors longer server delays
+up to 60 seconds. If a required migration file remains unavailable or a
+checksum fails, the current deployment stays in place.
+Publication checks every mirrored file and keeps
 the complete site below 950 MB; no local device files are mirror inputs.
 The catalog and its compressed last-known cache contain public release metadata
 only. Browser storage is not a substitute for a downloaded private backup.

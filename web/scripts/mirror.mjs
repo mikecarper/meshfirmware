@@ -4,6 +4,7 @@ import {resolve,basename,dirname,join} from 'node:path';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {matchesCatalogInstallMode} from '../src/automatic.js';
 import {catalogProvider,compareVersions,isPreviewVersion} from '../src/catalog.js';
 import {validateMirrorIndex,mirrorParts,MAX_MIRROR_INDEX_BYTES} from '../src/downloads.js';
@@ -15,6 +16,7 @@ import {splitMigrationArchive} from './migration-parts.mjs';
 export const MIRROR_MAX_ASSET_BYTES=64<<20;
 export const MIRROR_MAX_BYTES=850<<20;
 const MAX_SOURCES=4096,MAX_RELEASES=128,MAX_METADATA_BYTES=16<<20;
+const RETRY_DELAYS_MS=[1000,2000,4000],TRANSIENT_HTTP=new Set([408,429,500,502,503,504]);
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 // These exact public files, including board-specific migrations, are hosted in
@@ -133,7 +135,10 @@ export function selectMirrorSources(catalog){
   return {sources:[...sources.values()].sort((a,b)=>a.priority-b.priority||a.url.localeCompare(b.url)),utilityReleases:[...utilityReleases.values()].sort((a,b)=>a.tag.localeCompare(b.tag)),selectedApplications:selected.length,selectedHistoryApplications:history.length,skippedHistorySources};
 }
 async function bodyBytes(response,limit,expected){
-  if(!response?.ok){try{await response?.body?.cancel?.();}catch{}throw Object.assign(new Unavailable(`HTTP ${response?.status||'unavailable'}`),{status:response?.status});}
+  if(!response?.ok){
+    try{await response?.body?.cancel?.();}catch{}
+    throw Object.assign(new Unavailable(`HTTP ${response?.status||'unavailable'}`),{status:response?.status,retryAfter:response?.headers?.get('retry-after')});
+  }
   const length=response.headers?.get('content-length');
   if(length!==null&&length!==undefined&&/^\d+$/.test(length)&&Number(length)>limit){try{await response.body?.cancel?.();}catch{}throw new IntegrityError('Public asset response exceeds its byte bound.');}
   invariant(response.body&&typeof response.body.getReader==='function','Public asset has no readable body.');
@@ -172,7 +177,7 @@ async function cachedGzip(target,source,metadata){
   return cached;
 }
 
-export async function buildMirror({catalog,outputDir,fetchImpl=fetch,token,maxBytes=MIRROR_MAX_BYTES,concurrency=4,now=()=>new Date().toISOString(),onProgress=()=>{},minimumApplicationRatio=0,requireApplications=false}={}){
+export async function buildMirror({catalog,outputDir,fetchImpl=fetch,waitForRetry=sleep,token,maxBytes=MIRROR_MAX_BYTES,concurrency=4,now=()=>new Date().toISOString(),onProgress=()=>{},minimumApplicationRatio=0,requireApplications=false}={}){
   invariant(Number.isSafeInteger(maxBytes)&&maxBytes>0&&maxBytes<=MIRROR_MAX_BYTES,'Mirror budget must be within 850 MiB.');
   invariant(Number.isInteger(concurrency)&&concurrency>=1&&concurrency<=8,'Mirror concurrency must be 1–8.');
   invariant(typeof outputDir==='string'&&typeof fetchImpl==='function'&&typeof onProgress==='function','Missing mirror output or fetch implementation.');
@@ -185,13 +190,38 @@ export async function buildMirror({catalog,outputDir,fetchImpl=fetch,token,maxBy
     try{const response=await fetchImpl(url,{signal:AbortSignal.timeout(api?45000:120000),credentials:'omit',...(api||exactUtility?{redirect:'error'}:{}),headers:{'User-Agent':'meshfirmware-pages-mirror',...(api&&token?{Authorization:`Bearer ${token}`}:{})}});if(api&&response.url&&response.url!==url)throw new IntegrityError('Authoritative GitHub API metadata redirected away from its exact URL.');if(exactUtility&&response.url&&response.url!==url)throw new IntegrityError('Pinned erase utility redirected away from its exact URL.');return response;}
     catch(error){if(error instanceof IntegrityError)throw error;throw new Unavailable('Network request unavailable');}
   }
+  // Retry the whole GET, including interrupted streams, before caching metadata
+  // or writing any files. Bound extra requests across a catalog-wide outage.
+  let retriesRemaining=32;
+  async function fetchBytes(url,limit,{api=false,exactUtility=false,expected}={}){
+    for(let attempt=0;;attempt++){
+      try{
+        const response=await fetchResponse(url,api,exactUtility);
+        if(response.url&&!api&&!exactUtility){
+          const final=new URL(response.url);
+          invariant(!final.username&&!final.password&&['https://github.com','https://release-assets.githubusercontent.com','https://objects.githubusercontent.com'].includes(final.origin),'GitHub asset redirected to an unapproved origin.');
+        }
+        return await bodyBytes(response,limit,expected);
+      }catch(error){
+        if(!(error instanceof Unavailable)||attempt>=RETRY_DELAYS_MS.length||!retriesRemaining)throw error;
+        if(error.status!==undefined&&!TRANSIENT_HTTP.has(error.status))throw error;
+        const hint=error.retryAfter;
+        const retryAfterMs=hint&&(/^\d+$/.test(hint)?Number(hint)*1000:Date.parse(hint)-Date.now());
+        const delay=Math.max(RETRY_DELAYS_MS[attempt],retryAfterMs||0);
+        if(delay>60000)throw error; // Never retry earlier than the server permits.
+        retriesRemaining--;
+        onProgress({retry:basename(new URL(url).pathname),attempt:attempt+2,delay,reason:error.message});
+        await waitForRetry(delay);
+      }
+    }
+  }
   async function publicRepository(source){
     const name=`${source.owner}/${source.repository}`,key=name.toLowerCase();
     if(!repositories.has(key)){
       if(repositories.size>=MAX_RELEASES)throw new Unavailable('Repository metadata request limit reached');
       const url=`https://api.github.com/repos/${source.owner}/${source.repository}`;
       repositories.set(key,(async()=>{
-        const raw=await bodyBytes(await fetchResponse(url,true),1<<20);let value;
+        const raw=await fetchBytes(url,1<<20,{api:true});let value;
         try{value=JSON.parse(raw.toString('utf8'));}catch{throw new IntegrityError('GitHub repository metadata is not JSON.');}
         invariant(value&&value.private===false&&value.visibility==='public'&&typeof value.full_name==='string'&&value.full_name.toLowerCase()===key,'Public mirror source repository is private or its public identity is unverified.');
         return true;
@@ -206,7 +236,7 @@ export async function buildMirror({catalog,outputDir,fetchImpl=fetch,token,maxBy
       if(releases.size>=MAX_RELEASES)throw new Unavailable('Release metadata request limit reached');
       const url=`https://api.github.com/repos/${source.owner}/${source.repository}/releases/tags/${encodeURIComponent(source.tag)}`;
       releases.set(key,(async()=>{
-        const raw=await bodyBytes(await fetchResponse(url,true),MAX_METADATA_BYTES);let value;
+        const raw=await fetchBytes(url,MAX_METADATA_BYTES,{api:true});let value;
         try{value=JSON.parse(raw.toString('utf8'));}catch{throw new IntegrityError('GitHub release metadata is not JSON.');}
         invariant(value&&value.tag_name===source.tag&&value.draft===false&&Array.isArray(value.assets)&&value.assets.length<=20000,'GitHub release identity or asset inventory is invalid.');
         releaseBytes.set(url,raw);
@@ -278,9 +308,8 @@ export async function buildMirror({catalog,outputDir,fetchImpl=fetch,token,maxBy
         raw=Buffer.concat(pieces,source.size);
       }
       if(!raw){
-        const utility=source.kind==='erase'?publicEraseUtility(source.url):null,response=await fetchResponse(source.url,false,!!utility);
-        if(response.url&&!utility){const final=new URL(response.url);invariant(!final.username&&!final.password&&['https://github.com','https://release-assets.githubusercontent.com','https://objects.githubusercontent.com'].includes(final.origin),'GitHub asset redirected to an unapproved origin.');}
-        raw=await bodyBytes(response,source.size,source.size);
+        const utility=source.kind==='erase'?publicEraseUtility(source.url):null;
+        raw=await fetchBytes(source.url,source.size,{exactUtility:!!utility,expected:source.size});
       }
       invariant(digest(raw)===source.sha256,'Public asset SHA-256 differs from its verified source.');
       verifyPinnedEraseBytes(source,raw);
@@ -335,7 +364,10 @@ export async function buildMirror({catalog,outputDir,fetchImpl=fetch,token,maxBy
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const catalog=JSON.parse(await readFile(new URL('../public/catalog.json',import.meta.url),'utf8'));
-  const result=await buildMirror({catalog,outputDir:fileURLToPath(new URL('../public/firmware/',import.meta.url)),token:process.env.GITHUB_TOKEN,requireApplications:true,minimumApplicationRatio:0.9,onProgress:({completed,total,bytes})=>{if(completed%25===0||completed===total)console.log(`Mirroring public assets: ${completed}/${total}; ${(bytes/(1<<20)).toFixed(1)} MiB.`);}});
+  const result=await buildMirror({catalog,outputDir:fileURLToPath(new URL('../public/firmware/',import.meta.url)),token:process.env.GITHUB_TOKEN,requireApplications:true,minimumApplicationRatio:0.9,onProgress:({completed,total,bytes,retry,attempt,delay,reason})=>{
+    if(retry)console.warn(`Retrying ${retry} in ${delay} ms (attempt ${attempt}/${RETRY_DELAYS_MS.length+1}). ${reason}.`);
+    else if(completed%25===0||completed===total)console.log(`Mirroring public assets: ${completed}/${total}; ${(bytes/(1<<20)).toFixed(1)} MiB.`);
+  }});
   console.log(`Public firmware mirror: ${result.index.entries.length} URLs, ${result.files} hash-addressed files, ${(result.bytes/(1<<20)).toFixed(1)} MiB; current applications ${result.appMirrored}/${result.appRequested}; optional previous stable ${result.historyMirrored}/${result.historyRequested}; ${result.index.warnings.length} warnings.`);
   for(const warning of result.index.warnings.slice(0,12))console.warn(warning);
 }

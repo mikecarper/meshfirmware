@@ -35,7 +35,7 @@ async function output(t){
   t.after(async()=>{const absolute=resolve(root),base=resolve(tmpdir());assert.ok(absolute.startsWith(base+'\\')||absolute.startsWith(base+'/'));assert.ok(basename(absolute).startsWith('meshfirmware-mirror-'));await rm(absolute,{recursive:true,force:true});});
   return join(root,'firmware');
 }
-const build=(catalog,outputDir,fixture,options={})=>buildMirror({catalog:{items:catalog},outputDir,fetchImpl:fixture.fetchImpl,now:()=> '2026-10-27T00:00:00Z',...options});
+const build=(catalog,outputDir,fixture,options={})=>buildMirror({catalog:{items:catalog},outputDir,fetchImpl:fixture.fetchImpl,waitForRetry:async()=>{},now:()=> '2026-10-27T00:00:00Z',...options});
 
 test('the GitHub route parser accepts only complete public HTTPS release assets',()=>{
   const url=releaseUrl('v1.2.3','board.zip');assert.deepEqual(githubAsset(url),{url,owner:'meshcore-dev',repository:'MeshCore',tag:'v1.2.3',name:'board.zip'});
@@ -108,7 +108,7 @@ test('pinned erase downloads use no GitHub credentials or redirects and fail clo
       Object.defineProperty(response,'url',{value:failure==='redirect'?'https://flasher.meshcore.io/firmware/unreviewed.zip':utility.url});return response;
     };
     await assert.rejects(build([app],directory,fixture,{token:'GITHUB_TOKEN_MUST_NOT_LEAK'}),error=>{assert.match(error.message,/Required pinned erase utility|exact URL|exceeds|SHA-256/);assert.doesNotMatch(error.message,/PRIVATE_NETWORK_DETAILS|GITHUB_TOKEN_MUST_NOT_LEAK/);return true;},failure);
-    assert.equal(requests.length,1);assert.ok(fixture.apiRequests.every(request=>request.url.startsWith('https://api.github.com/repos/meshcore-dev/MeshCore')));assert.ok(!(await readdir(directory)).includes('index.json'));
+    assert.equal(requests.length,failure==='network'?4:1);assert.ok(fixture.apiRequests.every(request=>request.url.startsWith('https://api.github.com/repos/meshcore-dev/MeshCore')));assert.ok(!(await readdir(directory)).includes('index.json'));
   }
 });
 
@@ -159,6 +159,7 @@ test('catalog SHA, size, exact asset URL and downloaded bytes fail closed on inc
     if(failure==='declared limit'){const original=fixture.fetchImpl;fixture.fetchImpl=async(url,options)=>url===app.url?new Response(bytes('x'),{headers:{'content-length':String(asset.size+1)}}):original(url,options);}
     if(failure==='stream limit')fixture.contents.set(app.url,bytes('x'.repeat(asset.size+1)));
     await assert.rejects(build([app],directory,fixture),/differs|exceeds|invalid/,failure);
+    assert.ok(fixture.assetRequests.length<=1,'Integrity failures must not be retried');
     assert.ok(!(await readdir(directory)).includes('index.json'),failure);
   }
 });
@@ -248,6 +249,62 @@ test('migration ZIP parts and merged images share original application bytes and
   const reconstruct=async entry=>Buffer.concat(await Promise.all((entry.parts||[entry]).map(async piece=>gunzipSync(await readFile(join(directory,piece.path))))));
   assert.deepEqual(await reconstruct(zipEntry),Buffer.from(zip));assert.deepEqual(await reconstruct(mergedEntry),Buffer.concat([new Uint8Array(0x10000).fill(255),raw]));
   complete.assetRequests.length=0;const second=await build([app,merged],directory,complete);assert.deepEqual(second.index,first.index);assert.equal(complete.assetRequests.length,0,'Composite cache is revalidated without redownloading');
+});
+
+test('the mirror retries a dropped request, HTTP 503 and a broken stream before verifying the RAK3112 migration ZIP',async t=>{
+  const version='v1.19.0.1-halo-keymind-cascade-dev-d63a64a0';
+  const app=application({version,provider:'Keymind Cascade',name:'rak-3112-sensor.bin',url:releaseUrl(version,'rak-3112-sensor.bin','mikecarper')});
+  const name='rak-3112-sensor-'+version+'-migration.zip',url=releaseUrl('utility-'+version,name,'mikecarper');
+  const raw=zipSync({'full-application.bin':bytes('complete RAK3112 application')},{level:0});
+  const fixture=inventory([app,{name,url}],new Map([[url,raw]])),original=fixture.fetchImpl,signals=[],retries=[],events=[];
+  fixture.fetchImpl=async(target,options)=>{
+    if(target!==url)return original(target,options);
+    signals.push(options.signal);
+    assert.equal(options.headers.Authorization,undefined);
+    if(signals.length===1)throw new TypeError('private network detail');
+    if(signals.length===2)return new Response(null,{status:503,headers:{'Retry-After':'3'}});
+    if(signals.length===3)return new Response(new ReadableStream({
+      start(controller){controller.enqueue(raw.slice(0,10));},
+      pull(controller){controller.error(new Error('interrupted stream'));}
+    }));
+    return original(target,options);
+  };
+  const result=await build([app],await output(t),fixture,{token:'test-token',waitForRetry:async ms=>retries.push(ms),onProgress:event=>events.push(event)});
+  assert.deepEqual(retries,[1000,3000,4000]);
+  assert.deepEqual(events.filter(event=>event.retry===name).map(event=>event.attempt),[2,3,4]);
+  assert.doesNotMatch(JSON.stringify(events),/private network detail|test-token|interrupted stream/);
+  assert.equal(new Set(signals).size,4,'Each attempt needs a fresh timeout');
+  assert.equal(result.index.entries.find(entry=>entry.url===url).sha256,hash(raw));
+  assert.equal(fixture.assetRequests.filter(request=>request.url===app.url).length,1);
+});
+
+test('the mirror respects metadata rate limits and skips retries for permanent errors or excessive delays',async t=>{
+  for(const status of [429,404,403,503]){
+    const app=application(),fixture=inventory([app]),original=fixture.fetchImpl,delays=[];
+    let attempts=0;
+    fixture.fetchImpl=async(url,options)=>{
+      if(url.includes('/releases/tags/')&&++attempts===1)
+        return new Response(null,{status,headers:{'Retry-After':status===503?'3600':'2'}});
+      return original(url,options);
+    };
+    const result=await build([app],await output(t),fixture,{waitForRetry:async ms=>delays.push(ms)});
+    assert.deepEqual(delays,status===429?[2000]:[]);
+    assert.equal(result.appMirrored,status===429?1:0);
+  }
+});
+
+test('a widespread outage has a shared retry limit and cannot publish an under-covered mirror',async t=>{
+  const apps=Array.from({length:16},(_,i)=>application({name:'radio_'+i+'_repeater-v1.18.0.bin'}));
+  const fixture=inventory(apps),original=fixture.fetchImpl,directory=await output(t);
+  let requests=0;
+  fixture.fetchImpl=async(url,options)=>{
+    if(url.startsWith('https://api.github.com/'))return original(url,options);
+    requests++;
+    return new Response(null,{status:502});
+  };
+  await assert.rejects(build(apps,directory,fixture,{requireApplications:true}),/No verified public application payloads/);
+  assert.equal(requests,apps.length+32);
+  assert.ok(!(await readdir(directory)).includes('index.json'));
 });
 
 test('published migration archives cannot be silently omitted for space, download or missing digest',async t=>{
