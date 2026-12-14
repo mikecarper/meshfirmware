@@ -193,14 +193,14 @@ class SecureDfuLink {
   }
 }
 
-async function transferApplication(link, command, image, { interval, tryFast }, onReceipt, onProgress) {
+async function transferImage(link, command, image, { interval, tryFast }, onReceipt, onProgress) {
   await link.open();
   // Read both objects before CREATE or EXECUTE. Never erase another transfer
   // on reconnect. The command includes the expected image SHA-256.
   const staged = await link.select(commandObject, command);
   const previous = await link.select(dataObject, image);
   if (command.length > staged.maximum || (previous.offset && staged.offset !== command.length)) {
-    throw new Error('The pending DFU transfer does not match this application package.');
+    throw new Error('The pending DFU transfer does not match this package.');
   }
   const commandInterval = interval === 1 ? 1 : 0;
   onProgress('Checking firmware metadata…');
@@ -239,10 +239,10 @@ async function transferApplication(link, command, image, { interval, tryFast }, 
   return resumedFrom;
 }
 
-export async function uploadSecureDfu(device, { command, image, onProgress = () => {}, onBytesConfirmed = () => {} }) {
+export async function uploadSecureDfu(device, { command, image, component = 'application', onProgress = () => {}, onBytesConfirmed = () => {} }) {
   if (!(command instanceof Uint8Array) || !command.length || command.length > 256 ||
       !(image instanceof Uint8Array) || image.length < 8 || image.length > 1024 * 1024 || image.length % 4) {
-    throw new Error('Choose a valid nRF52840 application package.');
+    throw new Error('Choose a valid nRF52840 DFU package.');
   }
   if (!device?.gatt) throw new Error('Choose a radio advertising Nordic Secure DFU.');
   command = Uint8Array.from(command);
@@ -252,13 +252,13 @@ export async function uploadSecureDfu(device, { command, image, onProgress = () 
   const onReceipt = offset => {
     received = offset;
     onBytesConfirmed(offset, image.length);
-    report('Sending application over Bluetooth');
+    report(`Sending ${component} over Bluetooth`);
   };
   let profile = { interval: receiptInterval, tryFast: true };
   while (true) {
     const link = new SecureDfuLink(device);
     try {
-      const resumedFrom = await transferApplication(link, command, image, profile, onReceipt, report);
+      const resumedFrom = await transferImage(link, command, image, profile, onReceipt, report);
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
       return { bytes: image.length, resumedFrom };
     } catch (error) {

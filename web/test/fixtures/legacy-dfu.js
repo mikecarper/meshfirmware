@@ -1,5 +1,28 @@
 import {zipSync} from 'fflate';
-import {crc16} from '../../src/firmware.js';
+import {crc16,crc32} from '../../src/firmware.js';
+
+export function trackerBootloader() {
+  const image=Buffer.alloc(40960);
+  image.writeUInt32LE(0x20030000);
+  image.writeUInt32LE(0xf4101,4);
+  const m=image.length-76;
+  image.write('BLMFCRC1',m);
+  image.writeUInt32LE(0x002c0001,m+8);
+  image.writeUInt32LE(0xf4000,m+12);
+  image.writeUInt32LE(image.length,m+16);
+  image.writeUInt32LE(0x28860057,m+20);
+  image.write('T1KE_DFU',m+24);
+  image.write('BLM2SOFT',m+44);
+  image.writeUInt32LE(0x00200002,m+52);
+  image.writeUInt32LE(0x020411ff,m+56);
+  image.writeUInt32LE(0x0123008c,m+60);
+  image.writeUInt32LE(0x27000,m+64);
+  image.writeUInt32LE(1,m+68);
+  image.writeUInt32LE(crc32(image),m+40);
+  const sd=Buffer.alloc(4096,0xab);
+  const zip=legacyZip(Buffer.concat([sd,image]),'softdevice_bootloader',{sd_size:sd.length,bl_size:image.length},{softDeviceId:0x123});
+  return {image,zip:Buffer.from(zip)};
+}
 
 export function legacyZip(payload, kind, sizes = {}, {softDeviceId=0xb6} = {}) {
   const dat = Uint8Array.of(0x52, 0, 0xff, 0xff, 0, 0, 0, 0, 1, 0, 0xb6, 0, 0, 0);

@@ -114,8 +114,26 @@ The board must already have standard OTAFIX 2.4.13 or later with Nordic Secure
 DFU (`FE59`). The page checks the application ZIP and sends its original
 application bytes with an unsigned, board-specific Secure DFU header. This
 works with standard builds that accept unsigned applications. A Legacy-only
-bootloader can use the Nordic phone app with the original Legacy ZIP. For a
-board-specific bootloader update, use the [standard OTAFIX 2.4.14 release](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.14).
+bootloader can use the Nordic phone app with the original Legacy ZIP.
+
+### Update the bootloader
+
+Connect the running Companion over USB or Bluetooth. The flasher checks
+`get bootloader.ver` on supported radios and shows **Update bootloader** below
+**Update firmware** when it finds a newer stable release for the exact board.
+
+OTAFIX through 2.4.15 accepts application updates only over Secure DFU.
+Use the USB workflow on a computer to install a standard bootloader that
+supports Secure DFU self-updates when one is released. Follow the prompts to
+reinstall the application and restore its settings if needed.
+
+For subsequent compatible releases, open the flasher in Bluefy, connect the
+running radio, then choose **Update bootloader**. Confirm the backup and
+select the named DFU device when it appears. The flasher verifies the release
+ZIP and sends only the 40 KiB bootloader. The radio needs free staging space
+below the settings area and a matching Bluetooth stack. Keep power connected
+through restart and reconnect to check the version. A transfer receipt alone
+does not verify installation. Use USB if the radio rejects the update.
 
 For the Nordic app workflow, connect the running nRF52 Companion, select its
 Bluetooth or Full Companion build under **Update**, and click **Download

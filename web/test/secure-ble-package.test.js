@@ -1,9 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
+import { prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
+import {hash,inspectFirmware} from '../src/firmware.js';
+import {trackerBootloader} from './fixtures/legacy-dfu.js';
 
 const info = {profile:'heltec_t096',deviceName:'T096_DFU',url:'https://example.test/heltec_t096_bootloader_s140_6.1.1.zip'};
 const target = secureBleTarget(info);
+test('Secure bootloader objects include the original BL only, bound to the stable target and stack',()=>{
+  const {image,zip}=trackerBootloader();
+  const info={profile:'t1000_e',deviceName:'T1KE_DFU',url:'https://example.test/t1000_e_bootloader_s140_7.3.0.zip',
+    version:'2.4.17',sha256:hash(zip)};
+  const pkg=inspectFirmware('t1000_e_bootloader.zip',zip);
+  const packet=prepareSecureBootloader(pkg,info);
+  assert.deepEqual(Buffer.from(packet.image),image);
+  assert.equal(packet.component,'bootloader');
+  assert.match(Buffer.from(packet.command).toString('hex'),/1a02a30220023080c002422408031220/);
+  assert.deepEqual(Buffer.from(packet.command.slice(-32)).reverse(),Buffer.from(hash(image),'hex'));
+  assert.throws(()=>prepareUnsignedSecureDfu(pkg,secureBleTarget(info)),/application ZIP/);
+  for(const override of [{deviceName:'T096_DFU'},{version:'2.4.18'},{url:info.url.replace('7.3.0','6.1.1')},{sha256:'b'.repeat(64)}]){
+    assert.throws(()=>prepareSecureBootloader(pkg,{...info,...override}));
+  }
+  pkg.payload[pkg.sdSize+200]^=1;
+  assert.throws(()=>prepareSecureBootloader(pkg,info),/checksum failed/);
+});
 function application() {
   const payload = Uint8Array.from({length:64}, (_, i) => i);
   const vectors = new DataView(payload.buffer);

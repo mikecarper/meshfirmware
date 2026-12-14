@@ -9,7 +9,7 @@ import {chromium} from 'playwright';
 import {BOOTLOADER_REPOSITORY} from '../../src/bootloader-catalog.js';
 import {nrfPackage} from '../../src/firmware.js';
 import {publicFromPrivate,sealBackup} from '../../src/meshcore.js';
-import {legacyZip} from '../fixtures/legacy-dfu.js';
+import {legacyZip,trackerBootloader} from '../fixtures/legacy-dfu.js';
 
 const dist = new URL('../../dist/', import.meta.url);
 const site = new URL('http://127.0.0.1:4173/meshfirmware/');
@@ -111,6 +111,7 @@ async function downloadFrom(page, selector) {
 
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
+  ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
   ['local','Bluefy updates a T1000-E from a custom ZIP and checks settings'],
   ['trial','Bluefy automatically stages a slot trial and checks promotion on reconnect'],
   ['protected','Bluefy backs up the T1000-E and uses in-place DFU below an occupied recovery page'],
@@ -131,15 +132,16 @@ for (const [mode,title] of [
   const name=`t1000e_companion_radio_full-${version}.zip`, url=`https://example.test/${name}`;
   const publishedName=local?'t1000e_companion_radio_full-v1.18.0.1.zip':name;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
-  const tag='v0.11.0-OTAFIX2.4.13',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
+  const selfUpdate=mode==='bootloader',bl=trackerBootloader();
+  const tag='v0.11.0-OTAFIX2.4.17',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
   const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
   const zipName=`t1000_e_bootloader-${tag}_s140_7.3.0.zip`;
-  const zip={name:zipName,url:download+zipName,size:100,sha256:'a'.repeat(64)};
+  const zip={name:zipName,url:download+zipName,size:bl.zip.length,sha256:createHash('sha256').update(bl.zip).digest('hex')};
   const bootloaderCatalog={schemaVersion:1,checkedAt:'2026-12-01T00:00:00Z',
     release:{tag_name:tag,html_url:releaseUrl,draft:false,prerelease:false,assets:[
       {name:'bootloader-manifest.json',browser_download_url:download+'bootloader-manifest.json',size:100,digest:'sha256:'+'b'.repeat(64)},
       {name:zip.name,browser_download_url:zip.url,size:zip.size,digest:'sha256:'+zip.sha256},
-    ]},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:'2.4.13',releaseUrl,prerelease:false,profiles:[
+    ]},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:'2.4.17',releaseUrl,prerelease:false,profiles:[
       {id:'t1000_e',label:hardware,meshcoreHardware:['t1000e'],deviceName:'T1KE_DFU',storage:'internal',files:{zip}},
     ]}};
   const {page,context,verifyTraffic}=await openSite(t,address);
@@ -147,10 +149,11 @@ for (const [mode,title] of [
   const item={project:'MeshCore',provider,hardware,role,version:local?'v1.18.0.1':version,architecture:'nrf52',
     action:'flash',name:publishedName,url:`https://example.test/${publishedName}`};
   await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{...item,sha256}]}}));
-  if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
+  if(selfUpdate)await context.route(zip.url,route=>route.fulfill({body:bl.zip,headers:{'access-control-allow-origin':'*'}}));
+  else if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -182,7 +185,7 @@ for (const [mode,title] of [
       }
     };
     const packet={writeValue:async bytes=>{
-      if(!protectedPage&&bytes.length>20)throw new Error('Invalid Bluefy packet size');
+      if(!protectedPage&&!selfUpdate&&bytes.length>20)throw new Error('Invalid Bluefy packet size');
       const object=objects[selected];
       if(selected===2){
         if(protectedPage&&object.offset===0)await new Promise(resolve=>setTimeout(resolve,1100));
@@ -258,7 +261,8 @@ for (const [mode,title] of [
           const command=decoder.decode(frame.subarray(1));
           if(command==='start ota')window.dfuRequested=true;
           const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`
-            :command==='start ota'&&protectedPage?'OK - Bluetooth DFU scheduled'
+            :command==='get bootloader.ver'?(selfUpdate&&!result.activated?'> v0.11.0-OTAFIX2.4.16':savedCustom?'OTAFIX2.4.15':trial||selfUpdate?'OTAFIX2.4.17':'Unknown command')
+            :command==='start ota'&&(protectedPage||selfUpdate)?'OK - Bluetooth DFU scheduled'
             :command==='ota slots'&&trial?`DUALBOOT1 active=A a=${result.activated&&window.healthyTrial?imageHash.slice(0,8):'11223344'} b=${result.activated&&!window.healthyTrial?imageHash.slice(0,8):'-'}`:'Unknown command';
           send([29,...encoder.encode(reply)]);break;
         }
@@ -286,7 +290,7 @@ for (const [mode,title] of [
       companion.chooser++;
       return app;
     }}});
-  },{imageLength:payload.length,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
+  },{imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
     savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
   if(mode==='legacy'){
@@ -325,6 +329,37 @@ for (const [mode,title] of [
   if(!local)assert.equal(await page.locator('#firmware-choices').evaluate(el=>el.open),false);
   assert.equal(await page.locator('#flash').isVisible(),false);
   assert.equal(await page.locator('#flash-secure-bluetooth').isVisible(),false);
+  const bootloader=page.locator('#quick-bootloader-update');
+  assert.equal(await bootloader.isVisible(),selfUpdate||mode==='legacy');
+  if(mode==='legacy'){
+    await bootloader.click();
+    await page.getByRole('button',{name:'Got it'}).click({timeout:3000});
+    assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
+  }
+  if(selfUpdate){
+    assert.ok((await bootloader.boundingBox()).y>(await update.boundingBox()).y);
+    assert.equal(await page.locator('#quick-bootloader-version').textContent(),'2.4.16 → OTAFIX 2.4.17');
+    await bootloader.click();
+    await page.locator('#confirm-submit').waitFor({timeout:4000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
+    assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
+    const [backup]=await Promise.all([page.waitForEvent('download'),page.locator('#confirm-submit').click()]);
+    assert.match(backup.suggestedFilename(),/^mc\.config_backup\.bluetooth\..*\.json$/);
+    const select=page.locator('#question-actions button[value="continue"]');
+    await select.waitFor({timeout:5000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
+    assert.match(await select.textContent(),/Select T1KE_DFU/);
+    assert.equal(await page.evaluate(()=>window.dfuRequested),true);
+    await select.click();
+    await page.waitForFunction(()=>document.getElementById('flash-progress-title').textContent==='DONE'||
+      document.getElementById('notice').classList.contains('error'),{},{timeout:8000});
+    assert.equal(await page.locator('#flash-progress-title').textContent(),'DONE',await page.locator('#notice').textContent());
+    assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),bl.image);
+    await page.locator('#flash-progress-close').click();
+    await connect.click({timeout:4000});
+    await page.locator('#notice').getByText(/Bootloader verified · OTAFIX 2\.4\.17/).waitFor({timeout:4000});
+    assert.equal(await bootloader.isVisible(),false);
+    verifyTraffic();
+    return;
+  }
   const [backup]=await Promise.all([
     page.waitForEvent('download',{predicate:file=>/^mc\.config_backup\.bluetooth\..*\.json$/.test(file.suggestedFilename())}),
     update.click({timeout:5000}),

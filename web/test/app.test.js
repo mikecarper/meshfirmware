@@ -3600,7 +3600,7 @@ test('paired Companion offers a saved firmware over Bluetooth and checks its fin
   assert.equal(ui.elements.get('dual-boot').hidden,false);
   assert.equal(ui.elements.get('start-slot-A').hidden,true);
   await ui.elements.get('start-slot-B').onclick();
-  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','ota slots','ota slots','ota boot B 87654321']);
+  assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','get bootloader.ver','ota slots','ota slots','ota boot B 87654321']);
   assert.equal(ui.elements.get('dual-boot').hidden,true);
   assert.match(ui.elements.get('notice').textContent,/Reconnect/);
 });
@@ -5577,6 +5577,23 @@ test('a read-only nRF52 bootloader query offers the exact board update separatel
   assert.equal(ui.evaluate('state.device.bootloaderVersion'),'0.11.0-OTAFIX2.4.10');assert.equal(ui.evaluate('state.device.architecture'),'nrf52');
   assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,false);assert.equal(ui.elements.get('prepare-bootloader-update').hidden,false);assert.equal(ui.elements.get('prepare-bootloader-update').disabled,false);assert.match(ui.elements.get('nrf-bootloader-status').textContent,/2\.4\.10/);assert.match(ui.elements.get('nrf-bootloader-status').textContent,/2\.4\.12.*separate/i);
   assert.equal(ui.elements.get('artifact').value,'0');assert.deepEqual(artifactChoices(ui),['0']);assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.deepEqual(ui.calls,['binary-query:get bootloader.ver']);
+});
+
+test('guided USB updates offer a single bootloader button and recheck the selected board on click',async()=>{
+  const ui=await bootloaderOfferWorkbench({role:'companion'});
+  ui.evaluate('state.detectedHardware=inventory[0].hardware;controls();');
+  assert.equal(ui.elements.get('quick-bootloader').hidden,false);
+  assert.equal(ui.elements.get('nrf-bootloader-offer').hidden,true);
+  assert.match(ui.elements.get('quick-bootloader-version').textContent,/2\.4\.10 → OTAFIX 2\.4\.12/);
+  const start=ui.elements.get('quick-bootloader-update');
+  let prepared=0;
+  ui.elements.get('prepare-bootloader-update').onclick=()=>prepared++;
+  start.onclick();
+  ui.elements.get('hardware').value='Different board';
+  start.onclick();
+  assert.equal(prepared,1);
+  ui.evaluate('controls();');
+  assert.equal(ui.elements.get('quick-bootloader').hidden,true);
 });
 
 test('a disabled bootloader shortcut identifies the actual prerequisite',async()=>{

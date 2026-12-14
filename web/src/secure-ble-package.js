@@ -46,9 +46,46 @@ export function prepareUnsignedSecureDfu(pkg, target) {
   if (sp <= 0x20000000 || sp > 0x20040000 || (sp % 8) || !(reset & 1) || reset < target.base || reset >= target.base + image.length) {
     fail('The application start address does not match this board’s firmware layout.');
   }
+  return securePacket(image, target, init.getUint32(4, true), 0);
+}
+
+function securePacket(image, target, version, type) {
   const digest = message(8, [...integer(1, 3), ...message(2, sha256(image).reverse())]);
-  const metadata = [...integer(1, init.getUint32(4, true)), ...integer(2, target.hardwareVersion),
-    ...message(3, varint(target.fwid)), ...integer(4, 0), ...integer(7, image.length), ...digest];
+  const metadata = [...integer(1, version), ...integer(2, target.hardwareVersion),
+    ...message(3, varint(target.fwid)), ...integer(4, type), ...integer(type === 2 ? 6 : 7, image.length), ...digest];
   const command = Uint8Array.from(message(1, [...integer(1, 1), ...message(2, metadata)]));
   return {command, image};
+}
+
+// OTAFIX publishes a combined Legacy ZIP. Secure self-update may send only
+// the exact padded bootloader. Never transmit the bundled SoftDevice.
+export function prepareSecureBootloader(pkg, info) {
+  const target = secureBleTarget(info);
+  if (!target || !/^[a-f0-9]{64}$/.test(info.sha256) || pkg?.sha256 !== info.sha256 ||
+      pkg.architecture !== 'nrf52' || pkg.kind !== 'softdevice_bootloader' || pkg.mode !== 3 ||
+      !pkg.sdSize || pkg.blSize !== 0xa000 || pkg.sdSize + pkg.blSize !== pkg.payload.length) {
+    fail('Expected the verified OTAFIX bootloader ZIP for this board.');
+  }
+  const image = Uint8Array.from(pkg.payload.subarray(pkg.sdSize));
+  const bytes = new DataView(image.buffer, image.byteOffset, image.length);
+  const read = offset => bytes.getUint32(offset, true);
+  const m = image.length - 76, ext = m + 44, version = read(ext + 12);
+  const name = new TextEncoder().encode(target.deviceName);
+  const release = [version >>> 24, version >>> 16 & 255, version >>> 8 & 255].join('.');
+  const sp = read(0), reset = read(4);
+  if (sp <= 0x20000000 || sp > 0x20040000 || sp % 8 || !(reset & 1) || reset < 0xf4000 || reset >= 0xfe000 ||
+      read(m) !== 0x464d4c42 || read(m + 4) !== 0x31435243 || read(m + 8) !== 0x002c0001 ||
+      read(m + 12) !== 0xf4000 || read(m + 16) !== image.length || !read(m + 20) ||
+      name.length > 15 || !image.subarray(m + 24, m + 40).every((v, i) => v === (name[i] ?? 0)) ||
+      read(ext) !== 0x324d4c42 || read(ext + 4) !== 0x54464f53 || read(ext + 8) !== 0x00200002 ||
+      release !== info.version || (version & 255) !== 255 ||
+      read(ext + 16) !== (target.fwid << 16 | 140) || read(ext + 20) !== target.base ||
+      read(ext + 24) !== 1 || read(ext + 28) !== 0) {
+    fail('The bootloader does not match this board, stable release or Bluetooth stack.');
+  }
+  const checksum = read(m + 40);
+  bytes.setUint32(m + 40, 0, true);
+  if (crc32(image) !== checksum) fail('The bootloader image checksum failed.');
+  bytes.setUint32(m + 40, checksum, true);
+  return {...securePacket(image, target, version, 2), component: 'bootloader'};
 }

@@ -31,6 +31,10 @@
           <button id="reconnect-wireless" class="secondary" type="button" data-lock hidden>Reconnect &amp; verify</button>
           <button id="dismiss-wireless" class="secondary" type="button" data-lock hidden>Done</button>
         </div>
+        <div id="quick-bootloader" class="inline-actions" hidden>
+          <button type="button" id="quick-bootloader-update" class="secondary" data-lock aria-describedby="quick-bootloader-version">Update bootloader</button>
+          <span id="quick-bootloader-version" class="muted"></span>
+        </div>
         <details id="wireless-restore" hidden>
           <summary>Restore settings backup</summary>
           <fieldset id="wireless-restore-sections" data-lock>
@@ -122,6 +126,7 @@
         <fieldset>
           <legend>iPhone and iPad</legend>
           <p>Use a supported nRF52 radio with the standard <strong>OTAFIX 2.4.13 or later</strong> bootloader. It must accept unsigned application updates over Nordic Secure DFU (FE59).</p>
+          <p><strong>Update bootloader</strong> appears separately when a newer release matches your radio. OTAFIX 2.4.15 and earlier need USB for this step in the web flasher.</p>
           <ol>
             <li>Disconnect the radio in the MeshCore app or any other app using it. Leave Bluetooth on and keep the pairing.</li>
             <li>Open this page in Bluefy and tap <strong>Connect via Bluetooth</strong>. Select your running radio.</li>

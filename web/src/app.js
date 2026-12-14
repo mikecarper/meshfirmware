@@ -12,7 +12,7 @@ import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions,
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
 import { chooseSecureDfuDevice, uploadSecureDfu } from './secure-ble-dfu.js';
-import { prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
+import { prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
 import { ripplePayload, addRippleSdFiles, rippleSavedFilesZip, restoreRippleIdentity, wadameshIdentityImport } from './ripple-backup.js';
@@ -1220,6 +1220,7 @@ function confirmationActionLabel(action,pkg=null,plan=null) {
     'USE NRF DFU PORT':'Use this DFU port',
     'FLASH':'Flash firmware',
     'FLASH BLUETOOTH':'Install over Bluetooth',
+    'BLUETOOTH BOOTLOADER':'Back up & start DFU',
     'UPDATE IN PLACE':'Update in place',
     'WIPE WITHOUT BACKUP':'Erase & flash without backup',
     'CONTINUE WITHOUT BACKUP':'Continue without backup',
@@ -1287,7 +1288,7 @@ function choose(title,detail,buttons,{backupJson=null,backupDetails=''}={}) {
   coverage.hidden=!!backupJson||!backupDetails;
   coverage.textContent=coverage.hidden?'':backupDetails;
   const primary=buttons.some(([id])=>id==='save')?'save':'continue';
-  const form=$('question-actions'),actions=buttons.map(([value,label])=>{const button=document.createElement('button');button.value=value;button.textContent=label;button.className=value===primary?'primary':'secondary';return button;});form.replaceChildren(...actions);
+  const form=$('question-actions'),actions=buttons.map(([value,label,onClick])=>{const button=document.createElement('button');button.value=value;button.textContent=label;button.className=value===primary?'primary':'secondary';if(onClick)button.onclick=onClick;return button;});form.replaceChildren(...actions);
   const dialog=$('question-dialog');dialog.returnValue='cancel';dialog.showModal();state.nextDialogAction=['save','continue','skip','later','prepare'].map(value=>actions.find(button=>button.value===value)).find(Boolean)||null;updateNextAction();return new Promise(resolve=>dialog.addEventListener('close',()=>{state.nextDialogAction=null;state.backupTextGeneration++;$('question-backup-json').value='';$('question-backup-json-view').hidden=true;$('question-backup-summary').textContent='';$('question-backup-summary').hidden=true;$('question-backup-title').hidden=true;$('question-title').hidden=false;coverage.hidden=true;coverage.textContent='';updateNextAction();resolve(dialog.returnValue);},{once:true}));
 }
 function persistFlow(field,key) { if(state[field])localStorage.setItem(key,JSON.stringify(state[field]));else localStorage.removeItem(key); }
@@ -1462,6 +1463,7 @@ function updateWirelessControls(){
   $('dismiss-wireless').classList.toggle('primary',result);
   $('dismiss-wireless').classList.toggle('secondary',!result);
   $('dismiss-wireless').textContent=result?'Done':'Discard prepared update';
+  syncQuickBootloader();
   syncWirelessRestore();
   return summarizesBluetooth;
 }
@@ -1899,6 +1901,10 @@ async function connectBluetoothRadio({verification=false}={}){
     const sameRadio=device.publicKey&&previous?.link.device.id===selected.id&&previous?.device.publicKey===device.publicKey;
     state.bluetooth={link,device,backup:sameRadio?previous.backup:null,
       appConfigChannels:sameRadio?previous.appConfigChannels:undefined};
+    if (bluetoothNrfCompanion(device) && device.protocol >= 14) {
+      device.bootloaderVersion=await readCompanionBootloader(link);
+      if(!link.connected)throw link.error||new Error('The radio disconnected while checking its bootloader.');
+    }
     if (bluetoothNrfCompanion(device) && canReadBootSlots(device, 'nrf52')) {
       await probeBootSlots(link, device);
       if (!link.connected) throw link.error || new Error('The radio disconnected while reading its firmware slots.');
@@ -1912,6 +1918,13 @@ async function connectBluetoothRadio({verification=false}={}){
     }
     if(!verification&&!state.port&&(!hardware||!$('artifact').value))$('firmware-choices').open=true;
     const summarized=bluetoothStatus(state.bluetooth);
+    if(previous?.expectedBootloader && previous.device.publicKey===device.publicKey && previous.device.model===device.model){
+      const check=assessBootloaderVersion(device.bootloaderVersion,previous.expectedBootloader);
+      notice(check.status==='current'?`Bootloader verified · OTAFIX ${check.installedVersion}.`:
+        check.installedVersion?`The radio reports bootloader ${check.installedVersion}. Expected OTAFIX ${previous.expectedBootloader}.`:
+        'The radio reconnected but did not report its bootloader version.',check.status!=='current');
+      return state.bluetooth;
+    }
     notice(summarized?'':bluetoothNrfCompanion(device)?'Bluetooth Companion identified. Select its application under Update for Bluetooth installation options.'
       :wifiCompanionHardware(hardware)&&device.role==='companion'?'Bluetooth Companion identified. Select its Keymind Full Companion build to prepare a Wi-Fi update.'
       :'Bluetooth radio identified. Firmware installation uses the USB bootloader.');
@@ -2571,8 +2584,8 @@ async function readApplication(link,{verification=null,reportOnly=false,expected
   if(!isMeshtastic(device)&&device.architecture==='nrf52'&&!dfuIds.has(portId(port))&&!$('already-bootloader').checked){
     try{
       const command='get bootloader.ver';
-      const reply=device.role==='common-cli'?await link.command(command,350):device.role==='companion'&&device.protocol>=14?await new MeshCore(link,{timeoutMs:700}).cli(command):null;
-      device.bootloaderVersion=reply===null?null:cleanCliReply(reply,command);
+      if(device.role==='common-cli')device.bootloaderVersion=cleanCliReply(await link.command(command,350),command);
+      else if(device.role==='companion'&&device.protocol>=14)device.bootloaderVersion=await readCompanionBootloader(link);
     }catch{/* Optional read-only version reporting must never block application updates. */}
     if(state.port!==port||state.generation!==generation)fail('Selected port changed or disconnected while checking the bootloader. Re-select and detect again.');
     // Only CommonCLI exposes this optional read-only status. Version alone
@@ -4299,6 +4312,11 @@ function showBootloaderTools(board){
   const detectedRole=device?.catalogRole||device?.role;
   return (!role||/^companion/i.test(role))&&(!detectedRole||detectedRole==='bootloader'||/^companion/i.test(detectedRole));
 }
+async function readCompanionBootloader(link){
+  const command='get bootloader.ver';
+  try{return cleanCliReply(await new MeshCore(link,{timeoutMs:700}).cli(command),command);}
+  catch{return null;} // Version reporting is optional, including over Bluetooth.
+}
 function bootloaderUpdateContext(){
   const board=bootloaderItem(),device=state.device,info=board?.bootloaderInfo;
   if(!showBootloaderTools()||!state.port||isNonMeshCore(device)||device?.architecture!=='nrf52'||!info||board.architecture!=='nrf52'||dfuIds.has(portId(state.port))||$('already-bootloader').checked)return null;
@@ -4358,6 +4376,103 @@ function updateBootloaderBackupPanel(){
   $('bootloader-backup-status').textContent=
     (state.bootloaderBackupInMemory?'Keep this page open to retain the settings backup. ':'Settings backup saved in this browser tab. ')+next[backup.phase];
 }
+function quickBootloaderContext(){
+  if($('wireless-update').hidden||$('update-firmware').hidden||state.wirelessDraft||state.bootloaderBackup||state.flashProgress)return null;
+  if(state.port){
+    if(!useUsbUpdateButton())return null;
+    const context=bootloaderUpdateContext();
+    return canPrepareBootloaderUpdate(context)&&bootloaderShortcut(context).application?context:null;
+  }
+  const session=state.bluetooth,board=bluetoothUpdateItem();
+  if(!board||board!==selectedSecureBleItem()||board!==bootloaderItem()||!session.device.publicKey)return null;
+  const info=board.bootloaderInfo,assessment=assessBootloaderVersion(session.device.bootloaderVersion,info.version);
+  if(!assessment.offerUpdate)return null;
+  // FE59 through 2.4.15 understands application objects only. Do not reboot
+  // those devices into a DFU session that cannot perform this operation.
+  const stable=assessment.status==='older'&&/OTAFIX\d+\.\d+\.\d+$/i.test(assessment.reported);
+  const secure=stable&&assessBootloaderVersion(assessment.reported,'2.4.15').status==='newer';
+  return {session,board,info,assessment,secure};
+}
+function syncQuickBootloader(){
+  const context=quickBootloaderContext();
+  $('quick-bootloader').hidden=!context;
+  $('quick-bootloader-update').disabled=state.busy||!context;
+  if(!context)return;
+  const {info,assessment,session,secure}=context;
+  $('quick-bootloader-version').textContent=`${assessment.installedVersion} → OTAFIX ${info.version}${session&&!secure?' · USB required for this flasher':''}`;
+}
+
+// Keep the picker inside the click handler. Bluefy requires a fresh user
+// gesture after the Companion disconnects and the DFU service appears.
+async function selectBootloaderForUpdate(info,requested){
+  let message=requested?'Wait for the radio to restart.':bluetoothDfuInstruction(info);
+  for(;;){
+    let picker;
+    const select=()=>{
+      picker=chooseSecureDfuDevice(navigator.bluetooth).then(device=>({device}),error=>({error}));
+    };
+    const answer=await choose('Install OTAFIX '+info.version+' on the same radio?',message,
+      [['cancel','Cancel'],['continue','Select '+info.deviceName,select]]);
+    if(answer!=='continue'||!picker)return null;
+    const {device,error}=await picker;
+    if(error&&!['NotFoundError','AbortError'].includes(error.name)&&String(error.message??error)!=='2')throw error;
+    if(device?.name===info.deviceName)return device;
+    message=device?'That bootloader belongs to a different board.':'No bootloader selected. Check that the radio is in Bluetooth DFU mode.';
+  }
+}
+async function updateBluetoothBootloader(context){
+  const {session,board,info,assessment,secure}=context;
+  if(!secure){
+    await choose('Use USB for this bootloader update',
+      'This bootloader cannot update itself through Bluefy. Open this page in Chrome or Edge on a computer, connect the radio by USB and choose Update bootloader. You can still update the application over Bluetooth.',
+      [['continue','Got it']]);
+    return;
+  }
+  const assertCurrent=()=>{
+    const current=quickBootloaderContext();
+    if(!current?.secure||current.session!==session||current.board!==board||current.info!==info)
+      fail('The radio or firmware selection changed. Reconnect and check the bootloader again.');
+  };
+  progress(0,'Checking the bootloader download…');
+  const bytes=await boundedFetch(info.url,{expectedSha256:info.sha256});
+  if(bytes.length!==info.size)fail('The bootloader download has the wrong size.');
+  const pkg=inspectFirmware(new URL(info.url).pathname.split('/').pop(),bytes);
+  const packet=prepareSecureBootloader(pkg,info);
+  assertCurrent();
+  if(!await confirm('Update the bootloader over Bluetooth?',
+      `${board.hardware}\nOTAFIX ${assessment.installedVersion} → ${info.version}\nOnly the bootloader will be replaced. Your settings backup will download first.`,
+      'Keep the radio powered until it restarts. An interrupted installation can require hardware recovery.',
+      'BLUETOOTH BOOTLOADER',{detailLines:true,primaryAction:true}))return;
+  assertCurrent();
+  const backup=await captureBluetoothBackup({downloadFile:false});
+  assertCurrent();
+  if(verifyBackup(backup.archive).publicKey!==session.device.publicKey)fail('The backup belongs to a different radio.');
+  session.backup=backup;
+  session.pendingBackup=null;
+  await downloadBluetoothSettingsBackup(backup,assertCurrent);
+  assertCurrent();
+  progress(0,'Starting Bluetooth update mode…');
+  const requested=await requestBluetoothDfu(session);
+  const device=await selectBootloaderForUpdate(info,requested);
+  if(!device){progress(0,'Bootloader update cancelled.');return;}
+  if(state.port||state.bluetooth!==session||bootloaderItem()!==board||selectedSecureBleItem()!==board)
+    fail('The radio or firmware selection changed. No bootloader was sent.');
+  await withFlashProgress('OTAFIX '+info.version,'Connecting to the Bluetooth bootloader…',async recordBytes=>{
+    $('flash-progress-title').textContent='Updating bootloader';
+    $('flash-progress-warning').textContent='Keep this page open and the radio powered until it restarts.';
+    await uploadSecureDfu(device,{...packet,onProgress:progress,onBytesConfirmed:recordBytes});
+  },{completionAdvice:'Bootloader received. Keep power connected through restart, then reconnect to check the installed version.',
+    failureAdvice:'Reconnect to the running radio to check its bootloader. Use USB if the bootloader cannot accept this update.'});
+  session.expectedBootloader=info.version;
+  if(state.flashResult)state.flashResult.wireless=true;
+  notice('Bootloader transfer complete. Reconnect after the radio restarts to check its version.');
+}
+$('quick-bootloader-update').onclick=()=>{
+  const context=quickBootloaderContext();
+  if(!context||state.busy)return;
+  if(!context.session)return $('prepare-bootloader-update').onclick();
+  return operation(()=>updateBluetoothBootloader(context),{scrollNextStep:false,resumeWorkflow:false});
+};
 function updateBootloaderOffer(){
   updateBootloaderBackupPanel();
   const context=bootloaderUpdateContext(),panel=$('nrf-bootloader-offer'),button=$('prepare-bootloader-update');
@@ -4374,6 +4489,7 @@ function updateBootloaderOffer(){
   $('nrf-bootloader-status').textContent=message;
   const canOffer=canPrepareBootloaderUpdate(context);
   const {application,reason,switchToBinary}=bootloaderShortcut(context);
+  if(canOffer&&application&&quickBootloaderContext()){panel.hidden=true;return;}
   button.hidden=!canOffer;button.disabled=state.busy||!canOffer||!application;
   $('nrf-bootloader-warning').hidden=!canOffer;
   $('nrf-bootloader-warning').textContent=reason||(switchToBinary?'Switches Companion USB to binary mode and turns off USB logging to back up settings before DFU. ':'Backs up settings before entering DFU. ')+
