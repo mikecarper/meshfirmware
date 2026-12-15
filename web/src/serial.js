@@ -164,20 +164,27 @@ export function readNrfDfuInfo(link) {
 
 async function readDfuQuery(link, query, parse) {
   const pending = [];
-  let budget = 256;
+  const byteLimit = 256;
+  let budget = byteLimit;
   try {
     await link.port.setSignals({dataTerminalReady:true, requestToSend:false});
     if (link.buffer) link.buffer.length = 0;
-    await link.write(query);
-    const deadline = performance.now() + 500;
-    for (let remaining = 500; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {
-      const bytes = await link.read(remaining, budget);
-      if (!bytes.length || bytes.length > budget) break;
-      budget -= bytes.length;
-      for (const frame of slipFrames(pending, bytes)) {
-        const report = parse(frame);
-        if (report !== null) return report;
+    // USB can enumerate before the BLE handoff finishes. Retry a silent
+    // read-only query once, never a partial reply or a startup command.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await link.write(query);
+      const deadline = performance.now() + 500;
+      for (let remaining = 500; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {
+        const bytes = await link.read(remaining, budget);
+        if (!bytes.length) break;
+        if (bytes.length > budget) return null;
+        budget -= bytes.length;
+        for (const frame of slipFrames(pending, bytes)) {
+          const report = parse(frame);
+          if (report !== null) return report;
+        }
       }
+      if (budget !== byteLimit) break;
     }
   } catch {
     // A port can disappear while enumerating. Only a complete reply proves support.

@@ -80,15 +80,28 @@ test('silence, an echo, readiness, a transport ACK and malformed frames cannot a
     slipEncode([0x47, 0x0d, 0, 0xac, 7]), [0xc0, 0xdb, 0xcc, 0xc0],
   ];
   for (const chunks of [[], invalid, [capabilityFrame(0x47).slice(1)], [capabilityFrame(0x47).slice(0,-1)]]) {
+    const expectedWrites = chunks.length ? 1 : 2;
     const link = probeLink(chunks);
     link.buffer.push(...capabilityFrame(0x47));
     assert.equal(await readNrfBootCapabilities(link), null);
     assert.deepEqual(link.buffer, []);
-    assert.equal(link.packets.length, 1);
+    assert.equal(link.packets.length, expectedWrites);
     assert.ok(link.reads.every(({timeout}) => timeout > 0 && timeout <= 500));
   }
   const link = probeLink([[0xc0, 0xdb, 0xcc, ...capabilityFrame(0x43)]]);
   assert.deepEqual(await readNrfBootCapabilities(link), {current:true, slots:true, button:false});
+});
+
+test('USB status reads tolerate a silent first request after Bluetooth handoff', async () => {
+  const link = probeLink([[], capabilityFrame(0x43)]);
+  assert.deepEqual(await readNrfBootCapabilities(link), {current:true, slots:true, button:false});
+  assert.deepEqual(link.packets, Array(2).fill([0xc0, 0x2b, 13, 0, 0xc8, 0xc0]));
+
+  const handoff = probeLink([[], slipEncode([0x50,0x8d,1,0x22, 1,0x79,1,0, 0,0xe0,10,0, 255,16,4,2,
+    1,8,1,1, 0,0,0,0, 0,0,0,0])]);
+  const report = await readNrfDfuInfo(handoff);
+  assert.match(report.diagnostics, /no Bluetooth update progress for 60 seconds/);
+  assert.deepEqual(handoff.packets, Array(2).fill([0xc0, 0x2c, 13, 0, 0xc7, 0xc0]));
 });
 
 test('capability discovery caps total bytes and fails closed when USB disconnects', async () => {

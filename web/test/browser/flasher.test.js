@@ -1210,7 +1210,7 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
       await advanced.locator(':scope > summary').click();
     }
     await page.waitForFunction(() => window.dfuFixture.closed && !document.getElementById('select-port').disabled);
-    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), [[0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]]);
+    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), Array(mask === null ? 2 : 1).fill([0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]));
   }
   for (const mask of [1, 3, 7]) {
     await connect(mask);
