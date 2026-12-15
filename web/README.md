@@ -71,6 +71,19 @@ and the last failed USB step recorded in the tab. Copy it for troubleshooting.
 The report excludes device names, keys, radio settings and console output.
 If a USB port is selected, the report describes that port.
 
+### Recover an nRF52 radio in DFU mode
+
+Open **Advanced options & troubleshooting**. Use **Bluetooth DFU recovery &
+diagnostics > Read diagnostics** and select the radio's DFU name. If Bluetooth
+is unavailable, choose the radio's USB DFU port, then **Start firmware from USB
+DFU > Read USB diagnostics**. A compatible OTAFIX bootloader reports the last
+failure and the available firmware. Older versions may have fewer controls.
+
+**Start current firmware** exits idle DFU without a new upload. A saved slot
+button asks the bootloader to verify and install that copy. Keep power connected
+and reconnect to confirm startup. If the radio reports low voltage, connect
+stable power and restart it before updating.
+
 ### Bluetooth connection
 
 In desktop Chrome or Edge, choose **Connect via Bluetooth**, select the radio,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {zipSync} from 'fflate';
-import {bootNrfApplication,flashNrf,readNrfBootCapabilities,slipDecode,slipEncode} from '../src/serial.js';
+import {bootNrfApplication,flashNrf,readNrfBootCapabilities,readNrfDfuInfo,slipDecode,slipEncode} from '../src/serial.js';
 import {crc16,nrfPackage} from '../src/firmware.js';
 
 test('boot existing application sends only the guarded sequence-zero OTAFIX request',async()=>{
@@ -120,4 +120,17 @@ test('a late capability response ahead of a transfer ACK does not interrupt flas
   };
   await flashNrf(link, pkg, () => {}, {delay:async () => {}});
   assert.deepEqual(commands, [3, 1, 4, 5]);
+});
+
+test('USB recovery shares the BLE report and handles fragmented, escaped serial data', async()=>{
+  const wire=slipEncode([0x50,0x8d,1,0x22, 1,0x7d,1,0, 0,0,10,0, 1,16,4,2,
+    1,4,2,10, 0xdb,0xc0,0,0, 0,0,10,0]);
+  const link=probeLink([wire.slice(0,22),wire.slice(22)]);
+  const report=await readNrfDfuInfo(link);
+  assert.deepEqual(report.info.available,['current','B']);
+  assert.match(report.diagnostics,/Secure BLE · receiving firmware · 49371 of 655360/);
+  assert.deepEqual(link.packets,[[0xc0,0x2c,13,0,0xc7,0xc0]]);
+  for(const bad of [[],wire.slice(1),capabilityFrame(0x43),wire.map((v,i)=>i===5?2:v)]) {
+    assert.equal(await readNrfDfuInfo(probeLink([bad])),null);
+  }
 });

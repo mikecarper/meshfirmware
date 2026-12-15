@@ -1,16 +1,12 @@
 import { crc32 } from './firmware.js';
+import { diagnosticText, lastFailure, recoveryInfo } from './dfu-recovery.js';
 
 const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
 const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
-const otafixStatus = 0xd0, otafixDetail = 0xd1;
-const lastFailure = {
-  2: 'DFU timed out', 3: 'image rejected', 4: 'Bluetooth connection lost',
-  5: 'Bluetooth failed to start', 6: 'insufficient space', 7: 'checksum failed',
-  8: 'no Bluetooth update progress for 60 seconds',
-};
+const otafixStatus = 0xd0, otafixDetail = 0xd1, otafixInfo = 0xd2, otafixBoot = 0xd3;
 const standardPacketSize = 20, fastPacketSize = 180, receiptInterval = 8, timeoutMs = 30000;
 const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
 const timeoutCode = 'BLE_DFU_TIMEOUT', fastPacketCode = 'BLE_DFU_FAST_PACKET_UNAVAILABLE';
@@ -46,7 +42,7 @@ class SecureDfuLink {
       if (value?.byteLength < 3 || value?.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
       // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
-      if ((op === otafixStatus || op === otafixDetail) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
+      if ((op === otafixStatus || op === otafixDetail || op === otafixInfo) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
         return this.pending.resolve(null);
       }
       // OTAFIX uses 0x60/0x08/0x08 for a rejected packet write, which has
@@ -217,25 +213,39 @@ async function readStatus(link) {
 
 // Standalone diagnostics only subscribe to the control point. Never select,
 // create or execute an object on a radio that may have a resumable update.
-export async function readDfuDiagnostics(device) {
+async function readRecoveryInfo(link) {
+  const reply = await link.request([otafixInfo], 15);
+  return reply && recoveryInfo(reply, 3);
+}
+
+export async function readDfuRecovery(device) {
   const link = new SecureDfuLink(device);
   try {
     await link.open({ diagnosticsOnly: true });
     const status = await readStatus(link);
-    if (!status) return 'This bootloader does not support Bluetooth diagnostics.';
-    if (!status.reason) return 'No DFU failure recorded.';
-    const reason = lastFailure[status.reason] || 'DFU error ' + status.reason;
-    const detail = await link.request([otafixDetail], 15);
-    if (!detail) return reason + '.';
-    const transport = ['', 'Bluetooth', 'Secure BLE', 'Legacy BLE', 'USB'][detail.getUint8(5)];
-    const phase = { 0: '', 1: 'connected', 9: 'preparing flash', 10: 'receiving firmware',
-      11: 'verifying firmware', 12: 'restarting', 13: 'saved' }[detail.getUint8(6)];
-    const received = detail.getUint32(7, true), total = detail.getUint32(11, true);
-    if (detail.getUint8(3) !== 1 || detail.getUint8(4) !== status.reason ||
-        transport === undefined || phase === undefined || received > total || total > 1048576) {
-      throw new Error('Invalid DFU diagnostic record. Reconnect and try again.');
+    if (!status) return {diagnostics: 'This bootloader does not support Bluetooth diagnostics.'};
+    let diagnostics = 'No DFU failure recorded.';
+    if (status.reason) {
+      const detail = await link.request([otafixDetail], 15);
+      diagnostics = detail ? diagnosticText(detail, 3, status.reason)
+        : (lastFailure[status.reason] || 'DFU error ' + status.reason) + '.';
+      if (!detail) return {diagnostics};
     }
-    return [reason, transport, phase, total && (received + ' of ' + total + ' bytes received')].filter(Boolean).join(' · ') + '.';
+    return {diagnostics, info: await readRecoveryInfo(link)};
+  } finally {
+    link.close();
+  }
+}
+
+export async function bootBluetoothApplication(device, slot) {
+  const target = ['current', 'A', 'B'].indexOf(slot);
+  if (target < 0) throw new Error('Choose current firmware or a saved slot.');
+  const link = new SecureDfuLink(device);
+  try {
+    await link.open({ diagnosticsOnly: true });
+    const info = await readRecoveryInfo(link);
+    if (!info?.available.includes(slot)) throw new Error('Firmware unavailable or DFU busy. Read diagnostics again.');
+    await link.request([otafixBoot, 1, target, 0xa5], 3, {final: true, waitMs: 5000});
   } finally {
     link.close();
   }

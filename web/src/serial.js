@@ -1,3 +1,4 @@
+import { diagnosticText, recoveryInfo } from './dfu-recovery.js';
 import { fail, sleep, words, crc16, hash, nrfMetadataHash } from './firmware.js';
 import {chooseConnection} from './connection-choice.js';
 import {nrfApplicationUsbIds} from './nrf-usb-ids.js';
@@ -145,22 +146,37 @@ function bootCapabilityMask(frame) {
   // Saved slots require app startup; the shortcut requires saved slots.
   return [0x40, 0x41, 0x43, 0x47].includes(flags) ? flags & 7 : null;
 }
-export async function readNrfBootCapabilities(link) {
+export function readNrfBootCapabilities(link) {
+  return readDfuQuery(link, dfuBootCapabilityQuery, frame => {
+    const mask = bootCapabilityMask(frame);
+    return mask === null ? null : {current:Boolean(mask & 1), slots:Boolean(mask & 2), button:Boolean(mask & 4)};
+  });
+}
+
+export function readNrfDfuInfo(link) {
+  return readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), frame => {
+    const decoded = slipDecode(frame);
+    if (decoded.length !== 28 || ![0x50, 0x8d, 1, 0x22].every((v, i) => decoded[i] === v)) return null;
+    const view = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+    return {info: recoveryInfo(view, 4), diagnostics: diagnosticText(view, 16, decoded[17])};
+  });
+}
+
+async function readDfuQuery(link, query, parse) {
   const pending = [];
   let budget = 256;
   try {
     await link.port.setSignals({dataTerminalReady:true, requestToSend:false});
     if (link.buffer) link.buffer.length = 0;
-    await link.write(dfuBootCapabilityQuery);
+    await link.write(query);
     const deadline = performance.now() + 500;
     for (let remaining = 500; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {
       const bytes = await link.read(remaining, budget);
       if (!bytes.length || bytes.length > budget) break;
       budget -= bytes.length;
       for (const frame of slipFrames(pending, bytes)) {
-        // No byte in a valid capability header requires a SLIP escape.
-        const mask = bootCapabilityMask(frame);
-        if (mask !== null) return {current:Boolean(mask & 1), slots:Boolean(mask & 2), button:Boolean(mask & 4)};
+        const report = parse(frame);
+        if (report !== null) return report;
       }
     }
   } catch {

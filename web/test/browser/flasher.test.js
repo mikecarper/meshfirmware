@@ -180,6 +180,8 @@ for (const [mode,title] of [
       const object=objects[selected];
       if(op===0xd0)notify(op,1,1|(4<<8)|(40960<<16));
       else if(op===0xd1)notify(op,1,0x0a020401,228123,710296);
+      else if(op===0xd2)notify(op,1,0x00017501,655360,0x02041001);
+      else if(op===0xd3){result.boot=[...bytes];notify(op,1);radio.gatt.disconnect();}
       else if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
       else if(op===3)notify(op,1,object.offset,object.crc);
       else{
@@ -305,6 +307,12 @@ for (const [mode,title] of [
     assert.equal(result.chooser,1);
     assert.equal(result.connections,1);
     assert.equal(result.activated,false);
+    assert.ok(await page.locator('#ble-boot-current').isVisible());
+    assert.ok(await page.locator('#ble-boot-A').isHidden());
+    await page.locator('#ble-boot-B').click();
+    await page.locator('#dfu-diagnostics-status').getByText(/Start request accepted/).waitFor({timeout:4000});
+    assert.deepEqual(await page.evaluate(()=>window.dfuFixture.boot),[0xd3,1,2,0xa5]);
+    assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),1);
     assert.deepEqual(result.received,[]);
     assert.equal(await page.evaluate(()=>window.companionFixture.chooser),0);
     verifyTraffic();
@@ -1174,6 +1182,10 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
         this.readable = new ReadableStream({start(controller) { receive = controller; }});
         this.writable = new WritableStream({write(bytes) {
           radio.writes.push(Array.from(bytes));
+          if (bytes[1] === 0x2c) {
+            receive.enqueue(Uint8Array.of(0xc0,0x50,0x8d,1,0x22, 1,0x7d,1,0, 0,0,10,0, 1,16,4,2,
+              1,4,2,10, 0,16,0,0, 0,0,10,0, 0xc0));
+          }
           const query = [0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0];
           if (radio.mask !== null && bytes.length === query.length && query.every((byte, i) => bytes[i] === byte)) {
             const flags = 0x40 | radio.mask;
@@ -1210,6 +1222,9 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
     }
     assert.equal(await page.locator('#dfu-boot-button-hint').isVisible(), Boolean(mask & 4));
   }
+  await page.locator('#read-usb-dfu-info').click();
+  await page.locator('#usb-dfu-info').getByText(/Secure BLE · receiving firmware · 4096 of 655360/).waitFor({timeout:4000});
+  assert.ok(await page.locator('#dfu-boot-A').isHidden());
   await page.getByRole('button', {name: 'Start saved slot B'}).click();
   await page.waitForFunction(() => document.getElementById('notice').textContent.includes('Requested saved slot B'));
   const bootPackets = await page.evaluate(() => window.dfuFixture.writes.filter(packet => packet.length > 6));

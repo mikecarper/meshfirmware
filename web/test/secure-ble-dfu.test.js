@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32 } from '../src/firmware.js';
-import { chooseSecureDfuDevice, readDfuDiagnostics, uploadSecureDfu } from '../src/secure-ble-dfu.js';
+import { chooseSecureDfuDevice, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from '../src/secure-ble-dfu.js';
 
 const command = Uint8Array.from({ length: 75 }, (_, n) => n + 1);
 const image = Uint8Array.from({ length: 1300 }, (_, n) => (n * 31) & 255);
@@ -81,6 +81,12 @@ class Radio extends EventTarget {
     } else if (op === 0xd1) {
       if (!this.detail) return this.notification(op, [], 2);
       this.notification(op, this.detail);
+    } else if (op === 0xd2) {
+      this.notification(op, this.info || [], this.info ? 1 : 2);
+    } else if (op === 0xd3) {
+      this.bootRequest = [...bytes];
+      if (!this.dropFinal) this.notification(op, [], this.rejectBoot ? 8 : 1);
+      this.gatt.disconnect();
     } else if (op === 6) {
       this.kind = kind;
       this.notification(op, [kind === 1 ? 256 : this.maximum, ...this.check()]);
@@ -126,8 +132,8 @@ class Radio extends EventTarget {
 test('diagnostic reads preserve a resumable transfer and disconnect without opening the packet characteristic', async () => {
   const radio = new Radio({ diagnosticsOnly: true, olderBrowser: true, reason: 4, dataOffset: 80,
     detail: [0x0a020401, 228123, 710296] });
-  assert.equal(await readDfuDiagnostics(radio), 'Bluetooth connection lost · Secure BLE · receiving firmware · 228123 of 710296 bytes received.');
-  assert.deepEqual(radio.operations, [[0xd0, 0], [0xd1, 0]]);
+  assert.equal((await readDfuRecovery(radio)).diagnostics, 'Bluetooth connection lost · Secure BLE · receiving firmware · 228123 of 710296 bytes received.');
+  assert.deepEqual(radio.operations, [[0xd0, 0], [0xd1, 0], [0xd2, 0]]);
   assert.equal(radio.packetWrites.length, 0);
   assert.equal(radio.data[2].length, 80);
   assert.equal(radio.gatt.connected, false);
@@ -142,13 +148,13 @@ test('diagnostic reads handle empty records, old firmware and malformed replies'
     [{ reason: 7, detail: [0x0b030701, 65536, 65536] }, /checksum failed · Legacy BLE · verifying/],
   ]) {
     const radio = new Radio(options);
-    assert.match(await readDfuDiagnostics(radio), expected);
+    assert.match((await readDfuRecovery(radio)).diagnostics, expected);
     assert.equal(radio.gatt.connected, false);
-    assert.ok(radio.operations.every(([op]) => [0xd0, 0xd1].includes(op)));
+    assert.ok(radio.operations.every(([op]) => [0xd0, 0xd1, 0xd2].includes(op)));
   }
   for (const detail of [[4], [0x0a020402, 0, 0], [0x0a020801, 0, 0], [0x0a020401, 2, 1], [0x0a020401, 0, 0xffffffff]]) {
     const radio = new Radio({ reason: 4, detail });
-    await assert.rejects(readDfuDiagnostics(radio), /Invalid DFU|Unexpected Bluetooth/);
+    await assert.rejects(readDfuRecovery(radio), /Invalid DFU|Unexpected Bluetooth/);
     assert.equal(radio.gatt.connected, false);
   }
 });
@@ -357,4 +363,25 @@ test('timed-out connection is closed even if it finishes late', async t => {
   await Promise.resolve();
   assert.equal(radio.gatt.connected, false);
   assert.equal(radio.operations.length, 0);
+});
+
+test('Bluetooth recovery rechecks an idle target on the same radio and requires acknowledgement', async () => {
+  const info = [0x00037501, 655360, 0x02041001];
+  const radio = new Radio({ diagnosticsOnly:true, info });
+  const report = await readDfuRecovery(radio);
+  assert.deepEqual(report.info.available, ['current','B']);
+  assert.match(report.info.text, /OTAFIX 2.4.16.*Repeated startup failures.*655360/);
+  await assert.rejects(bootBluetoothApplication(radio, 'A'), /unavailable/);
+  assert.equal(radio.bootRequest, undefined);
+  await bootBluetoothApplication(radio, 'B');
+  assert.deepEqual(radio.bootRequest, [0xd3,1,2,0xa5]);
+  assert.equal(radio.packetWrites.length, 0);
+  for (const options of [{dropFinal:true}, {rejectBoot:true}]) {
+    await assert.rejects(bootBluetoothApplication(new Radio({info,...options}), 'current'), /disconnected|rejected/);
+  }
+  for (const data of [null, [0x7501, 0, 0], [0x57501, 655360, 0]]) {
+    const busy = new Radio({info:data});
+    await assert.rejects(bootBluetoothApplication(busy, 'B'), /unavailable/);
+    assert.equal(busy.bootRequest, undefined);
+  }
 });

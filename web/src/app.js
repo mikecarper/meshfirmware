@@ -1,7 +1,7 @@
 import './style.css';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
-import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities } from './serial.js';
+import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
@@ -11,7 +11,7 @@ import {espSlotChoices} from './esp-slots.js';
 import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions, isPreviewVersion, latestStableFirmwareVersion } from './catalog.js';
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
-import { chooseSecureDfuDevice, readDfuDiagnostics, uploadSecureDfu } from './secure-ble-dfu.js';
+import { chooseSecureDfuDevice, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from './secure-ble-dfu.js';
 import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
@@ -2860,13 +2860,38 @@ async function checkRadio(){
   $('radio-report-text').value=report;
   $('radio-check-status').textContent='Support report ready.';
 }
+function reportDfuRecovery(report) {
+  return [report.info?.text, report.diagnostics].filter(Boolean).join('. ');
+}
+
+function showBluetoothBootOptions(device, info) {
+  for (const slot of ['current', 'A', 'B']) {
+    const button = $('ble-boot-' + slot);
+    button.hidden = !info?.available.includes(slot);
+    button.onclick = button.hidden ? null : () => operation(async () => {
+      const result = $('dfu-diagnostics-status');
+      showBluetoothBootOptions();
+      result.textContent = 'Checking ' + (device.name || 'the bootloader') + '…';
+      try {
+        await bootBluetoothApplication(device, slot);
+        result.textContent = 'Start request accepted. Keep power connected and reconnect to check startup.';
+      } catch (error) {
+        result.textContent = error.message || 'Start unconfirmed. Read diagnostics again.';
+      }
+    }, {scrollNextStep:false, resumeWorkflow:false});
+  }
+}
+
 $('read-dfu-diagnostics').onclick=()=>operation(async()=>{
+  showBluetoothBootOptions();
   const result=$('dfu-diagnostics-status');
   result.textContent='';
   try {
     const device=await chooseSecureDfuDevice(navigator.bluetooth);
     result.textContent='Reading diagnostics…';
-    result.textContent=await readDfuDiagnostics(device);
+    const report = await readDfuRecovery(device);
+    result.textContent = [device.name, reportDfuRecovery(report)].filter(Boolean).join(' · ');
+    showBluetoothBootOptions(device, report.info);
     log('DFU diagnostics · '+result.textContent);
   } catch(error) {
     result.textContent=error?.name==='NotFoundError'||String(error?.message??error)==='2'
@@ -5737,7 +5762,27 @@ async function discoverDfuBootOptions() {
   }
 }
 
+$('read-usb-dfu-info').onclick = () => operation(async () => {
+  const probe = currentDfuBootProbe();
+  if (!probe?.capabilities?.current || !canRequestDfuBoot()) return;
+  const link = new SerialLink(probe.port);
+  let opened = false;
+  try {
+    await link.open(115200);
+    opened = true;
+    if (currentDfuBootProbe() !== probe || !canRequestDfuBoot()) return;
+    const report = await readNrfDfuInfo(link);
+    if (currentDfuBootProbe() !== probe) return;
+    probe.report = report ? reportDfuRecovery(report) : 'No diagnostic reply. Older bootloaders may only support startup controls.';
+    if (report) probe.capabilities.available = report.info.available;
+    log('USB DFU · ' + probe.report);
+  } finally {
+    if (opened) await link.close();
+  }
+}, {scrollNextStep:false, resumeWorkflow:false});
+
 function supportsDfuBoot(slot, capabilities) {
+  if (capabilities?.available) return capabilities.available.includes(slot);
   return slot === 'current' ? !!capabilities?.current : (slot === 'A' || slot === 'B') && !!capabilities?.slots;
 }
 
@@ -5770,6 +5815,7 @@ function updateDualBootControls() {
   const idle = canRequestDfuBoot(), probe = currentDfuBootProbe();
   const capabilities = idle && probe?.capabilities;
   $('dfu-boot-menu').hidden = !capabilities?.current;
+  $('usb-dfu-info').textContent = probe?.report || '';
   $('dfu-boot-button-hint').hidden = !capabilities?.button;
   for (const slot of ['current', 'A', 'B']) {
     const button = $('dfu-boot-' + slot);

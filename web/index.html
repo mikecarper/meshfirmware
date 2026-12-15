@@ -369,6 +369,8 @@
           <details id="dfu-boot-menu" hidden><summary>Start firmware from USB DFU</summary>
             <p class="hint">Keep the radio powered until the application returns.</p>
             <div class="inline-actions"><button id="dfu-boot-current" type="button" class="secondary" data-lock hidden disabled>Start current firmware</button><button id="dfu-boot-A" type="button" class="secondary" data-lock hidden disabled>Start saved slot A</button><button id="dfu-boot-B" type="button" class="secondary" data-lock hidden disabled>Start saved slot B</button></div>
+            <button id="read-usb-dfu-info" type="button" class="secondary" data-lock>Read USB diagnostics</button>
+            <p id="usb-dfu-info" class="hint" role="status"></p>
             <p id="dfu-boot-button-hint" class="hint" hidden>Four quick taps of the user button in idle DFU also start saved slot B.</p>
           </details>
           <details id="connection-options"><summary>Connection &amp; automatic setup</summary>
@@ -393,10 +395,15 @@
             <p>Choose <strong>Keep settings</strong>, your exact firmware, then <strong>Already entered BOOT mode with buttons</strong>. Select the radio’s current USB port. Factory reset erases identity and settings.</p>
             <a href="https://github.com/mikecarper/meshfirmware/blob/main/ESP32-RECOVERY.md" target="_blank" rel="noopener noreferrer">Full recovery instructions ↗</a>
           </details>
-          <details id="bluetooth-diagnostics"><summary>Bluetooth update diagnostics</summary>
+          <details id="bluetooth-diagnostics"><summary>Bluetooth DFU recovery &amp; diagnostics</summary>
             <p class="hint">Choose the radio in Bluetooth DFU mode to read its last failure. No firmware is sent.</p>
             <button id="read-dfu-diagnostics" class="secondary" type="button" data-lock>Read diagnostics</button>
             <p id="dfu-diagnostics-status" class="hint" role="status"></p>
+            <div class="inline-actions">
+              <button id="ble-boot-current" type="button" class="secondary" hidden data-lock>Start current firmware</button>
+              <button id="ble-boot-A" type="button" class="secondary" hidden data-lock>Start saved slot A</button>
+              <button id="ble-boot-B" type="button" class="secondary" hidden data-lock>Start saved slot B</button>
+            </div>
           </details>
           <details id="radio-check"><summary>Check radio &amp; copy support report</summary>
             <p class="hint">Select a USB port or connect a radio by Bluetooth. The check reads identity and version information without changing settings or flashing.</p>
