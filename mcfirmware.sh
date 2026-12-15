@@ -105,8 +105,44 @@ PY_ESP32_RECOVERY
     python3 -c "$bootstrap" --guided "$@" < /dev/tty
 }
 
+run_nrf52_bootloader_update() {
+    local launcher
+    if ! command -v python3 >/dev/null; then
+        echo "Install Python 3 to use the nRF52 bootloader updater." >&2
+        return 1
+    fi
+    launcher="$(cat <<'PY_OTAFIX_UF2'
+import hashlib, pathlib, runpy, sys, tempfile, urllib.request
+url = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/efbc6dcda139cd21713627a1c9c8f473fab24b0d/tools/otafix_uf2.py'
+digest = 'd49123f8de6c10edb541124a2036f13e91bff7c7fa4fd262c4cc8815ff6c8fde'
+local = pathlib.Path(sys.argv.pop(1))
+try:
+    if local.is_file():
+        data = local.read_bytes()
+    else:
+        print('Downloading the verified OTAFIX updater...')
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read(131073)
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit('OTAFIX updater checksum mismatch. No drive was opened.')
+    with tempfile.TemporaryDirectory(prefix='mesh-uf2-') as folder:
+        script = pathlib.Path(folder) / 'otafix_uf2.py'
+        script.write_bytes(data)
+        runpy.run_path(str(script), run_name='__main__')
+except OSError as error:
+    sys.exit('Could not load the OTAFIX updater: ' + str(error))
+PY_OTAFIX_UF2
+)"
+    python3 -I -u -c "$launcher" "$PWD_SCRIPT/tools/otafix_uf2.py" "$@"
+}
+
 esp32_recovery_early_menu() {
     local choice status
+    if [[ "${1:-}" == --update-bootloader ]]; then
+        shift
+        if run_nrf52_bootloader_update "$@"; then status=0; else status=$?; fi
+        exit "$status"
+    fi
     if [[ "${1:-}" == --recover-esp32 || "${1:-}" == --recover-station ]]; then
         local legacy="${1:-}"
         shift
@@ -115,7 +151,7 @@ esp32_recovery_early_menu() {
         exit "$status"
     fi
     while true; do
-        printf '\nMesh firmware updater\n1) Install/update firmware (default)\n2) Recover boot-looping ESP32\n'
+        printf '\nMesh firmware updater\n1) Install/update firmware (default)\n2) Recover boot-looping ESP32\n3) Update nRF52 bootloader (USB UF2)\n'
         read -r -p 'Choice [1]: ' choice < /dev/tty || return 1
         case "$choice" in
             ''|1) return 0 ;;
@@ -123,7 +159,11 @@ esp32_recovery_early_menu() {
                 if run_esp32_recovery; then status=0; else status=$?; fi
                 exit "$status"
                 ;;
-            *) echo 'Choose 1 or 2.' ;;
+            3)
+                if run_nrf52_bootloader_update < /dev/tty; then status=0; else status=$?; fi
+                exit "$status"
+                ;;
+            *) echo 'Choose 1, 2 or 3.' ;;
         esac
     done
 }

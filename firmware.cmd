@@ -8831,9 +8831,57 @@ except (Exception, KeyboardInterrupt) as error:
     return $status
 }
 
+function Invoke-Nrf52BootloaderUpdate {
+    # Keep stdin and stdout attached to the terminal for drive confirmation.
+    $exe = (Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if ($exe) {
+        $null = & $exe --version 2>$null
+        if ($LASTEXITCODE -ne 0) { $exe = $null }
+    }
+    if (-not $exe) {
+        $exe = Join-Path $PORTABLE_PYTHON_DIR 'python\python.exe'
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            $FIRMWARE_ROOT = Join-Path $ScriptPath 'meshcore-dev_MeshCore'
+            GetPortablePython
+        }
+    }
+    $launcher = @'
+import hashlib, pathlib, runpy, sys, tempfile, urllib.request
+url = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/efbc6dcda139cd21713627a1c9c8f473fab24b0d/tools/otafix_uf2.py'
+digest = 'd49123f8de6c10edb541124a2036f13e91bff7c7fa4fd262c4cc8815ff6c8fde'
+local = pathlib.Path(sys.argv.pop(1))
+try:
+    if local.is_file():
+        data = local.read_bytes()
+    else:
+        print('Downloading the verified OTAFIX updater...')
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read(131073)
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit('OTAFIX updater checksum mismatch. No drive was opened.')
+    with tempfile.TemporaryDirectory(prefix='mesh-uf2-') as folder:
+        script = pathlib.Path(folder) / 'otafix_uf2.py'
+        script.write_bytes(data)
+        runpy.run_path(str(script), run_name='__main__')
+except OSError as error:
+    sys.exit('Could not load the OTAFIX updater: ' + str(error))
+'@
+    $helper = Join-Path $ScriptPath 'tools\otafix_uf2.py'
+    & $exe -I -u -c $launcher $helper
+    if ($LASTEXITCODE -ne 0) { throw 'The nRF52 bootloader update did not complete.' }
+}
+
 $operation = Prompt-Menu -Title 'Mesh firmware updater' -Options @(
-    'Install/update firmware', 'Recover boot-looping ESP32'
+    'Install/update firmware', 'Recover boot-looping ESP32', 'Update nRF52 bootloader (USB UF2)'
 ) -DefaultIndex 1
+if ($operation.Index -eq 3) {
+    $status = 0
+    try { Invoke-Nrf52BootloaderUpdate }
+    catch { Write-Warning $_; $status = 1 }
+    $scriptOver = $true
+    Read-Host 'Press Enter to exit'
+    exit $status
+}
 if ($operation.Index -eq 2) {
     $recoveryStatus = Invoke-Esp32Recovery
     $scriptOver = $true

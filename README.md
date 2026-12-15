@@ -7,6 +7,29 @@ or [Meshtastic](https://github.com/meshtastic/firmware) firmware over USB.
 (hardware preview; desktop Chrome/Edge, no local helper).
 See [browser features and limits](web/README.md).
 
+## Update an nRF52 bootloader
+
+Choose **3) Update nRF52 bootloader (USB UF2)** in the first menu of
+[firmware.cmd for Windows](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true)
+or [mcfirmware.sh for Linux](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true).
+You can also run `bash mcfirmware.sh --update-bootloader` directly on Linux.
+Add `--check` to check for an update without writing.
+
+1. Back up your settings. Connect the radio by USB and enter UF2 mode, usually
+   by pressing RESET twice. Mount the drive containing `INFO_UF2.TXT` if needed.
+2. If several drives appear, select the one for your radio. Check the detected
+   model, installed version and latest stable OTAFIX version.
+3. Type `UPDATE` to copy the verified bootloader file. Keep power connected
+   through restart. Confirm the installed version with `get bootloader.ver`
+   or reopen `INFO_UF2.TXT` after returning to UF2 mode.
+
+The updater uses Python 3 and checks the USB identity, board, SoftDevice,
+release checksums and embedded bootloader manifest. It skips current or newer
+versions. It supports recognized standard OTAFIX 2.4.12+ USB drives and leaves
+the application and SoftDevice in place. For stock, recovery, serial-only or
+unrecognized loaders, follow the
+[OTAFIX upgrade instructions](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/latest).
+
 ## ESP32 stuck in a boot loop?
 
 If USB keeps disappearing and no write is in progress, hold **BOOT** (or **PRG**),

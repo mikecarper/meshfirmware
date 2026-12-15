@@ -3,9 +3,9 @@ name: Windows flasher regression tests
 on:
   push:
     branches: [main]
-    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', 'tools/otafix_boot_app.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_mcfirmware_otafix_boot_app.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', 'tests/test_otafix_boot_app.py', '.github/workflows/windows-flasher.yml']
+    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', 'tools/otafix_*.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_mcfirmware_otafix_boot_app.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', 'tests/test_otafix_*.py', '.github/workflows/windows-flasher.yml']
   pull_request:
-    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', 'tools/otafix_boot_app.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_mcfirmware_otafix_boot_app.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', 'tests/test_otafix_boot_app.py', '.github/workflows/windows-flasher.yml']
+    paths: ['firmware.cmd', 'mcfirmware.sh', 'tools/meshcore_partition_expansion*', 'tools/generate_partition_helper_manifest.py', 'tools/otafix_*.py', '.gitattributes', 'tests/test_firmware_*.ps1', 'tests/test_mcfirmware_partition*', 'tests/test_mcfirmware_esp32*', 'tests/test_mcfirmware_bluetooth_usb_notice.sh', 'tests/test_mcfirmware_otafix_boot_app.sh', 'tests/test_partition_helper_manifest.py', 'tests/test_meshcore_partition_expansion.py', 'tests/test_otafix_*.py', '.github/workflows/windows-flasher.yml']
   workflow_dispatch:
 
 permissions:
@@ -28,6 +28,8 @@ jobs:
           python-version: '3.13'
       - name: Verify generated partition helper contract
         run: python tools/generate_partition_helper_manifest.py --check
+      - name: Verify the nRF52 bootloader menu, board selection and UF2 checks
+        run: python tests/test_otafix_uf2.py
       - name: Hardware-free startup, DFU progress, and USB safety checks
         run: |
           $engine = (Get-Process -Id $PID).Path
@@ -72,3 +74,8 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p test_otafix_boot_app.py
           bash tests/test_mcfirmware_otafix_boot_app.sh
+      - name: Verify the nRF52 bootloader menu, board selection and UF2 checks
+        run: |
+          python3 tests/test_otafix_uf2.py
+          bash mcfirmware.sh --update-bootloader --help
+          bash tests/test_mcfirmware_station_recovery.sh
