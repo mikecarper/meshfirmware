@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {firmwareFilesLinks} from '../src/firmware-links.js';
+import {firmwareFilesLinks,firmwareReleaseUrl} from '../src/firmware-links.js';
 
 const picker='https://mikecarper.github.io/MeshCore/firmware_picker/';
 const result='#firmware-picker-1-results';
 const asset='https://github.com/mikecarper/MeshCore/releases/download/v1.18.0.1/GAT562_30S_Mesh_Kit_companion.zip';
 const entry=(hardware='GAT-IoT GAT562 30s',id='GAT562_30S_Mesh_Kit',role='companionFull',more={})=>({provider:'Keymind Cascade',hardware,role,url:asset,releaseNotes:'SETUP - '+picker+'?hardware='+encodeURIComponent(id),...more});
+
+test('release notes link to the selected GitHub asset tag without forwarding metadata or URL queries',()=>{
+  assert.equal(firmwareReleaseUrl(entry()),'https://github.com/mikecarper/MeshCore/releases/tag/v1.18.0.1');
+  assert.equal(firmwareReleaseUrl({url:'https://github.com/jade-on-mesh/wadamesh-tak/releases/download/tak-beta_112.4/board.bin?download=1',releasePage:'javascript:alert(1)'}),'https://github.com/jade-on-mesh/wadamesh-tak/releases/tag/tak-beta_112.4');
+  for(const url of [undefined,'http://github.com/owner/repo/releases/download/tag/board.bin','https://user:secret@github.com/owner/repo/releases/download/tag/board.bin','https://example.test/board.bin'])assert.equal(firmwareReleaseUrl({url}),null);
+});
 const selection=url=>{const value=new URL(url).searchParams.get('s');return value?Object.fromEntries(value.split('.').slice(1).map(part=>[part[0],decodeURIComponent(part.slice(1))])):{};};
 
 test('requested GAT562 hardware/companion selection produces the picker link exactly',()=>{

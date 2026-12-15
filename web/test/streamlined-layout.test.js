@@ -442,9 +442,11 @@ test('backup progress precedes visible warnings while repeated explanation stays
   const actionIndex=workflow.children.indexOf(actions),barIndex=workflow.children.indexOf(bar);
   assert.deepEqual(workflow.children.slice(actionIndex+1,barIndex),[get('stop-migration-auto')],'Only the conditional stop control may appear between buttons and progress');
   assert.equal(workflow.children[barIndex+1],status,'Current operation status must stay directly below its progress bar');
-  const detailIds=['workflow-guidance','install-mode-hint','automatic-summary','image-name'];
+  const detailIds=['workflow-guidance','automatic-summary','image-name','firmware-release-notes'];
   for(const id of detailIds){const node=get(id);assert.ok(inside(node,workflow));assert.ok(node.start>status.start,`#${id} must be below backup progress/status`);assert.deepEqual(closedAncestors(node),[get('firmware-details')],`#${id} belongs in optional details`);}
   assert.equal(closedAncestors(get('image-warning')).length,0,'Actual write warnings must remain visible');
+  assert.equal(closedAncestors(get('install-mode-hint')).length,0,'The erase warning must remain visible when details are collapsed');
+  assert.ok(get('install-mode-hint').start<get('firmware-details').start);
   assert.ok(get('firmware-details').start>get('image-warning').start,'Optional release details stay after visible warnings');
   assert.equal(get('workflow-guidance').tag,'p');assert.ok(hasClass(get('workflow-guidance'),'hint'));
   assert.equal(get('image-warning').attrs['aria-live'],'polite');assert.equal(get('install-mode-switch').attrs['aria-describedby'],'install-mode-hint');
@@ -480,7 +482,7 @@ test('the advanced install mode defaults to Update',()=>{
   assert.equal(group.tag,'fieldset');assert.ok(group.children.some(node=>node.tag==='legend'),'Mode switch requires an accessible group label');assert.ok(inside(group,get('advanced-options')));
   for(const radio of [update,install]){assert.equal(radio.tag,'input');assert.equal(radio.attrs.type,'radio');assert.equal(radio.attrs.name,'install-mode');assert.ok(inside(radio,group));assert.deepEqual(closedAncestors(radio),[get('advanced-options')]);}
   assert.equal(update.attrs.value,'update');assert.equal(install.attrs.value,'install');assert.ok(has(update,'checked'));assert.ok(!has(install,'checked'));
-  assert.ok(inside(hint,workflow));assert.deepEqual(closedAncestors(hint),[get('firmware-details')]);assert.equal(hint.attrs['aria-live'],'polite');
+  assert.ok(inside(hint,workflow));assert.deepEqual(closedAncestors(hint),[]);assert.ok(has(hint,'hidden'));assert.equal(hint.attrs['aria-live'],'polite');
   assert.equal(get('flash-action').tag,'input');assert.equal(get('flash-action').attrs.type,'hidden','The legacy nRF action is a mirror, not a second conflicting user choice');
 });
 

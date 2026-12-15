@@ -11,6 +11,12 @@ function safeHttps(value){
   try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url:null;}catch{return null;}
 }
 
+export function firmwareReleaseUrl(item){
+  const asset=safeHttps(item?.url);
+  const release=asset?.origin==='https://github.com'&&/^\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)\/[^/]+$/.exec(asset.pathname);
+  return release?`https://github.com/${release[1]}/releases/tag/${release[2]}`:null;
+}
+
 function hardwareEvidence(item){
   const ids=new Set(),declared=hardwareId(item?.bootloaderInfo?.hardwareId);
   if(declared)ids.add(declared);
