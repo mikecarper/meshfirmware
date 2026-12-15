@@ -15,9 +15,17 @@ const fastPacketError = cause => Object.assign(
   new Error('This Bluetooth connection needs smaller firmware packets.', { cause }), { code: fastPacketCode },
 );
 
-export function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth) {
+export async function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth) {
   if (!bluetooth?.requestDevice) throw new Error('Open the flasher in Chrome or Edge on Windows or macOS, or in Bluefy on iPhone.');
-  return bluetooth.requestDevice({ filters: [{ services: [serviceUuid] }] });
+  // Bluefy can dismiss a picker with numeric code 2 or no device. Normalize
+  // only chooser outcomes here so later GATT errors still reach the caller.
+  try {
+    const selected = await bluetooth.requestDevice({ filters: [{ services: [serviceUuid] }] });
+    if (selected) return selected;
+  } catch (error) {
+    if (!['NotFoundError','AbortError'].includes(error?.name) && String(error?.message ?? error).trim() !== '2') throw error;
+  }
+  throw Object.assign(new Error('No Bluetooth bootloader selected.'), {name:'NotFoundError'});
 }
 
 function checkReceipt(offset, crc, expectedOffset, expectedCrc) {
@@ -117,14 +125,17 @@ class SecureDfuLink {
             resolve(value);
           } };
         });
-        const sent = Promise.resolve(write());
         if (final) {
-          // Activation can close the link before its ATT write result arrives.
-          // Only a valid EXECUTE notification can finish this operation.
-          sent.catch(() => {});
+          // Some bridges reject the write without emitting a disconnect.
+          // Allow a queued final notification the same grace period in both cases.
+          const lost = () => {
+            if (!this.closed && this.pending?.final) this.onDisconnect();
+          };
+          try { Promise.resolve(write()).catch(lost); }
+          catch { lost(); }
           return receipt;
         }
-        return Promise.all([sent, receipt]).then(([, response]) => response);
+        return Promise.all([write(), receipt]).then(([, response]) => response);
       }, waitMs);
     } finally { this.pending = null; }
   }
@@ -287,6 +298,11 @@ async function readBootloaderStatus(link, component, size, target, log) {
       throw new Error('Could not match the bootloader and Bluetooth stack to this update. Check the selected radio or use USB.');
     }
     if (info.signed) throw new Error('This radio requires signed updates. Choose a signed package for its installed key.');
+    if (info.low) throw new Error('The radio reports low voltage. Connect power before continuing.');
+    // A retained transfer already owns its space and reports zero free bytes.
+    if (component === 'application' && info.idle && size > info.capacity) {
+      throw new Error('The application needs '+size+' bytes. The bootloader allows '+info.capacity+' bytes. Choose a smaller build.');
+    }
   }
 }
 
@@ -369,7 +385,7 @@ export async function uploadSecureDfu(device, { command, image, target, componen
           throw Object.assign(new Error(
             'Bluetooth stopped responding before the transfer was confirmed. Reconnect to check the installed version before retrying.',
             { cause: error },
-          ), { code: error.code });
+          ), { code: error.code, dfuUnconfirmed: true });
         }
         throw error;
       }

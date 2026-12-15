@@ -169,6 +169,9 @@ test('chooser filters on Secure DFU and leaves the radio untouched', async () =>
   } }), radio);
   assert.equal(radio.gatt.connected, false);
   assert.equal(radio.operations.length, 0);
+  const denied=new DOMException('Bluetooth permission denied','NotAllowedError');
+  await assert.rejects(chooseSecureDfuDevice({requestDevice:async()=>{throw denied;}}),error=>error===denied);
+  await assert.rejects(chooseSecureDfuDevice({requestDevice:async()=>{throw new DOMException('Cancelled','AbortError');}}),{name:'NotFoundError'});
 });
 
 test('OTAFIX checks staging space before the first object and reports the previous failure', async () => {
@@ -200,6 +203,24 @@ test('a different or unconfirmed DFU target stops before object selection or dat
   const wrong = new Radio({info,profile:[profile[0],1,0]});
   await assert.rejects(uploadSecureDfu(wrong,{command,image,target,diagnostics:true}), /match the bootloader/);
   assert.deepEqual(wrong.operations.map(([op])=>op),[0xd0,0xd2,0xd4]);
+});
+
+test('Bluetooth checks power and idle application space without blocking an interrupted transfer', async () => {
+  const target={hardwareVersion:0x3ff78eb5,fwid:0x123};
+  const profile=[0x01233101,target.hardwareVersion,0];
+  for(const [component,state,capacity,reason] of [
+    ['application',5,655360,/low voltage/],['bootloader',5,655360,/low voltage/],
+    ['application',1,image.length-4,/smaller build/],
+  ]){
+    const radio=new Radio({info:[(state<<16)|0x7501,capacity,0x020410ff],profile,space:40960});
+    await assert.rejects(uploadSecureDfu(radio,{command,image,target,component,diagnostics:true}),reason);
+    assert.deepEqual(radio.operations.map(([op])=>op),[0xd0,0xd2,0xd4]);
+    assert.equal(radio.packetWrites.length,0);
+  }
+  const active=new Radio({info:[0x00007501,0,0x020410ff],profile,commandOffset:command.length,dataOffset:180});
+  const result=await uploadSecureDfu(active,{command,image,target,diagnostics:true});
+  assert.equal(result.resumedFrom,180);
+  assert.deepEqual(Uint8Array.from(active.data[2]),image);
 });
 
 test('status is optional for applications and older bootloaders, invalid status stops a bootloader write', async () => {
@@ -303,11 +324,32 @@ test('refuses a bad packet receipt before executing that data object', async () 
 test('disconnect without final EXECUTE receipt is unconfirmed, queued final receipt succeeds', async () => {
   const lost = new Radio({ dropFinal: true });
   const progress = [];
-  await assert.rejects(uploadSecureDfu(lost, { command, image, onProgress: n => progress.push(n) }), /before the transfer was confirmed/);
+  await assert.rejects(uploadSecureDfu(lost, { command, image, onProgress: n => progress.push(n) }),
+    {dfuUnconfirmed:true,message:/before the transfer was confirmed/});
   assert.equal(progress.includes(1), false);
   assert.equal(lost.connections, 1);
   const late = new Radio({ lateFinal: true });
   assert.equal((await uploadSecureDfu(late, { command, image })).bytes, image.length);
+});
+
+test('a failed final Bluetooth write waits briefly for a queued receipt and never resends', async () => {
+  for (const queued of [false,true]) {
+    const radio = new Radio({silentFinal:true});
+    const request=radio.request.bind(radio);
+    radio.request=bytes=>{
+      const result=request(bytes);
+      if(bytes[0]===4 && radio.committed===image.length){
+        if(queued)setTimeout(()=>radio.notification(4),10);
+        throw new Error('GATT write failed');
+      }
+      return result;
+    };
+    const pending=uploadSecureDfu(radio,{command,image});
+    if(queued)assert.equal((await pending).bytes,image.length);
+    else await assert.rejects(pending,{dfuUnconfirmed:true});
+    assert.equal(radio.connections,1);
+    assert.equal(radio.operations.filter(([op,kind])=>op===4&&kind===2).length,Math.ceil(image.length/radio.maximum));
+  }
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));

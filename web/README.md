@@ -92,6 +92,16 @@ several radios share a profile. **Details** shows the last update result
 and any rollback reason retained across restart. Power loss can clear
 that history. Older loaders may offer fewer controls.
 
+For ordinary USB application updates, a live OTAFIX 2.4.16 profile lets
+the flasher advance on each packet acknowledgement. Older loaders and
+temporary recovery loaders retain the preparation and page waits. Leave
+power connected through activation.
+
+If the radio restarts before Bluetooth delivers the final reply, select
+**Reconnect & verify** or **Reconnect & check settings**. Resume with the
+same firmware only if the radio is still in DFU. The browser checks the
+saved image digest before reuse.
+
 When a transfer stops after erase, retry with the same firmware. If the
 radio reports repeated startup failures, choose a known working build or an
 available saved slot. The flasher checks the reported profile and available

@@ -112,6 +112,8 @@ async function downloadFrom(page, selector) {
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
+  ['lostBootloader','Bluefy can verify the bootloader after a missing final receipt without repeating the update'],
+  ['lostFinal','Bluefy verifies the running app after a missing final receipt without resending the image'],
   ['cancel','Bluefy cancels an interrupted update on the same bootloader before erase'],
   ['interrupted','Bluefy keeps retry visible after an interruption once cancellation is unavailable'],
   ['diagnostics','Bluefy reads the last DFU fault without a firmware or Companion connection'],
@@ -135,7 +137,7 @@ for (const [mode,title] of [
   const name=`t1000e_companion_radio_full-${version}.zip`, url=`https://example.test/${name}`;
   const publishedName=local?'t1000e_companion_radio_full-v1.18.0.1.zip':name;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
-  const selfUpdate=mode==='bootloader',bl=trackerBootloader();
+  const selfUpdate=mode==='bootloader'||mode==='lostBootloader',bl=trackerBootloader();
   const tag='v0.11.0-OTAFIX2.4.17',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
   const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
   const zipName=`t1000_e_bootloader-${tag}_s140_7.3.0.zip`;
@@ -156,7 +158,7 @@ for (const [mode,title] of [
   else if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,cancel,interrupted})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,cancel,interrupted,lostFinal})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -188,7 +190,7 @@ for (const [mode,title] of [
       else if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
       else if(op===3)notify(op,1,object.offset,object.crc);
       else{
-        notify(op,1);
+        if(!lostFinal||op!==4||selected!==2||object.offset!==imageLength)notify(op,1);
         if(op===4&&selected===2&&object.offset===imageLength){result.activated=true;channel[34]=8;radio.gatt.disconnect();}
       }
     };
@@ -301,7 +303,7 @@ for (const [mode,title] of [
       companion.chooser++;
       return app;
     }}});
-  },{cancel:mode==='cancel',interrupted:mode==='interrupted',imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
+  },{cancel:mode==='cancel',interrupted:mode==='interrupted',lostFinal:mode==='lostFinal'||mode==='lostBootloader',imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
     savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
   if(['diagnostics','cancel','interrupted'].includes(mode)){
@@ -414,14 +416,14 @@ for (const [mode,title] of [
     assert.match(await select.textContent(),/Select T1KE_DFU/);
     assert.equal(await page.evaluate(()=>window.dfuRequested),true);
     await select.click();
-    await page.waitForFunction(()=>document.getElementById('flash-progress-title').textContent==='DONE'||
-      document.getElementById('notice').classList.contains('error'),{},{timeout:8000});
-    assert.equal(await page.locator('#flash-progress-title').textContent(),'DONE',await page.locator('#notice').textContent());
+    const verifyBootloader=page.locator('#flash-progress-reconnect.next-action');
+    await verifyBootloader.waitFor({timeout:8000});
+    assert.equal(await verifyBootloader.textContent(),'Reconnect & verify bootloader');
+    assert.equal(await page.locator('#flash-progress-title').textContent(),mode==='lostBootloader'?'Update unconfirmed':'DONE',await page.locator('#notice').textContent());
     assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),bl.image);
     assert.match(await page.locator('#log').textContent(),/Previous DFU issue: Bluetooth connection lost/);
     assert.match(await page.locator('#log').textContent(),/40960 bytes available, 40960 required/);
-    await page.locator('#flash-progress-close').click();
-    await connect.click({timeout:4000});
+    await verifyBootloader.click();
     await page.locator('#notice').getByText(/Bootloader verified · OTAFIX 2\.4\.17/).waitFor({timeout:4000});
     assert.equal(await bootloader.isVisible(),false);
     verifyTraffic();
@@ -470,6 +472,24 @@ for (const [mode,title] of [
   await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });
+  if(mode==='lostFinal'){
+    const reconnect=page.locator('#flash-progress-reconnect.next-action');
+    await reconnect.waitFor({timeout:5000});
+    assert.equal(await page.locator('#flash-progress-title').textContent(),'Update unconfirmed');
+    assert.match(await page.locator('#flash-progress-warning').textContent(),/check the version/);
+    assert.notEqual(await page.locator('#flash-progress-percent').textContent(),'100%');
+    await page.locator('#flash-progress-close').click();
+    assert.match(await page.locator('#wireless-update-status').textContent(),/Final reply missing/);
+    assert.equal(await page.locator('#reconnect-wireless.next-action').isVisible(),true);
+    assert.equal(await page.locator('#update-firmware').textContent(),'Resume with T1KE_DFU');
+    await page.locator('#reconnect-wireless').click();
+    await page.locator('#wireless-update-status').getByText(/Installed version verified.*Channels differ/).waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),1);
+    assert.equal(await page.evaluate(()=>window.channelWrites),0);
+    assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),payload);
+    verifyTraffic();
+    return;
+  }
   if(protectedPage){
     const rate=page.locator('#flash-progress-rate');
     await rate.waitFor({state:'visible'});

@@ -13,29 +13,53 @@ function metadata(){
   return validId(value?.id)?value:null;
 }
 
+export function sameWirelessTarget(previous,update){
+  return !!previous&&validHash(update.sha256)&&previous.sha256===update.sha256&&
+    previous.publicKey===update.publicKey&&previous.method===update.method;
+}
+
+async function removeImage(id){
+  try{await (await caches.open(imageCache)).delete(imageUrl(id));}
+  catch{/* Storage may be disabled. */}
+}
+
 export async function savePreparedWirelessUpdate(update,bytes){
+  let id,previous;
   try{
-    const previous=metadata(),id=bytes?crypto.randomUUID():previous?.id||crypto.randomUUID();
+    previous=metadata();
+    id=!bytes&&sameWirelessTarget(previous,update)?previous.id:crypto.randomUUID();
+    // Never leave an earlier radio's update selected if image caching fails.
+    sessionStorage.setItem(storageKey,JSON.stringify({...update,id}));
+    if(previous&&previous.id!==id)void removeImage(previous.id);
     if(bytes){
       const cache=await caches.open(imageCache);
       await cache.put(imageUrl(id),new Response(bytes));
     }
-    sessionStorage.setItem(storageKey,JSON.stringify({...update,id}));
-    if(previous&&previous.id!==id)void caches.open(imageCache).then(cache=>cache.delete(imageUrl(previous.id))).catch(()=>{});
     return true;
-  }catch{return false;}
+  }catch{
+    try{
+      if(id&&metadata()?.id!==id)await clearPreparedWirelessUpdate();
+    }catch{/* Metadata may also be unavailable. */}
+    return false;
+  }
 }
 
 export async function loadPreparedWirelessUpdate(){
   try{
     const update=metadata();
     if(!update)return null;
-    if(['transferred','unconfirmed','verified'].includes(update.phase))return {update};
-    if(!validHash(update.sha256))return null;
-    const file=await (await caches.open(imageCache)).match(imageUrl(update.id));
-    if(!file)return null;
-    const bytes=new Uint8Array(await file.arrayBuffer());
-    return bytes.length>0&&bytes.length<=64<<20&&hash(bytes)===update.sha256?{update,bytes}:null;
+    if(['transferred','verified'].includes(update.phase))return {update};
+    // A missing final receipt permits verification even when this browser has
+    // evicted the image. Only offer a resume with the original, checked bytes.
+    const verification=update.phase==='unconfirmed'?{update}:null;
+    if(verification&&(update.method!=='bluetooth'||update.trialImageHash))return verification;
+    if(!validHash(update.sha256))return verification;
+    try{
+      const file=await (await caches.open(imageCache)).match(imageUrl(update.id));
+      if(!file)return verification;
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      return bytes.length>0&&bytes.length<=64<<20&&hash(bytes)===update.sha256?{update,bytes}:verification;
+    }catch{return verification;}
   }catch{return null;}
 }
 

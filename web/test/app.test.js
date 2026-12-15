@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import {sameWirelessTarget} from '../src/prepared-wireless-update.js';
 import {xiaoBootloaderSnapshot} from './fixtures/xiao-bootloader.js';
 import vm from 'node:vm';
 import {detectBoard,detectRecoveryProfile,isSharedPagerModel} from '../src/board-detection.js';
@@ -105,7 +106,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   Object.assign(context,{performance,setInterval,clearInterval});
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
-  Object.assign(context,{loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
+  Object.assign(context,{sameWirelessTarget,loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
     clearPreparedWirelessUpdate:async()=>{},warmWirelessUpdatePage:async()=>false,
     prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false,
     companionBackupProof:archive=>({publicKey:archive.payload.publicKey})});
@@ -3751,6 +3752,8 @@ async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,appr
   const bluetooth={requestDevice:async({filters})=>{
     events.push('chooser');
     assert.ok(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb')));
+    if(cancelChooser==='empty')return null;
+    if(cancelChooser===2)throw 2;
     if(cancelChooser)throw Object.assign(new Error('No device selected'),{name:'NotFoundError'});
     return selected;
   }};
@@ -4162,6 +4165,8 @@ test('Windows and Mac browsers with Web Serial use the same Bluetooth update wit
 test('Bluefy stops an update on chooser cancellation, wrong bootloader, unverified download, or cancelled confirmation',async()=>{
   for(const [options,events,notice] of [
     [{cancelChooser:true},['chooser'],/no bootloader selected|cancelled/i],
+    [{cancelChooser:2},['chooser'],/Disconnect other apps.*T096_DFU/],
+    [{cancelChooser:'empty'},['chooser'],/Disconnect other apps.*T096_DFU/],
     [{name:'T114_DFU'},['chooser'],/choose T096_DFU/i],
     [{corruptDownload:true},['chooser','download'],/SHA-256|digest/i],
     [{missingDigest:true},['chooser','download'],/verified release or mirror digest/i],
