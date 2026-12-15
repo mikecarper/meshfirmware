@@ -1,3 +1,5 @@
+import {serviceUuid as dfuService,readBluetoothLoader} from './secure-ble-dfu.js';
+
 const meshCore = {
   service: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
   write: '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
@@ -8,12 +10,13 @@ const meshtastic = {
   write: 'f75c76d2-129e-4dad-a1dd-7866124401e7',
   read: '2c55e69e-4993-11ed-b878-0242ac120002',
 };
-const services = [meshCore.service, meshtastic.service];
+const services = [meshCore.service, meshtastic.service, dfuService];
 
-export function chooseBluetoothRadio(bluetooth) {
+export function chooseBluetoothRadio(bluetooth,{includeDfu=true}={}) {
+  const allowed=includeDfu?services:services.filter(uuid=>uuid!==dfuService);
   return bluetooth.requestDevice({
-    filters: [...services.map(service => ({ services: [service] })), { namePrefix: 'MeshCore' }],
-    optionalServices: services,
+    filters: [...allowed.map(service => ({ services: [service] })), { namePrefix: 'MeshCore' }],
+    optionalServices: allowed,
   });
 }
 
@@ -27,8 +30,9 @@ async function bounded(promise, milliseconds, message) {
 }
 
 export class RadioBluetoothLink {
-  constructor(device, onDisconnect) {
+  constructor(device, onDisconnect, {includeDfu=true}={}) {
     this.device = device;
+    this.includeDfu = includeDfu;
     this.onDisconnect = onDisconnect;
     this.frames = [];
     this.closed = false;
@@ -64,7 +68,18 @@ export class RadioBluetoothLink {
     // A pending browser connection may finish after the page times out.
     if (this.closed) server.disconnect();
     this.assertConnected();
-    const available = (await server.getPrimaryServices()).filter(service => services.includes(service.uuid));
+    const found = await server.getPrimaryServices();
+    this.assertConnected();
+    // Running applications can advertise a buttonless DFU service too.
+    // Always prefer their ordinary protocol. Only query an isolated DFU service.
+    const available = found.filter(service => service.uuid===meshCore.service || service.uuid===meshtastic.service);
+    const dfu = found.filter(service => service.uuid===dfuService);
+    if (this.includeDfu && !available.length && dfu.length===1) {
+      this.protocol='dfu';
+      this.device.removeEventListener('gattserverdisconnected', this.disconnected);
+      this.loaderReport=await readBluetoothLoader(this.device,dfu[0]);
+      return;
+    }
     if (available.length !== 1) throw new Error('Choose a radio with one supported Bluetooth service (MeshCore Companion or Meshtastic).');
     const service = available[0];
     this.protocol = service.uuid === meshCore.service ? 'meshcore' : 'meshtastic';

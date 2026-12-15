@@ -12,6 +12,9 @@ import {nrfDfuUsbIds,nrfApplicationUsbIds} from '../src/nrf-usb-ids.js';
 import {nrfBoardCandidates} from '../src/nrf-board-candidates.js';
 import {espBoardCandidates} from '../src/esp-board-candidates.js';
 import {parseBootloaderInfo,detectBootloaderBoard} from '../src/bootloader-info.js';
+import {fileLoader,reportedLoader,selectLoader,supportsProfileQuery} from '../src/bootloader-selection.js';
+import {readUsbLoader} from '../src/serial.js';
+import {heltecReport,loaderSnapshot} from './fixtures/loader-selection.js';
 import {xiaoInstalledStatus,xiaoInfoProfile,xiaoBootloaderItem} from '../src/xiao-bootloader.js';
 import {chooseFirmware,defaultFirmwareProvider,firmwareVersionWarning,matchesInstallMode,matchesCatalogInstallMode,isRunningWadameshTak} from '../src/automatic.js';
 import {rememberPagerVariant,recallPagerVariant,forgetPagerVariant,PAGER_VARIANTS_KEY} from '../src/remembered-pager.js';
@@ -93,6 +96,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.nrfSoftDeviceWarning=nrfSoftDeviceWarning;
   context.selectionLink=selectionLink;context.nrfBoardCandidates=nrfBoardCandidates;context.espBoardCandidates=espBoardCandidates;context.isWadamesh=isWadamesh;context.wadameshDisplayAssessment=wadameshDisplayAssessment;context.isWadameshProtocolProfile=isWadameshProtocolProfile;context.isWadameshTakTouchProfile=isWadameshTakTouchProfile;context.WADAMESH_STARTUP_NOTICE=WADAMESH_STARTUP_NOTICE;context.defaultFirmwareProvider=defaultFirmwareProvider;
   context.nrfApplicationUsbIds=nrfApplicationUsbIds;
+  Object.assign(context,{fileLoader,reportedLoader,selectLoader,supportsProfileQuery,readUsbLoader});
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
@@ -2281,7 +2285,7 @@ test('a new DFU radio after a known automatic board disconnect clears that old b
   const nextPort={getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0044})};ui.context.navigator.serial.requestPort=async()=>{ui.calls.push('chooser');return nextPort;};
   await ui.elements.get('select-port').onclick();
   for(const id of ['hardware','role','version','artifact'])assert.equal(ui.elements.get(id).value,'',id);
-  assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.device'),null);assert.ok(!ui.elements.get('automatic-summary').textContent.includes(ui.context.inventory[0].name));assert.match(ui.elements.get('notice').textContent,/without sending/);assert.deepEqual(ui.calls,['chooser']);
+  assert.equal(ui.evaluate('state.pkg'),null);assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.device'),null);assert.ok(!ui.elements.get('automatic-summary').textContent.includes(ui.context.inventory[0].name));assert.match(ui.elements.get('notice').textContent,/No firmware was written/);assert.deepEqual(ui.calls,['chooser']);
 });
 
 test('switching connected radios refreshes hardware provider role and artifact for the newly read node',async()=>{
@@ -2451,9 +2455,105 @@ test('manual detection works with automatic port probing disabled and unknown mo
   await ui.elements.get('probe').onclick();assert.deepEqual(ui.calls,['open','close']);assert.equal(ui.elements.get('hardware').value,'Manual board');assert.match(ui.elements.get('board-detection').textContent,/No complete exact/);
 });
 
-test('DFU detection checks hints without probing or treating USB as physical board proof',async()=>{
+test('unsupported profile query preserves manual hardware without application probes or physical board proof',async()=>{
   const ui=workbench();await Promise.resolve();ui.context.inventory=[t114MeshtasticItem({hardware:'Physical RAK'})];ui.evaluate('state.items=inventory;filterCatalog();');ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x0029});ui.elements.get('auto-detect-board').checked=true;ui.elements.get('hardware').value='Physical RAK';
-  await ui.elements.get('select-port').onclick();assert.deepEqual(ui.calls,['chooser']);assert.equal(ui.elements.get('hardware').value,'Physical RAK');assert.equal(ui.elements.get('recovery-profile').value,'');assert.match(ui.elements.get('notice').textContent,/without sending/);
+  ui.context.readUsbLoader=async()=>{ui.calls.push('profile');return null;};
+  await ui.elements.get('select-port').onclick();assert.deepEqual(ui.calls,['chooser','profile']);assert.equal(ui.elements.get('hardware').value,'Physical RAK');assert.equal(ui.elements.get('recovery-profile').value,'');assert.match(ui.elements.get('notice').textContent,/No firmware was written/);
+});
+
+async function loaderWorkbench(version='2.4.16'){
+  const catalog={items:[],warnings:[],generatedAt:new Date().toISOString(),bootloaderCatalog:loaderSnapshot(version)};
+  const ui=workbench({productionDefaults:true,catalogPromise:Promise.resolve(catalog)});
+  await new Promise(resolve=>setImmediate(resolve));
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x0071});
+  ui.context.readUsbLoader=async(port,assertCurrent)=>{
+    assertCurrent();assert.equal(port,ui.port);ui.calls.push('profile');return heltecReport();
+  };
+  return ui;
+}
+test('USB preselects only the verified bootloader and clears the source on disconnect',async()=>{
+  const ui=await loaderWorkbench(),get=id=>ui.elements.get(id);
+  await get('select-port').onclick();
+  assert.deepEqual(ui.calls,['chooser','profile']);
+  assert.match(get('detected-loader-status').textContent,/Heltec T096.*up to date/);
+  assert.equal(get('detected-loader-action').hidden,true);
+  assert.match(get('bootloader-source').value,/heltec_t096_bootloader/);
+  assert.equal(get('hardware').value,'');
+  assert.equal(ui.evaluate('state.pkg'),null);
+  assert.equal(ui.evaluate('state.device'),null);
+  ui.serialEvents.disconnect({port:ui.port});
+  assert.equal(get('bootloader-source').value,'');
+  assert.equal(get('detected-loader').hidden,true);
+});
+test('browsing an incompatible build vetoes the detected ZIP without transferring the hint to a different port',async()=>{
+  const ui=await loaderWorkbench('2.4.17'),get=id=>ui.elements.get(id);
+  await get('select-port').onclick();
+  const other=selectLoader(loaderSnapshot('2.4.17'),reportedLoader(heltecReport('t114'))).item;
+  ui.context.other={...t114MeshtasticItem(),...other};
+  ui.evaluate('state.items=[other]');
+  get('artifact').value='0';
+  await get('artifact').onchange();
+  assert.match(get('detected-loader-status').textContent,/does not confirm/);
+  assert.equal(get('bootloader-source').value,'');
+  assert.equal(get('detected-loader-action').hidden,true);
+  get('artifact').value='';
+  await get('artifact').onchange();
+  assert.match(get('bootloader-source').value,/heltec_t096_bootloader/);
+  ui.evaluate('state.generation++;controls()');
+  assert.equal(get('detected-loader').hidden,true);
+  assert.equal(get('bootloader-source').value,'');
+});
+test('an available USB update goes through the existing verified load only after a click',async()=>{
+  const ui=await loaderWorkbench('2.4.17'),get=id=>ui.elements.get(id);
+  await get('select-port').onclick();
+  assert.equal(get('detected-loader-action').hidden,false);
+  assert.equal(ui.evaluate('state.pkg'),null);
+  const loaded=[];
+  ui.context.boundedFetch=async(url,{expectedSha256})=>{loaded.push([url,expectedSha256]);return new Uint8Array(128);};
+  ui.context.loadFirmware=async(name,bytes,item)=>loaded.push(item.bootloaderInfo.profile);
+  const url=get('bootloader-source').value;
+  await get('detected-loader-action').onclick();
+  assert.deepEqual(loaded,[[url,'1'.repeat(64)],'heltec_t096']);
+  assert.deepEqual(ui.calls,['chooser','profile']);
+  assert.equal(ui.evaluate('state.plan'),null);
+});
+test('disabling automatic setup or switching USB devices mid-query leaves no loader offer',async()=>{
+  const ui=await loaderWorkbench(),get=id=>ui.elements.get(id);
+  get('auto-detect-board').checked=false;
+  await get('select-port').onclick();
+  assert.deepEqual(ui.calls,['chooser']);
+  ui.context.readUsbLoader=async()=>{ui.serialEvents.disconnect({port:ui.port});return heltecReport();};
+  get('auto-detect-board').checked=true;
+  await get('auto-detect-board').onchange();
+  assert.equal(get('bootloader-source').value,'');
+  assert.equal(get('detected-loader').hidden,true);
+});
+test('an older INFO file selects the matching update but cannot override a live profile',async()=>{
+  for(const live of [true,false]){
+    const ui=await loaderWorkbench(),get=id=>ui.elements.get(id);
+    if(!live)ui.context.readUsbLoader=async()=>null;
+    await get('select-port').onclick();
+    ui.context.chooseBootloaderInfoFile=async()=>({text:bootloaderInfoText('v0.11.0-OTAFIX2.4.15').replace('S140 6.1.1','S140 0x00B6')});
+    await get('read-bootloader-info').onclick();
+    if(live)assert.equal(get('bootloader-source').value,'');
+    else assert.match(get('bootloader-source').value,/heltec_t114_bootloader/);
+    assert.equal(get('detected-loader-action').hidden,live);
+  }
+});
+test('Bluetooth DFU offers a verified download without selecting a USB target or authorizing an upload',async()=>{
+  const ui=await loaderWorkbench('2.4.17'),get=id=>ui.elements.get(id);
+  ui.context.navigator.bluetooth={requestDevice(){}};
+  ui.context.chooseBluetoothRadio=async()=>({});
+  ui.context.RadioBluetoothLink=class{async open(){this.protocol='dfu';this.loaderReport=heltecReport('t114');}close(){}};
+  await get('connect-bluetooth').onclick();
+  assert.match(get('detected-loader-status').textContent,/Bluetooth.*T114.*2.4.17/);
+  assert.equal(get('bootloader-source').value,'');
+  assert.equal(get('detected-loader-action').hidden,false);
+  ui.context.boundedFetch=async(url,{expectedSha256})=>{ui.calls.push(expectedSha256);return new Uint8Array(128);};
+  ui.context.download=name=>ui.calls.push(name);
+  await get('detected-loader-action').onclick();
+  assert.deepEqual(ui.calls,['2'.repeat(64),'heltec_t114_bootloader-v0.11.0-OTAFIX2.4.17_s140_6.1.1.zip']);
+  assert.equal(ui.evaluate('state.pkg'),null);
 });
 
 test('new port selection clears stale recovery identity hints',async()=>{

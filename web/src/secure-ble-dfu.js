@@ -1,6 +1,6 @@
 import { crc32 } from './firmware.js';
 
-const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
+export const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
 const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
@@ -64,19 +64,20 @@ class SecureDfuLink {
     }
   }
 
-  async open() {
+  async open(existingService = null) {
     this.device.addEventListener('gattserverdisconnected', this.onDisconnect);
-    const server = await this.bounded(async () => {
+    const service = existingService || await this.bounded(async () => {
       const connected = await this.device.gatt.connect();
       if (this.closed) { connected.disconnect(); throw new Error('Bluetooth connection timed out.'); }
-      return connected;
+      return connected.getPrimaryService(serviceUuid);
     });
-    const service = await this.bounded(() => server.getPrimaryService(serviceUuid));
     this.control = await this.bounded(() => service.getCharacteristic(controlUuid));
-    this.packet = await this.bounded(() => service.getCharacteristic(packetUuid));
     this.writeControl = (this.control.writeValueWithResponse || this.control.writeValue)?.bind(this.control);
-    this.writePacket = (this.packet.writeValueWithoutResponse || this.packet.writeValue)?.bind(this.packet);
-    if (!this.writeControl || !this.writePacket) throw new Error('The browser cannot write to this Secure DFU service.');
+    if (!existingService) {
+      this.packet = await this.bounded(() => service.getCharacteristic(packetUuid));
+      this.writePacket = (this.packet.writeValueWithoutResponse || this.packet.writeValue)?.bind(this.packet);
+    }
+    if (!this.writeControl || (!existingService && !this.writePacket)) throw new Error('The browser cannot write to this Secure DFU service.');
     this.control.addEventListener('characteristicvaluechanged', this.onNotify);
     await this.bounded(() => this.control.startNotifications());
   }
@@ -146,6 +147,18 @@ class SecureDfuLink {
     this.control?.removeEventListener('characteristicvaluechanged', this.onNotify);
     if (this.device.gatt?.connected) this.device.gatt.disconnect();
   }
+}
+
+// Called only for a DFU-only connection. Release it after the two status
+// reads so a later application upload always needs its own device chooser.
+export async function readBluetoothLoader(device, service) {
+  const link = new SecureDfuLink(device);
+  try {
+    await link.open(service);
+    const profile = await link.request([0xd4],15);
+    const info = await link.request([0xd2],15);
+    return {profile:new Uint8Array(profile.buffer,3),info:new Uint8Array(info.buffer,3)};
+  } finally { link.close(); }
 }
 
 export async function uploadSecureDfu(device, { command, image, onProgress = () => {} }) {

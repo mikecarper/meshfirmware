@@ -54,6 +54,43 @@ export class SerialLink {
 
 export function slipEncode(data) { const out = [0xc0]; for (const b of data) out.push(...(b === 0xc0 ? [0xdb,0xdc] : b === 0xdb ? [0xdb,0xdd] : [b])); return Uint8Array.from([...out,0xc0]); }
 export function slipDecode(data) { const out = []; for (let i = 0; i < data.length; i++) { let b = data[i]; if (b === 0xdb) { b = data[++i]; if (![0xdc,0xdd].includes(b)) fail('Invalid DFU SLIP escape.'); b = b === 0xdc ? 0xc0 : 0xdb; } out.push(b); } return Uint8Array.from(out); }
+// The OTAFIX profile and status queries use reserved SLIP frames. They
+// neither start a transfer nor consume a sequence number on an older loader.
+async function loaderQuery(link,query,header,size,assertCurrent) {
+  assertCurrent();
+  await link.write(slipEncode(query));
+  const end=Date.now()+500,frame=[];
+  while(Date.now()<end){
+    const bytes=await link.read(end-Date.now(),2*size+3);
+    if(!bytes.length)break;
+    for(const byte of bytes){
+      if(!frame.length && byte!==0xc0)return null;
+      if(frame.length && byte===0xc0){
+        const reply=slipDecode(frame.slice(1));
+        if(reply.length!==size||!header.every((b,i)=>reply[i]===b))return null;
+        return reply.slice(4,16);
+      }
+      frame.push(byte);
+      if(frame.length>2*size+1)return null;
+    }
+  }
+  return null;
+}
+
+export async function readUsbLoader(port,assertCurrent) {
+  const link=new SerialLink(port);
+  await link.open();
+  try {
+    assertCurrent();
+    await port.setSignals({dataTerminalReady:true,requestToSend:false});
+    link.buffer.length=0;
+    const profile=await loaderQuery(link,[0x2d,13,0,0xc6],[0x51,0xcd,0,0xe2],16,assertCurrent);
+    if(!profile)return null;
+    const info=await loaderQuery(link,[0x2c,13,0,0xc7],[0x50,0x8d,1,0x22],28,assertCurrent);
+    return {info,profile};
+  } finally { await link.close(); }
+}
+
 export function hciPacket(payload, sequence) {
   if(!Number.isInteger(sequence) || sequence<0 || sequence>7 || !payload.length || payload.length>4095) fail('Invalid DFU HCI payload length or sequence.');
   const header = [sequence | (((sequence + 1) & 7) << 3) | 0xc0, 0xe | ((payload.length & 15) << 4), payload.length >> 4, 0];

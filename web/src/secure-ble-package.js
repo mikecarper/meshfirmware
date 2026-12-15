@@ -8,12 +8,16 @@ const stacks = new Map([
   ['7.3.0', {fwid: 0x123, base: 0x27000}],
 ]);
 
+export function secureHardwareVersion(profile) {
+  return profile === 'wiscore_rak3401' ? 0x3401 : crc32(new TextEncoder().encode(profile));
+}
+
 export function secureBleTarget(info) {
   if (!/^[a-z0-9_]+$/.test(info?.profile || '') || !info.deviceName) return null;
   const version = /_s140_([\d.]+)\.zip$/.exec(info.url || '')?.[1];
   const stack = stacks.get(version);
   if (!stack) return null;
-  const hardwareVersion = info.profile === 'wiscore_rak3401' ? 0x3401 : crc32(new TextEncoder().encode(info.profile));
+  const hardwareVersion = secureHardwareVersion(info.profile);
   return {...stack, hardwareVersion, deviceName: info.deviceName};
 }
 

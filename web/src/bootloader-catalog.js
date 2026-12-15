@@ -89,6 +89,11 @@ function updatedNotice(item,replacement=null){
   return notice===item.notice?{}:{notice};
 }
 
+export function profileDownload(verified,profile,hardwareId) {
+  const {manifest}=verified,file=profile.files.zip;
+  return {bootloader:[file.url],bootloaderInfo:{version:manifest.version,tag:manifest.tag,profile:profile.id,hardwareId,label:profile.label,deviceName:profile.deviceName,storage:profile.storage,url:file.url,sha256:file.sha256,size:file.size,...(profile.files.keyTemplate?{keyTemplate:profile.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached}};
+}
+
 export function applyBootloaderCatalog(items,snapshot=null,{unavailableReason}={}) {
   const verified=snapshot?validateBootloaderSnapshot(snapshot):null,manifest=verified?.manifest,aliases=new Map();
   if(manifest)for(const profile of [...manifest.profiles,...manifest.unavailableProfiles])for(const id of profile.meshcoreHardware)aliases.set(id,profile);
@@ -99,6 +104,6 @@ export function applyBootloaderCatalog(items,snapshot=null,{unavailableReason}={
     const evidence=hardwareEvidence(item,aliases),profile=evidence.profile;
     if(!profile?.files?.zip)return {...base,...updatedNotice(item),bootloader:[],bootloaderUnavailable:evidence.reason||profile.reason};
     const file=profile.files.zip;
-    return {...base,...updatedNotice(item,file.url),bootloader:[file.url],bootloaderInfo:{version:manifest.version,tag:manifest.tag,profile:profile.id,hardwareId:evidence.hardwareId,label:profile.label,deviceName:profile.deviceName,storage:profile.storage,url:file.url,sha256:file.sha256,size:file.size,...(profile.files.keyTemplate?{keyTemplate:profile.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached}};
+    return {...base,...updatedNotice(item,file.url),...profileDownload(verified,profile,evidence.hardwareId)};
   });
 }

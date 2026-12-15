@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { chooseBluetoothRadio, RadioBluetoothLink } from '../src/radio-bluetooth.js';
 import { detectMeshCoreCompanion, MeshCore, publicFromPrivate, verifyBackup } from '../src/meshcore.js';
 import { detectMeshtasticBluetooth } from '../src/meshtastic.js';
+import {heltecReport} from './fixtures/loader-selection.js';
+import {serviceUuid as dfu} from '../src/secure-ble-dfu.js';
 
 const meshCore = ['6e400001-b5a3-f393-e0a9-e50e24dcca9e', '6e400002-b5a3-f393-e0a9-e50e24dcca9e', '6e400003-b5a3-f393-e0a9-e50e24dcca9e'];
 const meshtastic = ['6ba1b218-15a8-461f-9fa8-5dcae273eafd', 'f75c76d2-129e-4dad-a1dd-7866124401e7', '2c55e69e-4993-11ed-b878-0242ac120002'];
@@ -33,13 +35,46 @@ test('Companion commands also work in a Web Bluetooth browser exposing writeValu
   } finally { link.close(); }
 });
 
-test('chooser includes both radio services and grants both for a MeshCore name match', async()=>{
+test('chooser grants radio and Secure DFU services for Bluetooth detection', async()=>{
   const device={};
   assert.equal(await chooseBluetoothRadio({async requestDevice(options){
-    assert.deepEqual(options.filters,[{services:[meshCore[0]]},{services:[meshtastic[0]]},{namePrefix:'MeshCore'}]);
-    assert.deepEqual(options.optionalServices,[meshCore[0],meshtastic[0]]);
+    assert.deepEqual(options.filters,[{services:[meshCore[0]]},{services:[meshtastic[0]]},{services:[dfu]},{namePrefix:'MeshCore'}]);
+    assert.deepEqual(options.optionalServices,[meshCore[0],meshtastic[0],dfu]);
     return device;
   }}),device);
+});
+
+test('Bluetooth DFU detection reads only D4 and D2, then releases GATT even on rejection',async()=>{
+  for(const accept of [true,false]){
+    const report=heltecReport(),writes=[],device=new EventTarget(),control=new EventTarget();
+    control.startNotifications=async()=>{};
+    control.writeValueWithResponse=async bytes=>{
+      writes.push([...bytes]);
+      const body=bytes[0]===0xd4?report.profile:report.info;
+      control.value=view(Uint8Array.of(0x60,bytes[0],accept?1:2,...body));
+      control.dispatchEvent(new Event('characteristicvaluechanged'));
+    };
+    const service={uuid:dfu,async getCharacteristic(uuid){assert.match(uuid,/^8ec90001-/);return control;}};
+    device.gatt={async connect(){this.connected=true;return this;},async getPrimaryServices(){return [service];},
+      disconnect(){this.connected=false;device.dispatchEvent(new Event('gattserverdisconnected'));}};
+    const link=new RadioBluetoothLink(device);
+    if(accept){
+      await link.open();assert.equal(link.protocol,'dfu');assert.deepEqual(link.loaderReport,report);
+    }else await assert.rejects(link.open(),/rejected/);
+    assert.deepEqual(writes,accept?[[212],[210]]:[[212]]);
+    assert.equal(device.gatt.connected,false);
+  }
+});
+test('manual setup omits DFU from Bluetooth discovery',async()=>{
+  await chooseBluetoothRadio({async requestDevice(options){
+    assert.ok(!options.optionalServices.includes(dfu));
+    assert.ok(!options.filters.some(filter=>filter.services?.includes(dfu)));
+  }},{includeDfu:false});
+});
+test('a running Companion advertising DFU keeps its application protocol',async()=>{
+  const radio=peripheral(meshCore,{extraServices:[{uuid:dfu}]});
+  const link=new RadioBluetoothLink(radio.device);
+  await link.open();assert.equal(link.protocol,'meshcore');assert.deepEqual(radio.writes,[]);link.close();
 });
 
 test('BLE-only Companion identifies and creates a verified web backup without USB framing or draining messages',async()=>{

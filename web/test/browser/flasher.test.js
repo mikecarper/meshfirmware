@@ -6,6 +6,7 @@ import {after, before, test} from 'node:test';
 import {chromium} from 'playwright';
 import {nrfPackage} from '../../src/firmware.js';
 import {legacyZip} from '../fixtures/legacy-dfu.js';
+import {heltecReport, loaderSnapshot} from '../fixtures/loader-selection.js';
 
 const dist = new URL('../../dist/', import.meta.url);
 const site = new URL('http://127.0.0.1:4173/meshfirmware/');
@@ -60,6 +61,46 @@ async function visit(page, address = site) {
   await page.goto(address.href);
   await page.waitForFunction(() => /artifacts.*snapshot/.test(document.getElementById('catalog-status').textContent));
 }
+
+test('built flasher matches a shared USB DFU port and forgets its bootloader on disconnect',async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  await page.route('**/catalog.json',route=>route.fulfill({json:{
+    items:[],warnings:[],generatedAt:new Date().toISOString(),bootloaderCatalog:loaderSnapshot(),
+  }}));
+  const {info,profile}=heltecReport('t114');
+  await page.addInitScript(({info,profile})=>{
+    const serial=new EventTarget(),writes=[];
+    let rx;
+    const port={
+      getInfo:()=>({usbVendorId:0x239a,usbProductId:0x0071}),
+      async open({baudRate}){
+        if(baudRate!==115200)throw Error('Unexpected baud rate');
+        this.readable=new ReadableStream({start(controller){rx=controller;}});
+        this.writable=new WritableStream({write(bytes){
+          writes.push([...bytes]);
+          const reply=bytes[1]===45?[81,205,0,226,...profile]:[80,141,1,34,...info,1,...Array(11).fill(0)];
+          rx.enqueue(Uint8Array.of(192,...reply,192));
+        }});
+      },
+      async setSignals(){},async close(){},
+    };
+    serial.requestPort=async()=>port;
+    Object.defineProperty(navigator,'serial',{value:serial});
+    window.profileWrites=writes;
+    window.unplugLoader=()=>serial.dispatchEvent(Object.assign(new Event('disconnect'),{port}));
+  },{info:[...info],profile:[...profile]});
+  await visit(page);
+  await page.locator('#select-port').click();
+  await page.locator('#detected-loader-status').waitFor({timeout:5000});
+  assert.match(await page.locator('#detected-loader-status').textContent(),/Heltec T114.*up to date/);
+  assert.match(await page.locator('#bootloader-source').inputValue(),/heltec_t114_bootloader/);
+  assert.equal(await page.locator('#hardware').inputValue(),'');
+  assert.deepEqual(await page.evaluate(()=>window.profileWrites),[[192,45,13,0,198,192],[192,44,13,0,199,192]]);
+  await page.evaluate(()=>window.unplugLoader());
+  assert.ok(await page.locator('#detected-loader').isHidden());
+  assert.equal(await page.locator('#bootloader-source').inputValue(),'');
+  verifyTraffic();
+});
 
 async function loadApplicationZip(page, payload) {
   await page.locator('#provider').selectOption('Custom');
