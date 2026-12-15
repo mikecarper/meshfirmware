@@ -49,7 +49,7 @@ import { assessBootloaderVersion } from './bootloader-version.js';
 import { canReadBootSlots, readBootSlots, parseBootSlots, canChangeBootSlot, changeBootSlot, checkSlotStorage, completeBootSlotReply } from './dual-boot.js';
 import { slotTrialImage, supportsBluetoothSlotTrial, sendBluetoothSlotTrial } from './bluetooth-slot-update.js';
 import { fetchFirmwareBytes } from './downloads.js';
-import { firmwareFilesLinks } from './firmware-links.js';
+import { firmwareFilesLinks, firmwareReleaseUrl } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
 import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild} from './catalog-choices.js';
 import { canonicalHardware } from './hardware-aliases.js';
@@ -639,7 +639,7 @@ function syncInstallMode(){
   const locked=installModeLocked();for(const id of ['install-mode-update','install-mode-install'])$(id).disabled=state.busy||locked;
   const component=state.pkg&&(state.pkg.expert||(state.pkg.architecture==='nrf52'&&(state.pkg.kind!=='application'||state.pkg.erase)));
   $('install-mode-hint').textContent=locked?(canStartNewRadio()?'Use Flash a new device to begin another update, or optionally verify the previous device.':'Finish the pending USB handoff, reset, recovery or migration before changing the installation mode. The original image and recovery checks are retained.'):component?'Advanced component/recovery file loaded. Its own board, offset and destructive-write checks still apply; this switch filters application builds.':state.installMode==='install'?'Erase & new install deletes node identity and settings. ESP32 uses a merged image; nRF52 validates an erase ZIP first, then writes the application after you reselect the same radio.':'Update writes the application without a whole-chip erase. Required partition migration is checked separately.';
-  if(!locked&&!component&&wadameshSelected())$('install-mode-hint').textContent=state.installMode==='install'?'Wadamesh first install writes its merged image after whole-chip erase. Identity, contacts, channels and settings are deleted.':'Update requires an existing matching Wadamesh layout. App offsets and slot sizes are checked; no Keymind expansion bridge runs.';
+  if(!locked&&!component&&wadameshSelected())$('install-mode-hint').textContent=state.installMode==='install'?'Wadamesh first install writes its merged image after whole-chip erase. Identity, contacts, channels and settings are deleted.':'Update requires an existing matching Wadamesh layout.';
   $('install-mode-hint').classList.toggle('mode-warning',state.installMode==='install'||!!component);
   const missing = missingCatalogErase();
   $('missing-erase').hidden = !missing;
@@ -649,6 +649,7 @@ function syncInstallMode(){
   $('muzi-model-downloads').hidden = !muziBaseModel(hardware) || (!!role && role !== 'companionFull');
   $('muzi-erase-usb').disabled = state.busy || !state.port || dfuIds.has(portId(state.port)) || $('already-bootloader').checked;
   if (missing) $('install-mode-hint').textContent = 'This build has no published erase ZIP. See the recovery options under Installation.';
+  $('install-mode-hint').hidden=!locked&&!component&&!missing&&state.installMode!=='install'&&!wadameshSelected();
 }
 function applyWadameshInstallDefault({explicitMode=false,port=state.port}={}){
   if(!isWadamesh($('provider').value)||explicitMode||installModeLocked())return;
@@ -1073,7 +1074,6 @@ function controls() {
   if(state.migration||state.plan?.needed)revealPanel('migration-options');
   if(state.recovery||(state.pkg?.architecture==='nrf52'&&$('flash-action').value==='wipe'))revealPanel('nrf-actions');
   if(state.plan?.written)revealPanel('verification-options');
-  if($('install-mode-hint').classList.contains('mode-warning'))$('firmware-details').open=true;
   if(state.migrationApproval){
     document.querySelectorAll('[data-lock]').forEach(el=>{el.disabled=true;});
     $('select-port').disabled=state.busy||!('serial'in navigator)||!['waiting-rom','waiting-application'].includes(state.migrationApproval.phase);
@@ -4734,11 +4734,15 @@ function updateDownload() {
   $('bootloader-detail').textContent=info?`${info.cached?'Latest release could not be checked; using our last verified stable':'Our stable'} OTAFIX ${info.version} · ${info.profile}. SHA-256 is checked before loading. ${info.profile.startsWith('xiao_nrf52840_ble')?'This matches the installed bootloader, not proof of the physical module. Confirm the board and same device. ':''}${bootloaderReinstallWarning}`:item?.hardware==='Seeed Studio Xiao nRF52 WIO'?'XIAO and Sense share an application; read the running repeater or matching DFU INFO_UF2.TXT to identify the installed loader. Confirm the physical board. Application updates remain available.':item?.bootloaderUnavailable||'Select exact hardware or a firmware artifact for its board-specific bootloader recommendation; conflicting profiles require an explicit artifact.';
   if(item){
     $('download-firmware').href=item.url;$('download-firmware').removeAttribute('aria-disabled');
-    $('catalog-detail').textContent=[firmwareDowngradeWarning(null,item),item.subtitle,item.notice,item.releaseNotes,item.bootloaderUnavailable].filter(Boolean).join('\n');
+    $('catalog-detail').textContent=[firmwareDowngradeWarning(null,item),item.subtitle,item.notice,item.bootloaderUnavailable].filter(Boolean).join('\n');
   }else{
     $('download-firmware').removeAttribute('href');$('download-firmware').setAttribute('aria-disabled','true');$('catalog-detail').textContent='';
   }
   const links=firmwareFilesLinks({items:state.items,item,provider:$('provider').value||'Keymind Cascade',hardware:$('hardware').value,role:$('role').value});
+  const releaseUrl=firmwareReleaseUrl(item);
+  $('firmware-release-notes').hidden=!releaseUrl;
+  if(releaseUrl)$('firmware-release-notes').href=releaseUrl;
+  else $('firmware-release-notes').removeAttribute('href');
   $('firmware-files').href=links.browseUrl;$('firmware-files').title=links.detail;
   $('download-selected-build').hidden=!links.downloadUrl;
   if(links.downloadUrl){$('download-selected-build').href=links.downloadUrl;$('download-selected-build').removeAttribute('aria-disabled');}

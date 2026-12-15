@@ -43,7 +43,7 @@ import {addWadameshFiles,wadameshFilesZip,wadameshSettingsImport} from '../src/w
 import {sha512} from '@noble/hashes/sha2.js';
 import {assessBootloaderVersion} from '../src/bootloader-version.js';
 import {fetchFirmwareBytes as verifiedDownload} from '../src/downloads.js';
-import {firmwareFilesLinks} from '../src/firmware-links.js';
+import {firmwareFilesLinks,firmwareReleaseUrl} from '../src/firmware-links.js';
 import {selectionLink} from '../src/selection-link.js';
 import {backupCoverage} from '../src/backup-coverage.js';
 import {MERGED_COMPANION_MAC_COMMAND,mergedCompanionBackup,mergedCompanionMac,requireExpandedCompanionSlots} from '../src/merged-companion.js';
@@ -88,7 +88,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   });
   context.assessFirmwareBoard=()=>({status:'match',requiresOverride:false,reason:'Test board identity.'});context.espSlotChoices=espSlotChoices;context.isRunningWadameshTak=isRunningWadameshTak;context.rememberPagerVariant=rememberPagerVariant;context.recallPagerVariant=recallPagerVariant;context.forgetPagerVariant=forgetPagerVariant;
   context.quickHotspotUrl=quickHotspotUrl;context.postFlashBleAdvice=postFlashBleAdvice;context.createNrfActivationCheck=()=>null;context.captureNrfDfuEvidence=captureNrfDfuEvidence;context.nrfDfuEvidenceCurrent=nrfDfuEvidenceCurrent;
-  Object.assign(context,{isRecommendedBuild,recommendedBuild,isPreviewVersion,latestStableFirmwareVersion});
+  Object.assign(context,{isRecommendedBuild,recommendedBuild,isPreviewVersion,latestStableFirmwareVersion,firmwareReleaseUrl});
   context.inspectRadioDefaults=inspectRadioDefaults;context.customizeRadioDefaults=customizeRadioDefaults;
   context.browserTimezonePresetSuggestions=browserTimezonePresetSuggestions;
   context.ipLocationPresetSuggestions=ipLocationPresetSuggestions;
@@ -6815,6 +6815,34 @@ test('real custom inspection wires the byte-level unknown-board assessment into 
 });
 
 const wadaItem=(merged=false)=>({...v4Item,provider:'Wadamesh TAK',role:'gui',version:'tak-beta_103.1',action:merged?'flash-wipe':'flash-update',name:`wadamesh-heltec-v4${merged?'-merged':''}.bin`,url:`https://github.com/jade-on-mesh/wadamesh-tak/releases/download/tak-beta_103.1/wadamesh-heltec-v4${merged?'-merged':''}.bin`,requiredDisplay:'tft',wadameshBuild:'heltec-v4',title:'Wadamesh TAK · standalone',size:merged?5000000:4934464,...(!merged?{requiresExistingProvider:'Wadamesh TAK'}:{})});
+
+test('Wadamesh release notes stay optional while its erase warning remains visible',async()=>{
+  const ui=workbench();await Promise.resolve();
+  ui.context.inventory=[{...wadaItem(true),subtitle:'V4 TFT',notice:'TFT display only.',releaseNotes:'EXACT TARGET - board_target.\nUpstream instructions for many other boards.'}];
+  ui.elements.get('provider').value='Wadamesh TAK';ui.elements.get('artifact').value='0';
+  ui.evaluate('state.items=inventory;state.installMode="install";updateDownload();controls();');
+  assert.equal(ui.elements.get('catalog-detail').textContent,'V4 TFT\nTFT display only.');
+  assert.equal(ui.elements.get('firmware-release-notes').hidden,false);
+  assert.equal(ui.elements.get('firmware-release-notes').href,'https://github.com/jade-on-mesh/wadamesh-tak/releases/tag/tak-beta_103.1');
+  assert.equal(ui.elements.get('install-mode-hint').hidden,false);
+  assert.match(ui.elements.get('install-mode-hint').textContent,/whole-chip erase.*Identity, contacts, channels and settings are deleted/);
+  assert.notEqual(ui.elements.get('firmware-details').open,true);
+  ui.elements.get('firmware-details').open=true;ui.evaluate('controls();');assert.equal(ui.elements.get('firmware-details').open,true);
+  ui.elements.get('firmware-details').open=false;ui.evaluate('controls();');assert.equal(ui.elements.get('firmware-details').open,false);
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('release link clears with selection and routine update copy stays out of the main workflow',async()=>{
+  const ui=workbench();await Promise.resolve();ui.context.inventory=[wadaItem(true)];
+  ui.evaluate('state.items=inventory;');ui.elements.get('artifact').value='0';ui.evaluate('updateDownload();');
+  assert.equal(ui.elements.get('firmware-release-notes').hidden,false);
+  ui.elements.get('artifact').value='';ui.evaluate('updateDownload();syncInstallMode();');
+  assert.equal(ui.elements.get('firmware-release-notes').hidden,true);assert.equal(ui.elements.get('catalog-detail').textContent,'');
+  assert.equal(ui.elements.get('install-mode-hint').hidden,true);
+  ui.elements.get('provider').value='Wadamesh TAK';ui.evaluate('syncInstallMode();');
+  assert.equal(ui.elements.get('install-mode-hint').hidden,false);
+  assert.equal(ui.elements.get('install-mode-hint').textContent,'Update requires an existing matching Wadamesh layout.');
+});
 const takDefaultItems=(hardware='LilyGo T-Deck')=>[
   {...v4Item,provider:'Keymind Cascade',hardware,role:'companionFull',...(hardware==='Heltec v4'?{releaseNotes:'SETUP - https://mikecarper.github.io/MeshCore/firmware_picker/?hardware=heltec_v4'}:{})},
   {...v4Item,provider:'Keymind Cascade',hardware,role:'companionFull',action:'flash-wipe',name:'keymind-board-merged.bin'},
