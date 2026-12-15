@@ -3812,6 +3812,75 @@ test('Bluefy updates the selected verified application without Web Serial or a r
   assert.match(ui.elements.get('notice').textContent,/transfer complete.*reconnect/i);
 });
 
+async function restoredBluetoothHandoff(options={},change=''){
+  const ui=await wirelessUpdateWorkbench(options);
+  const draft=ui.evaluate("wirelessDraftFor('bluetooth',selectedSecureBleItem(),null,'handoff',selectedSecureBleItem().sha256)");
+  ui.context.loadPreparedWirelessUpdate=async()=>({update:draft});
+  if(change)ui.evaluate(change);
+  await ui.evaluate('restoreWirelessUpdate()');
+  ui.evaluate('restoreWirelessCatalogSelection();controls();');
+  return ui;
+}
+
+test('Bluetooth recovers an evicted ZIP only when the downloaded build matches the original digest',async()=>{
+  for(const corruptDownload of [false,true]){
+    const ui=await restoredBluetoothHandoff({corruptDownload});
+    const button=ui.elements.get('update-firmware');
+    assert.equal(button.hidden,false);
+    assert.equal(button.textContent,'Select T096_DFU');
+    assert.match(ui.elements.get('wireless-update-status').textContent,/original ZIP/);
+    await button.onclick();
+    assert.deepEqual(ui.events,corruptDownload?['chooser','download']:['chooser','download','confirm','transfer'],ui.elements.get('notice').textContent);
+    assert.equal(ui.evaluate('state.wirelessDraft.phase'),corruptDownload?'handoff':'transferred');
+  }
+});
+
+test('a changed digest or board profile cannot silently replace the prepared Bluetooth build',async()=>{
+  for(const change of ["sha256:'0'.repeat(64)","bootloaderInfo:{...state.items[0].bootloaderInfo,profile:'other_board'}"]){
+    const ui=await restoredBluetoothHandoff({},"state.items[0]={...state.items[0],"+change+"};");
+    assert.equal(ui.elements.get('update-firmware').hidden,true);
+    assert.equal(ui.elements.get('secure-bluetooth-update').hidden,true);
+    assert.match(ui.elements.get('wireless-update-status').textContent,/original build or board profile is unavailable/);
+    await assert.rejects(ui.evaluate('updateFirmware()'),/original Bluetooth update/);
+    assert.deepEqual(ui.events,[]);
+  }
+});
+
+test('after reload a settings recheck shows the latest version and drops a stale restore target',async()=>{
+  const ui=await wirelessUpdateWorkbench(),device={role:'companion',publicKey:'22'.repeat(32),version:'v1.19.0',model:'Heltec T096'};
+  ui.context.radioSession={device,link:{connected:true}};
+  ui.context.detectMeshCoreCompanion=async()=>device;
+  const record=ui.evaluate("wirelessDraftFor('bluetooth',selectedSecureBleItem(),radioSession.device,'verified',selectedSecureBleItem().sha256)");
+  record.item.version='v1.19.0';
+  record.reportedVersion='v1.19.0';
+  record.settingsCheck='Channels differ.';
+  ui.context.loadPreparedWirelessUpdate=async()=>({update:record});
+  await ui.evaluate('restoreWirelessUpdate()');
+  ui.evaluate('state.bluetooth=radioSession;state.wirelessRestoreTarget={session:radioSession};controls();');
+  const check=ui.elements.get('reconnect-wireless'),status=ui.elements.get('wireless-update-status');
+  assert.equal(check.hidden,false);
+  device.version='v1.18.0';
+  await check.onclick();
+  assert.equal(ui.evaluate('state.wirelessRestoreTarget'),null);
+  assert.match(status.textContent,/Radio reports v1.18.0/);
+  assert.doesNotMatch(status.textContent,/Installed version verified|Channels differ/);
+  device.version='v1.19.0';
+  await check.onclick();
+  assert.match(status.textContent,/Installed version verified: v1.19.0/);
+  assert.doesNotMatch(status.textContent,/Radio reports v1.18.0|Channels differ/);
+});
+
+test('a definite final rejection restores the prepared Bluetooth update instead of offering verification',async()=>{
+  const ui=await restoredBluetoothHandoff(),saved=[];
+  ui.context.savePreparedWirelessUpdate=async draft=>{saved.push(draft.phase);return true;};
+  ui.context.uploadSecureDfu=async(_device,{beforeActivate})=>{beforeActivate();throw Error('final object rejected');};
+  await ui.elements.get('update-firmware').onclick();
+  assert.deepEqual(saved,['handoff','unconfirmed','handoff']);
+  assert.equal(ui.evaluate('state.wirelessDraft.phase'),'handoff');
+  assert.equal(ui.elements.get('reconnect-wireless').hidden,true);
+  assert.match(ui.elements.get('flash-progress-stage').textContent,/final object rejected/);
+});
+
 test('a stopped Bluetooth transfer keeps the error and resume instructions in the progress dialog',async()=>{
   const ui=await wirelessUpdateWorkbench();
   ui.context.uploadSecureDfu=async()=>{throw new Error('The Bluetooth bootloader rejected a firmware packet (8/8).');};

@@ -15,7 +15,7 @@ function metadata(){
 
 export function sameWirelessTarget(previous,update){
   return !!previous&&validHash(update.sha256)&&previous.sha256===update.sha256&&
-    previous.publicKey===update.publicKey&&previous.method===update.method;
+    previous.publicKey===update.publicKey&&previous.method===update.method&&previous.component===update.component;
 }
 
 async function removeImage(id){
@@ -51,15 +51,18 @@ export async function loadPreparedWirelessUpdate(){
     if(['transferred','verified'].includes(update.phase))return {update};
     // A missing final receipt permits verification even when this browser has
     // evicted the image. Only offer a resume with the original, checked bytes.
-    const verification=update.phase==='unconfirmed'?{update}:null;
-    if(verification&&(update.method!=='bluetooth'||update.trialImageHash))return verification;
-    if(!validHash(update.sha256))return verification;
+    const check=update.phase==='unconfirmed';
+    if(check&&(update.method!=='bluetooth'||update.trialImageHash||update.component==='bootloader'))return {update};
+    if(!validHash(update.sha256))return check?{update}:null;
+    // Before transfer, a catalog ZIP can be fetched again if its original
+    // digest, board and build still match. Never substitute another build.
+    const fallback=check||(update.method==='bluetooth'&&update.phase==='handoff')?{update}:null;
     try{
       const file=await (await caches.open(imageCache)).match(imageUrl(update.id));
-      if(!file)return verification;
+      if(!file)return fallback;
       const bytes=new Uint8Array(await file.arrayBuffer());
-      return bytes.length>0&&bytes.length<=64<<20&&hash(bytes)===update.sha256?{update,bytes}:verification;
-    }catch{return verification;}
+      return bytes.length>0&&bytes.length<=64<<20&&hash(bytes)===update.sha256?{update,bytes}:fallback;
+    }catch{return fallback;}
   }catch{return null;}
 }
 

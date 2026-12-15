@@ -41,6 +41,22 @@ test('a missing final Bluetooth receipt retains the checked ZIP across reloads u
   assert.equal(images.size,0);
 });
 
+test('an evicted or corrupt Bluetooth handoff keeps the expected digest without supplying changed bytes',async t=>{
+  const {images}=browser(t),handoff={...draft,phase:'handoff'};
+  await savePreparedWirelessUpdate(handoff,bytes);
+  const [key]=images.keys();
+  images.set(key,new Response(Uint8Array.of(4,3,2,1)));
+  for(const evicted of [false,true]){
+    if(evicted)images.clear();
+    const loaded=await loadPreparedWirelessUpdate();
+    assert.equal(loaded.update.phase,'handoff');
+    assert.equal(loaded.update.sha256,draft.sha256);
+    assert.equal(loaded.bytes,undefined);
+  }
+  await savePreparedWirelessUpdate({...handoff,method:'wifi'});
+  assert.equal(await loadPreparedWirelessUpdate(),null);
+});
+
 test('a missing or changed image and a trial boot allow verification only',async t=>{
   const {images}=browser(t),update={...draft,phase:'unconfirmed'};
   await savePreparedWirelessUpdate(update,bytes);

@@ -98,9 +98,15 @@ temporary recovery loaders retain the preparation and page waits. Leave
 power connected through activation.
 
 If the radio restarts before Bluetooth delivers the final reply, select
-**Reconnect & verify** or **Reconnect & check settings**. Resume with the
-same firmware only if the radio is still in DFU. The browser checks the
-saved image digest before reuse.
+**Reconnect & verify**, **Reconnect & check settings** or **Reconnect & verify
+bootloader**. This check survives a reload in the same tab. Resume with the
+same firmware only if the radio is still in DFU. Keep the downloaded settings
+backup for comparison after a reload.
+
+If the browser clears a prepared ZIP before transfer, the flasher can fetch
+the original catalog build again. It checks the board profile and file digest
+before upload. For a missing local ZIP, discard the prepared update and
+select the original file again.
 
 When a transfer stops after erase, retry with the same firmware. If the
 radio reports repeated startup failures, choose a known working build or an

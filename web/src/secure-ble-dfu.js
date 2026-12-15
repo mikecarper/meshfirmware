@@ -47,7 +47,7 @@ class SecureDfuLink {
     };
     this.onNotify = event => {
       const value = event.target.value;
-      if (value?.byteLength < 3 || value?.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
+      if (!value || value.byteLength < 3 || value.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
       // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
       if ((op === otafixStatus || op === otafixDetail || op === otafixInfo || op === otafixProfile) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
@@ -60,6 +60,7 @@ class SecureDfuLink {
       }
       const alreadyExecuted = status === 8 && this.pending?.allowCommittedBoundary;
       if (status !== 1 && !alreadyExecuted) {
+        if (this.pending?.final && op === execute) this.finalExecuteRejected = true;
         return this.fail(new Error(`The bootloader rejected DFU operation ${op} (status ${status}).`));
       }
       if (this.pending?.op !== op || value.byteLength !== this.pending.length) {
@@ -281,6 +282,9 @@ async function readBootloaderStatus(link, component, size, target, log) {
   const status = await readStatus(link);
   if (!status) {
     if (component === 'bootloader') throw new Error('This radio did not confirm Bluetooth bootloader updates. Use USB to update the bootloader.');
+    // A known OTAFIX target must identify itself on every connection. An
+    // unsupported response here can mean a different radio was selected.
+    if (target) throw new Error('This bootloader did not report the expected OTAFIX profile. Check the selected radio or use USB.');
     return;
   }
   const { reason, capacity } = status;
@@ -306,7 +310,14 @@ async function readBootloaderStatus(link, component, size, target, log) {
   }
 }
 
-async function transferImage(link, command, image, { interval, tryFast }, onReceipt, onProgress) {
+async function transferImage(link, command, image, { interval, tryFast }, onReceipt, onProgress, beforeActivate) {
+  const commitObject = (end, resumed = false) => {
+    const final = end === image.length;
+    // The browser can be suspended as soon as the radio starts rebooting.
+    // Record the pending check before the last EXECUTE, including on resume.
+    if (final) beforeActivate();
+    return link.request([execute], 3, {final, allowCommittedBoundary:resumed && !final});
+  };
   // Read both objects before CREATE or EXECUTE. Never erase another transfer
   // on reconnect. The command includes the expected image SHA-256.
   const staged = await link.select(commandObject, command);
@@ -329,7 +340,7 @@ async function transferImage(link, command, image, { interval, tryFast }, onRece
     // At an object boundary the last EXECUTE receipt may have been lost.
     // OTAFIX accepts a repeated EXECUTE. Nordic SDK 15–17 can return status
     // 8 for an already committed boundary. Never use that as final success.
-    await link.request([execute], 3, { final: offset === image.length, allowCommittedBoundary: offset < image.length });
+    await commitObject(offset, true);
   }
   onReceipt(offset);
   while (offset < image.length) {
@@ -345,14 +356,14 @@ async function transferImage(link, command, image, { interval, tryFast }, onRece
     // Reset the receipt counter, including when resuming a partial object.
     await link.request([setPrn, interval, 0]);
     crc = await link.transferObject(image, offset, end, crc, interval, onReceipt);
-    await link.request([execute], 3, { final: end === image.length });
+    await commitObject(end);
     offset = end;
   }
   return resumedFrom;
 }
 
 export async function uploadSecureDfu(device, { command, image, target, component = 'application', diagnostics = false,
-  onDiagnostic = () => {}, onProgress = () => {}, onBytesConfirmed = () => {} }) {
+  onDiagnostic = () => {}, onProgress = () => {}, onBytesConfirmed = () => {}, beforeActivate = () => {} }) {
   if (!(command instanceof Uint8Array) || !command.length || command.length > 256 ||
       !(image instanceof Uint8Array) || image.length < 8 || image.length > 1024 * 1024 || image.length % 4) {
     throw new Error('Choose a valid nRF52840 DFU package.');
@@ -375,15 +386,17 @@ export async function uploadSecureDfu(device, { command, image, target, componen
       if (diagnostics || component === 'bootloader') {
         await readBootloaderStatus(link, component, image.length, target, onDiagnostic);
       }
-      const resumedFrom = await transferImage(link, command, image, profile, onReceipt, report);
+      const resumedFrom = await transferImage(link, command, image, profile, onReceipt, report, beforeActivate);
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
       return { bytes: image.length, resumedFrom };
     } catch (error) {
       const dropped = error.code === disconnectCode || (error.name === 'NetworkError' && !device.gatt.connected);
       if (link.finalExecuteSent) {
-        if (error.code === timeoutCode || dropped) {
+        // An unrelated or malformed notification cannot prove that the radio
+        // rejected activation. Keep the check available in that case, too.
+        if (!link.finalExecuteRejected) {
           throw Object.assign(new Error(
-            'Bluetooth stopped responding before the transfer was confirmed. Reconnect to check the installed version before retrying.',
+            'Bluetooth lost the final reply before the transfer was confirmed. Reconnect to check the installed version before retrying.',
             { cause: error },
           ), { code: error.code, dfuUnconfirmed: true });
         }

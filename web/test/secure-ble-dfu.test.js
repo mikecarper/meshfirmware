@@ -200,6 +200,10 @@ test('a different or unconfirmed DFU target stops before object selection or dat
     assert.ok(radio.operations.every(([op]) => [0xd0,0xd2,0xd4].includes(op)));
     assert.equal(radio.packetWrites.length,0);
   }
+  const legacy = new Radio({unsupported:true});
+  await assert.rejects(uploadSecureDfu(legacy,{command,image,target,diagnostics:true}), /expected OTAFIX profile/);
+  assert.deepEqual(legacy.operations,[[0xd0,0]]);
+  assert.equal(legacy.packetWrites.length,0);
   const wrong = new Radio({info,profile:[profile[0],1,0]});
   await assert.rejects(uploadSecureDfu(wrong,{command,image,target,diagnostics:true}), /match the bootloader/);
   assert.deepEqual(wrong.operations.map(([op])=>op),[0xd0,0xd2,0xd4]);
@@ -258,11 +262,14 @@ test('resumes a matching partial command, partial data, boundary or final object
   for (const [commandOffset, dataOffset, committed] of [[17, 0, 0], [75, 0, 0], [75, 853, 800], [75, 800, 400],
     [75, 800, 800], [75, 1300, 1200], [75, 1300, 1300]]) {
     const radio = new Radio({ commandOffset, dataOffset, committed });
-    const confirmed = [];
-    const result = await uploadSecureDfu(radio, { command, image, onBytesConfirmed: (offset, total) => {
+    const confirmed = [],activations=[];
+    const result = await uploadSecureDfu(radio, { command, image, beforeActivate:()=>{
+      activations.push([radio.data[2].length,radio.operations.length]);
+    },onBytesConfirmed: (offset, total) => {
       assert.equal(total, image.length);
       confirmed.push(offset);
     } });
+    assert.deepEqual(activations,[[image.length,radio.operations.length-1]]);
     assert.equal(result.resumedFrom, dataOffset);
     assert.equal(confirmed[0], dataOffset);
     assert.equal(confirmed.at(-1), image.length);
@@ -330,6 +337,25 @@ test('disconnect without final EXECUTE receipt is unconfirmed, queued final rece
   assert.equal(lost.connections, 1);
   const late = new Radio({ lateFinal: true });
   assert.equal((await uploadSecureDfu(late, { command, image })).bytes, image.length);
+});
+
+test('only a rejection for the actual final EXECUTE rules out verification', async () => {
+  for (const [operation, words, status] of [[3, [], 8], [4, [0], 1], [4, [], 8]]) {
+    const radio = new Radio({silentFinal:true});
+    const request = radio.request.bind(radio);
+    radio.request = bytes => {
+      const result = request(bytes);
+      if (bytes[0] === 4 && radio.committed === image.length) radio.notification(operation,words,status);
+      return result;
+    };
+    const rejected = operation === 4 && status === 8;
+    await assert.rejects(uploadSecureDfu(radio,{command,image}), error => {
+      assert.equal(!!error.dfuUnconfirmed,!rejected);
+      assert.match(error.message,rejected ? /status 8/ : /check the installed version/);
+      return true;
+    });
+    assert.equal(radio.connections,1);
+  }
 });
 
 test('a failed final Bluetooth write waits briefly for a queued receipt and never resends', async () => {
