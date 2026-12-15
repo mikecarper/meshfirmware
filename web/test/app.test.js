@@ -6109,6 +6109,55 @@ test('the bootloader shortcut switches text Companion, backs it up on the same l
   }
 });
 
+test('a custom USB bootloader keeps the Companion backup and reinstall flow even when the catalog is current',async()=>{
+  const ui=await retainedBootloaderWorkbench(),key='meshfirmware.bootloaderBackup';
+  const file=new File([new Uint8Array(96)],'tracker-candidate.zip');
+  Object.assign(ui.info,{profile:'t1000_e',deviceName:'T1KE_DFU'});
+  ui.evaluate('state.device.bootloaderVersion="OTAFIX2.4.12";controls();');
+  const pkg=ui.context.bootPkg={...ui.context.bootPkg,name:file.name,sha256:'d'.repeat(64)};
+  ui.context.hash=()=>pkg.sha256;
+  ui.context.prepareCustomBootloader=(inspected,info,transport)=>{
+    assert.equal(inspected,pkg);assert.equal(info,ui.info);assert.equal(transport,'usb');
+    return {version:'2.4.16'};
+  };
+  ui.context.confirm=async(title,detail)=>{
+    assert.match(title,/2.4.16/);assert.match(detail,/tracker-candidate.zip/);
+    return true;
+  };
+  const input=ui.elements.get('custom-bootloader-file'),button=ui.elements.get('custom-bootloader-update');
+  input.files=[file];input.onchange();
+  assert.equal(button.disabled,false,ui.elements.get('custom-bootloader-status').textContent);
+  ui.elements.get('skip-backup').checked=true;
+  await button.onclick();
+  assert.deepEqual(ui.calls,['capture-backup','download-backup','enter-dfu'],ui.elements.get('notice').textContent);
+  assert.equal(JSON.parse(ui.tabStorage.get(key)).bootloaderSha,pkg.sha256);
+  assert.equal(ui.info.version,'2.4.12');
+  assert.notEqual(ui.info.sha256,pkg.sha256);
+  ui.context.navigator.serial.requestPort=async()=>({getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0057})});
+  serialMock(ui);
+  ui.context.confirm=async(_title,detail)=>{
+    assert.match(detail,/Custom OTAFIX 2.4.16/);
+    return true;
+  };
+  ui.context.flashNrf=async(_link,image)=>ui.calls.push('flash:'+image.sha256);
+  await ui.elements.get('select-port').onclick();
+  assert.ok(ui.calls.includes('flash:'+pkg.sha256),ui.elements.get('notice').textContent);
+  assert.equal(JSON.parse(ui.tabStorage.get(key)).phase,'reinstall');
+  assert.equal(ui.elements.get('artifact').value,'0');
+});
+
+test('changing the USB radio while picking a custom bootloader prevents backup and DFU',async()=>{
+  const ui=await retainedBootloaderWorkbench();
+  Object.assign(ui.info,{profile:'t1000_e',deviceName:'T1KE_DFU'});
+  const input=ui.elements.get('custom-bootloader-file');
+  input.files=[new File([new Uint8Array(96)],'tracker-candidate.zip')];
+  ui.context.prepareCustomBootloader=()=>({version:'2.4.16'});
+  ui.context.confirm=async()=>{ui.evaluate('state.port=null;');return true;};
+  await ui.elements.get('custom-bootloader-update').onclick();
+  assert.deepEqual(ui.calls,[]);
+  assert.match(ui.elements.get('notice').textContent,/changed/);
+});
+
 test('bootloader shortcut saves a verified backup before DFU and retains it through reinstall and restore',async()=>{
   const ui=await retainedBootloaderWorkbench(),key='meshfirmware.bootloaderBackup';
   ui.elements.get('skip-backup').checked=true;

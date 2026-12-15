@@ -1,7 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { zipSync } from 'fflate';
 import { assessBootloaderVersion } from './bootloader-version.js';
-import { crc32, fail } from './firmware.js';
+import { crc32, fail, hash } from './firmware.js';
+import { matchesOtafixBoardId } from './board-detection.js';
 
 // OTAFIX builds derive their Secure DFU hardware ID from the exact build
 // target. RAK3401 predates that convention and retains its assigned ID.
@@ -125,9 +126,37 @@ export function nordicApplicationZip(pkg, info, installed) {
 // OTAFIX publishes a combined Legacy ZIP. Secure self-update may send only
 // the exact padded bootloader. Never transmit the bundled SoftDevice.
 export function prepareSecureBootloader(pkg, info) {
+  if (!info?.version || !/^[a-f0-9]{64}$/.test(info.sha256) || pkg?.sha256 !== info.sha256)
+    fail('Expected the verified OTAFIX bootloader ZIP for this board.');
+  return bootloaderPacket(pkg, info, info.version).packet;
+}
+
+// The combined ZIP replaces S140 over USB. Only the bootloader portion
+// travels over Secure BLE. These are the two stock S140 images in OTAFIX.
+const stackDigests = new Map([
+  [0xb6, '1cba9a699dbc1629f9a8073a7bad0328afbdd53c192a8c4c707f6cfef613d23e'],
+  [0x123, 'fbd42f29af8f95309e7aaef9f60994e4749526c3e0c08cb30a8bf44bbda78663'],
+]);
+
+export function prepareCustomBootloader(pkg, info, transport) {
+  if (!['usb','bluetooth'].includes(transport) || pkg?.dfuVersion !== 0.5 || pkg.erase || /^(R_|S_)/i.test(pkg.name))
+    fail('Choose a standard OTAFIX bootloader ZIP. Recovery and signed-only builds use separate tools.');
+  const result = bootloaderPacket(pkg, info, null);
+  const {image, target} = result.packet;
+  const view = new DataView(image.buffer, image.byteOffset, image.length);
+  if (!matchesOtafixBoardId(info.profile, view.getUint32(image.length-56,true)))
+    fail('The bootloader USB identity does not match this board profile.');
+  const flags = new TextDecoder('latin1').decode(image);
+  if (/R_0x[0-9a-f]{8}|DFUPK256|S_v[0-9]+\./i.test(flags))
+    fail('Recovery and signed-only builds use separate tools. Choose the standard OTAFIX ZIP.');
+  if (transport === 'usb' && hash(pkg.payload.subarray(0,pkg.sdSize)) !== stackDigests.get(target.fwid))
+    fail('The ZIP does not contain the expected S140 SoftDevice for this board. No firmware was sent.');
+  return result;
+}
+
+function bootloaderPacket(pkg, info, expectedVersion) {
   const target = secureBleTarget(info);
-  if (!target || !/^[a-f0-9]{64}$/.test(info.sha256) || pkg?.sha256 !== info.sha256 ||
-      pkg.architecture !== 'nrf52' || pkg.kind !== 'softdevice_bootloader' || pkg.mode !== 3 ||
+  if (!target || pkg?.architecture !== 'nrf52' || pkg.kind !== 'softdevice_bootloader' || pkg.mode !== 3 ||
       !pkg.sdSize || pkg.blSize !== 0xa000 || pkg.sdSize + pkg.blSize !== pkg.payload.length) {
     fail('Expected the verified OTAFIX bootloader ZIP for this board.');
   }
@@ -143,7 +172,7 @@ export function prepareSecureBootloader(pkg, info) {
       read(m + 12) !== 0xf4000 || read(m + 16) !== image.length || !read(m + 20) ||
       name.length > 15 || !image.subarray(m + 24, m + 40).every((v, i) => v === (name[i] ?? 0)) ||
       read(ext) !== 0x324d4c42 || read(ext + 4) !== 0x54464f53 || read(ext + 8) !== 0x00200002 ||
-      release !== info.version || (version & 255) !== 255 ||
+      (expectedVersion !== null && release !== expectedVersion) || !version || version === 0xffffffff || (version & 255) !== 255 ||
       read(ext + 16) !== (target.fwid << 16 | 140) || read(ext + 20) !== target.base ||
       read(ext + 24) !== 1 || read(ext + 28) !== 0) {
     fail('The bootloader does not match this board, stable release or Bluetooth stack.');
@@ -152,5 +181,5 @@ export function prepareSecureBootloader(pkg, info) {
   bytes.setUint32(m + 40, 0, true);
   if (crc32(image) !== checksum) fail('The bootloader image checksum failed.');
   bytes.setUint32(m + 40, checksum, true);
-  return {...securePacket(image, target, version, 2), component: 'bootloader'};
+  return {version:release, packet:{...securePacket(image, target, version, 2), component:'bootloader'}};
 }

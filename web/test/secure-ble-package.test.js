@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
-import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
-import {hash,inspectFirmware} from '../src/firmware.js';
+import { nordicApplicationZip, prepareCustomBootloader, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
+import {crc32,hash,inspectFirmware} from '../src/firmware.js';
 import {trackerBootloader} from './fixtures/legacy-dfu.js';
 
 const info = {profile:'heltec_t096',deviceName:'T096_DFU',url:'https://example.test/heltec_t096_bootloader_s140_6.1.1.zip'};
@@ -38,6 +38,30 @@ test('Secure bootloader objects include the original BL only, bound to the stabl
   pkg.payload[pkg.sdSize+200]^=1;
   assert.throws(()=>prepareSecureBootloader(pkg,info),/checksum failed/);
 });
+test('custom bootloaders use the embedded version, board and stack even when renamed',()=>{
+  const {zip}=trackerBootloader();
+  const board={profile:'t1000_e',deviceName:'T1KE_DFU',url:'https://example.test/t1000_e_bootloader_s140_7.3.0.zip',version:'2.4.15'};
+  const pkg=inspectFirmware('renamed.zip',zip);
+  const custom=prepareCustomBootloader(pkg,board,'bluetooth');
+  assert.equal(custom.version,'2.4.17');
+  assert.equal(custom.packet.image.length,40960);
+  // The tiny simulated SoftDevice must never be written over USB.
+  assert.throws(()=>prepareCustomBootloader(pkg,board,'usb'),/S140/);
+  for(const override of [{deviceName:'T096_DFU'},{profile:'xiao_nrf52840_ble'},{url:board.url.replace('7.3.0','6.1.1')}])
+    assert.throws(()=>prepareCustomBootloader(pkg,{...board,...override},'bluetooth'),/board/);
+  for(const marker of ['R_0x020411FF','DFUPK256']){
+    const altered=inspectFirmware('renamed.zip',zip);
+    const image=altered.payload.subarray(altered.sdSize);
+    image.set(new TextEncoder().encode(marker),100);
+    const words=new DataView(image.buffer,image.byteOffset,image.byteLength);
+    words.setUint32(image.length-36,0,true);
+    words.setUint32(image.length-36,crc32(image),true);
+    assert.throws(()=>prepareCustomBootloader(altered,board,'bluetooth'),/Recovery and signed-only/);
+  }
+  pkg.payload[pkg.sdSize+100]^=1;
+  assert.throws(()=>prepareCustomBootloader(pkg,board,'bluetooth'),/checksum failed/);
+});
+
 function application() {
   const payload = Uint8Array.from({length:64}, (_, i) => i);
   const vectors = new DataView(payload.buffer);

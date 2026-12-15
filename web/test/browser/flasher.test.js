@@ -112,6 +112,7 @@ async function downloadFrom(page, selector) {
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
+  ['customBootloader','Bluefy backs up and sends only the bootloader from a local ZIP without fetching the release'],
   ['lostBootloader','Bluefy can verify the bootloader after a missing final receipt without repeating the update'],
   ['reloadFinal','Bluefy reload during a missing final receipt offers verification before another DFU connection'],
   ['lostFinal','Bluefy verifies the running app after a missing final receipt without resending the image'],
@@ -138,7 +139,8 @@ for (const [mode,title] of [
   const name=`t1000e_companion_radio_full-${version}.zip`, url=`https://example.test/${name}`;
   const publishedName=local?'t1000e_companion_radio_full-v1.18.0.1.zip':name;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
-  const selfUpdate=mode==='bootloader'||mode==='lostBootloader',bl=trackerBootloader();
+  const customBootloader=mode==='customBootloader';
+  const selfUpdate=mode==='bootloader'||mode==='lostBootloader'||customBootloader,bl=trackerBootloader();
   const tag='v0.11.0-OTAFIX2.4.17',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
   const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
   const zipName=`t1000_e_bootloader-${tag}_s140_7.3.0.zip`;
@@ -155,7 +157,7 @@ for (const [mode,title] of [
   const item={project:'MeshCore',provider,hardware,role,version:local?'v1.18.0.1':version,architecture:'nrf52',
     action:'flash',name:publishedName,url:`https://example.test/${publishedName}`};
   await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{...item,sha256}]}}));
-  if(selfUpdate)await context.route(zip.url,route=>route.fulfill({body:bl.zip,headers:{'access-control-allow-origin':'*'}}));
+  if(selfUpdate&&!customBootloader)await context.route(zip.url,route=>route.fulfill({body:bl.zip,headers:{'access-control-allow-origin':'*'}}));
   else if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
@@ -409,6 +411,16 @@ for (const [mode,title] of [
   assert.equal(await page.locator('#flash-secure-bluetooth').isVisible(),false);
   const bootloader=page.locator('#quick-bootloader-update');
   assert.equal(await bootloader.isVisible(),selfUpdate||mode==='legacy');
+  if(customBootloader||mode==='legacy'){
+    await page.locator('#advanced-options > summary').click();
+    await page.locator('#custom-bootloader-options > summary').click();
+    await page.locator('#custom-bootloader-file').setInputFiles({name:'local-tracker.zip',mimeType:'application/zip',buffer:bl.zip});
+    assert.equal(await page.locator('#custom-bootloader-update').isEnabled(),customBootloader);
+    if(!customBootloader){
+      assert.match(await page.locator('#custom-bootloader-status').textContent(),/Use USB.*2.4.16/);
+      await page.locator('#advanced-options > summary').click();
+    }
+  }
   if(mode==='legacy'){
     await bootloader.click();
     await page.getByRole('button',{name:'Got it'}).click({timeout:3000});
@@ -417,9 +429,11 @@ for (const [mode,title] of [
   if(selfUpdate){
     assert.ok((await bootloader.boundingBox()).y>(await update.boundingBox()).y);
     assert.equal(await page.locator('#quick-bootloader-version').textContent(),'2.4.16 → OTAFIX 2.4.17');
-    await bootloader.click();
+    if(customBootloader)await page.locator('#custom-bootloader-update').click();
+    else await bootloader.click();
     await page.locator('#confirm-submit').waitFor({timeout:4000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
     assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
+    if(customBootloader)assert.match(await page.locator('dialog[open]').textContent(),/Custom ZIP.*local-tracker.zip/);
     const [backup]=await Promise.all([page.waitForEvent('download'),page.locator('#confirm-submit').click()]);
     assert.match(backup.suggestedFilename(),/^mc\.config_backup\.bluetooth\..*\.json$/);
     const select=page.locator('#question-actions button[value="continue"]');

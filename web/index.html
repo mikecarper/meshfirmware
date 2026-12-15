@@ -434,6 +434,13 @@
         </div>
         <div>
           <details id="bootloader-options"><summary>Standard OTAFIX bootloader · latest stable</summary><p id="bootloader-detail" class="hint">Recommendations use our latest stable release's exact-board manifest. Select matching hardware or an explicit artifact. nRF52 uses the serial DFU ZIP, never a mounted drive. Recovery builds remain separate.</p><select id="bootloader-source" aria-label="Board bootloader ZIP" data-lock></select><button id="load-bootloader" class="secondary" data-lock>Load bootloader ZIP</button></details>
+          <details id="custom-bootloader-options">
+            <summary>Custom OTAFIX bootloader</summary>
+            <label for="custom-bootloader-file">Standard OTAFIX ZIP for this board</label>
+            <input id="custom-bootloader-file" type="file" accept=".zip" data-lock>
+            <p class="hint" id="custom-bootloader-status" aria-live="polite"></p>
+            <button id="custom-bootloader-update" class="secondary" type="button" data-lock disabled>Use custom bootloader</button>
+          </details>
           <details id="dfu-key-options">
             <summary>Signed-only OTAFIX bootloader</summary>
             <label for="dfu-key-phrase">Signing key password</label>

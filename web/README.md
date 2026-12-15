@@ -177,6 +177,21 @@ space below the settings area before sending the 40 KiB bootloader. Keep power
 connected through restart. Reconnect to verify the installed version. Use USB
 if the radio cannot confirm support or rejects the update.
 
+To install a local build, connect the running Companion and leave its matching
+application selected. Open **Advanced options & troubleshooting → Custom
+OTAFIX bootloader** and choose the standard board ZIP. Keep it zipped. Check
+the filename, version and SHA-256 against the file you trust. The flasher
+checks the board and image but cannot verify who built a local file.
+
+- **USB** downloads a Companion backup before DFU. The ZIP includes S140.
+  Reinstall the selected application, then check your settings.
+- **Bluetooth** requires an installed standard OTAFIX 2.4.16 or later and a
+  strictly newer bootloader. The flasher backs up the Companion and sends
+  only the 40 KiB bootloader. Use USB to reinstall the same version.
+- A radio already in DFU cannot provide an application backup. Keep your
+  existing backup. Recovery bridges and signed-only templates have separate
+  controls in Advanced options.
+
 For the Nordic app workflow, connect the running nRF52 Companion, select its
 Bluetooth or Full Companion build under **Update**, and click **Download
 Bluetooth update ZIP**. The flasher checks the file against the release or
