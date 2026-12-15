@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32 } from '../src/firmware.js';
-import { chooseSecureDfuDevice, uploadSecureDfu } from '../src/secure-ble-dfu.js';
+import { chooseSecureDfuDevice, readDfuDiagnostics, uploadSecureDfu } from '../src/secure-ble-dfu.js';
 
 const command = Uint8Array.from({ length: 75 }, (_, n) => n + 1);
 const image = Uint8Array.from({ length: 1300 }, (_, n) => (n * 31) & 255);
@@ -51,6 +51,7 @@ class Radio extends EventTarget {
         assert.equal(uuid, service);
         return { getCharacteristic: async id => {
           assert.ok(id === control || id === packet);
+          if (this.diagnosticsOnly) assert.equal(id, control);
           return id === control ? this.control : this.packet;
         } };
       },
@@ -77,6 +78,9 @@ class Radio extends EventTarget {
     if (op === 0xd0) {
       if (this.unsupported) return this.notification(op, [], 2);
       this.notification(op, [(this.schema ?? 1) | (this.reason << 8) | (this.space << 16)]);
+    } else if (op === 0xd1) {
+      if (!this.detail) return this.notification(op, [], 2);
+      this.notification(op, this.detail);
     } else if (op === 6) {
       this.kind = kind;
       this.notification(op, [kind === 1 ? 256 : this.maximum, ...this.check()]);
@@ -118,6 +122,36 @@ class Radio extends EventTarget {
     } else throw new Error('Unknown opcode ' + op);
   }
 }
+
+test('diagnostic reads preserve a resumable transfer and disconnect without opening the packet characteristic', async () => {
+  const radio = new Radio({ diagnosticsOnly: true, olderBrowser: true, reason: 4, dataOffset: 80,
+    detail: [0x0a020401, 228123, 710296] });
+  assert.equal(await readDfuDiagnostics(radio), 'Bluetooth connection lost · Secure BLE · receiving firmware · 228123 of 710296 bytes received.');
+  assert.deepEqual(radio.operations, [[0xd0, 0], [0xd1, 0]]);
+  assert.equal(radio.packetWrites.length, 0);
+  assert.equal(radio.data[2].length, 80);
+  assert.equal(radio.gatt.connected, false);
+});
+
+test('diagnostic reads handle empty records, old firmware and malformed replies', async () => {
+  for (const [options, expected] of [
+    [{ unsupported: true }, /does not support/],
+    [{ reason: 0 }, /No DFU failure/],
+    [{ reason: 8 }, /60 seconds/],
+    [{ reason: 8, detail: [0x01010801, 0, 0] }, /60 seconds · Bluetooth · connected/],
+    [{ reason: 7, detail: [0x0b030701, 65536, 65536] }, /checksum failed · Legacy BLE · verifying/],
+  ]) {
+    const radio = new Radio(options);
+    assert.match(await readDfuDiagnostics(radio), expected);
+    assert.equal(radio.gatt.connected, false);
+    assert.ok(radio.operations.every(([op]) => [0xd0, 0xd1].includes(op)));
+  }
+  for (const detail of [[4], [0x0a020402, 0, 0], [0x0a020801, 0, 0], [0x0a020401, 2, 1], [0x0a020401, 0, 0xffffffff]]) {
+    const radio = new Radio({ reason: 4, detail });
+    await assert.rejects(readDfuDiagnostics(radio), /Invalid DFU|Unexpected Bluetooth/);
+    assert.equal(radio.gatt.connected, false);
+  }
+});
 
 test('chooser filters on Secure DFU and leaves the radio untouched', async () => {
   const radio = new Radio();

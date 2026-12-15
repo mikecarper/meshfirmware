@@ -112,6 +112,7 @@ async function downloadFrom(page, selector) {
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
+  ['diagnostics','Bluefy reads the last DFU fault without a firmware or Companion connection'],
   ['local','Bluefy updates a T1000-E from a custom ZIP and checks settings'],
   ['trial','Bluefy automatically stages a slot trial and checks promotion on reconnect'],
   ['protected','Bluefy backs up the T1000-E and uses in-place DFU below an occupied recovery page'],
@@ -178,6 +179,7 @@ for (const [mode,title] of [
       if(op===2)interval=arg;
       const object=objects[selected];
       if(op===0xd0)notify(op,1,1|(4<<8)|(40960<<16));
+      else if(op===0xd1)notify(op,1,0x0a020401,228123,710296);
       else if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
       else if(op===3)notify(op,1,object.offset,object.crc);
       else{
@@ -294,6 +296,20 @@ for (const [mode,title] of [
   },{imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
     savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
+  if(mode==='diagnostics'){
+    await page.locator('#advanced-options > summary').click();
+    await page.locator('#bluetooth-diagnostics > summary').click();
+    await page.locator('#read-dfu-diagnostics').click();
+    await page.locator('#dfu-diagnostics-status').getByText(/Secure BLE · receiving firmware · 228123 of 710296 bytes/).waitFor({timeout:4000});
+    const result=await page.evaluate(()=>window.dfuFixture);
+    assert.equal(result.chooser,1);
+    assert.equal(result.connections,1);
+    assert.equal(result.activated,false);
+    assert.deepEqual(result.received,[]);
+    assert.equal(await page.evaluate(()=>window.companionFixture.chooser),0);
+    verifyTraffic();
+    return;
+  }
   if(mode==='legacy'){
     assert.equal(await page.locator('#provider').inputValue(),provider);
     assert.equal(await page.locator('#hardware').inputValue(),'');

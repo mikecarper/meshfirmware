@@ -5,7 +5,7 @@ const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
-const otafixStatus = 0xd0;
+const otafixStatus = 0xd0, otafixDetail = 0xd1;
 const lastFailure = {
   2: 'DFU timed out', 3: 'image rejected', 4: 'Bluetooth connection lost',
   5: 'Bluetooth failed to start', 6: 'insufficient space', 7: 'checksum failed',
@@ -46,7 +46,7 @@ class SecureDfuLink {
       if (value?.byteLength < 3 || value?.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
       // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
-      if (op === otafixStatus && this.pending?.op === op && status === 2 && value.byteLength === 3) {
+      if ((op === otafixStatus || op === otafixDetail) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
         return this.pending.resolve(null);
       }
       // OTAFIX uses 0x60/0x08/0x08 for a rejected packet write, which has
@@ -88,7 +88,7 @@ class SecureDfuLink {
     }
   }
 
-  async open() {
+  async open({ diagnosticsOnly = false } = {}) {
     this.device.addEventListener('gattserverdisconnected', this.onDisconnect);
     const server = await this.bounded(async () => {
       const connected = await this.device.gatt.connect();
@@ -100,10 +100,12 @@ class SecureDfuLink {
     this.opened = true;
     const service = await this.bounded(() => server.getPrimaryService(serviceUuid));
     this.control = await this.bounded(() => service.getCharacteristic(controlUuid));
-    this.packet = await this.bounded(() => service.getCharacteristic(packetUuid));
     this.writeControl = (this.control.writeValueWithResponse || this.control.writeValue)?.bind(this.control);
-    this.writePacket = (this.packet.writeValueWithoutResponse || this.packet.writeValue)?.bind(this.packet);
-    if (!this.writeControl || !this.writePacket) throw new Error('The browser cannot write to this Secure DFU service.');
+    if (!diagnosticsOnly) {
+      this.packet = await this.bounded(() => service.getCharacteristic(packetUuid));
+      this.writePacket = (this.packet.writeValueWithoutResponse || this.packet.writeValue)?.bind(this.packet);
+    }
+    if (!this.writeControl || (!diagnosticsOnly && !this.writePacket)) throw new Error('The browser cannot write to this Secure DFU service.');
     this.control.addEventListener('characteristicvaluechanged', this.onNotify);
     await this.bounded(() => this.control.startNotifications());
   }
@@ -206,11 +208,43 @@ class SecureDfuLink {
   }
 }
 
-async function readBootloaderStatus(link, component, size, log) {
+async function readStatus(link) {
   const reply = await link.request([otafixStatus], 7);
-  if (!reply) return;
+  if (!reply) return null;
   if (reply.getUint8(3) !== 1) throw new Error('Unrecognized OTAFIX status version.');
-  const reason = reply.getUint8(4), capacity = reply.getUint16(5, true);
+  return { reason: reply.getUint8(4), capacity: reply.getUint16(5, true) };
+}
+
+// Standalone diagnostics only subscribe to the control point. Never select,
+// create or execute an object on a radio that may have a resumable update.
+export async function readDfuDiagnostics(device) {
+  const link = new SecureDfuLink(device);
+  try {
+    await link.open({ diagnosticsOnly: true });
+    const status = await readStatus(link);
+    if (!status) return 'This bootloader does not support Bluetooth diagnostics.';
+    if (!status.reason) return 'No DFU failure recorded.';
+    const reason = lastFailure[status.reason] || 'DFU error ' + status.reason;
+    const detail = await link.request([otafixDetail], 15);
+    if (!detail) return reason + '.';
+    const transport = ['', 'Bluetooth', 'Secure BLE', 'Legacy BLE', 'USB'][detail.getUint8(5)];
+    const phase = { 0: '', 1: 'connected', 9: 'preparing flash', 10: 'receiving firmware',
+      11: 'verifying firmware', 12: 'restarting', 13: 'saved' }[detail.getUint8(6)];
+    const received = detail.getUint32(7, true), total = detail.getUint32(11, true);
+    if (detail.getUint8(3) !== 1 || detail.getUint8(4) !== status.reason ||
+        transport === undefined || phase === undefined || received > total || total > 1048576) {
+      throw new Error('Invalid DFU diagnostic record. Reconnect and try again.');
+    }
+    return [reason, transport, phase, total && (received + ' of ' + total + ' bytes received')].filter(Boolean).join(' · ') + '.';
+  } finally {
+    link.close();
+  }
+}
+
+async function readBootloaderStatus(link, component, size, log) {
+  const status = await readStatus(link);
+  if (!status) return;
+  const { reason, capacity } = status;
   if (reason) log(`Previous DFU issue: ${lastFailure[reason] || 'code ' + reason}.`);
   if (component === 'bootloader') {
     log(`Bootloader staging space: ${capacity} bytes available, ${size} required.`);

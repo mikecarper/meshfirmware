@@ -11,7 +11,7 @@ import {espSlotChoices} from './esp-slots.js';
 import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions, isPreviewVersion, latestStableFirmwareVersion } from './catalog.js';
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
-import { chooseSecureDfuDevice, uploadSecureDfu } from './secure-ble-dfu.js';
+import { chooseSecureDfuDevice, readDfuDiagnostics, uploadSecureDfu } from './secure-ble-dfu.js';
 import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
@@ -2860,6 +2860,21 @@ async function checkRadio(){
   $('radio-report-text').value=report;
   $('radio-check-status').textContent='Support report ready.';
 }
+$('read-dfu-diagnostics').onclick=()=>operation(async()=>{
+  const result=$('dfu-diagnostics-status');
+  result.textContent='';
+  try {
+    const device=await chooseSecureDfuDevice(navigator.bluetooth);
+    result.textContent='Reading diagnostics…';
+    result.textContent=await readDfuDiagnostics(device);
+    log('DFU diagnostics · '+result.textContent);
+  } catch(error) {
+    result.textContent=error?.name==='NotFoundError'||String(error?.message??error)==='2'
+      ?'No bootloader selected. Disconnect the radio from other apps and try again.'
+      :error?.message||'Could not read diagnostics. Reconnect and try again.';
+  }
+},{scrollNextStep:false,resumeWorkflow:false});
+
 $('check-radio').onclick=()=>operation(checkRadio,{scrollNextStep:false,resumeWorkflow:false});
 $('copy-radio-report').onclick=async()=>{
   const report=state.radioReport,field=$('radio-report-text'),status=$('radio-check-status');
