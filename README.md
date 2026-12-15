@@ -110,8 +110,9 @@ with the selected radio. A mismatch prompts before erase or upload; choose
 
 Choose **3. Backup/restore** with the radio in application mode. Select
 the correct USB serial. Backups are saved under `~/.meshfirmware/backups`
-and may contain private keys and channel secrets. Keep them private. A
-partial archive is unsafe for a wipe. The guided restore accepts a verified
+and may contain private keys and channel secrets. Keep them private. Even a
+complete settings snapshot omits messages and some board preferences.
+Do not wipe based on this archive alone. The guided restore accepts a verified
 MeshCore Companion archive and checks the USB radio, hardware and node
 identity. It requires `RESTORE` before replacing supported settings, channels
 and contacts. It does not migrate identities or reinstall firmware.

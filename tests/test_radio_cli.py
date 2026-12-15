@@ -252,10 +252,19 @@ class Menus(unittest.TestCase):
                 patch.object(cli.backup, "create_backup", return_value=SimpleNamespace(
                     path=Path("test.json"), completeness="partial", safe_for_wipe=False)) as save, \
                 patch.object(cli.backup, "verify_archive_file") as verify, patch("builtins.input", return_value="y"):
-            with self.assertRaisesRegex(ValueError, "Do not wipe"):
+            with redirect_stdout(io.StringIO()) as log:
                 cli.archives("backup", None)
+            self.assertIn("Backup saved and verified", log.getvalue())
+            self.assertIn("Partial backup", log.getvalue())
+            self.assertIn("Do not wipe", log.getvalue())
+            save.return_value.completeness = "api-snapshot-complete"
+            with redirect_stdout(io.StringIO()) as log:
+                cli.archives("backup", None)
+            self.assertIn("Do not wipe", log.getvalue())
+            self.assertNotIn("Partial backup", log.getvalue())
             self.assertEqual(save.call_args.args[0].usb_serial, APP.serial)
-            verify.assert_called_once_with(Path("test.json"))
+            self.assertEqual(verify.call_count, 2)
+            verify.assert_called_with(Path("test.json"))
 
     def test_board_table_and_catalog_guards(self):
         self.assertIn(sync.tables(), (ROOT / "tools/radio_hint.py").read_text(encoding="utf-8"))

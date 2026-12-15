@@ -64,7 +64,9 @@ def archives(action, path):
         path = Path(path).expanduser().resolve()
         digest = hashlib.sha256(path.read_bytes()).digest()
         checked = backup.verify_archive_file(path)
-        print(f"Verified {checked['role']} archive ({checked['completeness']}). Safe for wipe: {checked['safe_for_wipe']}")
+        print(f"Verified {checked['role']} archive ({checked['completeness']}).")
+        if not checked["safe_for_wipe"]:
+            print("Do not wipe based on this archive alone. Some settings and messages are excluded.")
         if action == "verify-archive":
             return
         _, _, serial = restore.load_backup(path)
@@ -85,8 +87,11 @@ def archives(action, path):
                                        usb_location=target.location or None)
         result = asyncio.run(backup.create_backup(request))
         backup.verify_archive_file(result.path)
-        print(f"Verified {result.completeness} backup saved to {result.path}")
-        require(result.safe_for_wipe, "Partial backup. Do not wipe based on this archive.")
+        print(f"Backup saved and verified: {result.path}")
+        if result.completeness == "partial":
+            print("Partial backup. Some configuration could not be read.")
+        if not result.safe_for_wipe:
+            print("Do not wipe based on this archive alone. Some settings and messages are excluded.")
         return
     require(not serial or boot.same_serial(target.serial, serial), "This backup belongs to a different USB radio.")
     options = ["--input", str(path), "--target-serial", target.serial]
