@@ -1,4 +1,5 @@
 tools/meshcore_backup.py text eol=lf
+tools/otafix_uf2.py text eol=lf
 tools/meshcore_usb_reset.py text eol=lf
 tools/meshcore_partition_expansion.py text eol=lf
 tools/meshcore_partition_expansion.json text eol=lf
