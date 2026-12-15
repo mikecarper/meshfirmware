@@ -5529,10 +5529,18 @@ async function flashPreparedFirmware() {
     const port=state.port,generation=state.generation,link=new SerialLink(port);let transferStarted=false;
     const reconnect=pkg.kind==='application'&&!pkg.erase?{dfuPort:port,request:null,applicationPort:null,message:''}:null;
     const activationCheck=nrfApplicationActivationCheck(pkg,reconnect);
+    const selected=state.item;
+    const checkProfile=profile=>{
+      const match=resolveDfuProfile(profile,state.bootloaderCatalog?.manifest,state.recoveryCatalog,state.items);
+      if(match?.compatible&&match.hardware&&selected?.bootloaderInfo?.profile&&selected.hardware&&
+        match.id!==selected.bootloaderInfo.profile&&match.hardware!==selected.hardware){
+        fail('The USB bootloader reports '+match.hardware+' but the selected build is for '+selected.hardware+'. Check the radio and USB port. No firmware was sent.');
+      }
+    };
     try {
       await link.open();
       log('Serial DFU port: '+portId(port));
-      try{await withFlashProgress(pkg.name,'Preparing DFU…',()=>{transferStarted=true;return activationCheck?flashNrf(link,pkg,progress,{activationCheck}):flashNrf(link,pkg,progress);},{completionAdvice:postFlashBleAdvice(pkg,state.item),startupAdvice:firstStartupAdvice(pkg),sha256:pkg.sha256,reconnect});}
+      try{await withFlashProgress(pkg.name,'Preparing DFU…',()=>{transferStarted=true;return flashNrf(link,pkg,progress,{activationCheck,checkProfile});},{completionAdvice:postFlashBleAdvice(pkg,state.item),startupAdvice:firstStartupAdvice(pkg),sha256:pkg.sha256,reconnect});}
       catch(error){
         // A prior ACK is a hint about this port during this one attempt, not
         // proof of board identity, current boot mode, or permission to retry.

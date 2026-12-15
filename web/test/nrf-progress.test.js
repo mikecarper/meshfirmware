@@ -4,17 +4,29 @@ import {zipSync} from 'fflate';
 import {crc16,nrfPackage,nrfMetadataHash} from '../src/firmware.js';
 import {flashNrf,slipDecode,slipEncode} from '../src/serial.js';
 
-function firmware(length){
-  const bin=new Uint8Array(length),dat=new Uint8Array(12),view=new DataView(dat.buffer);
-  view.setUint16(0,0x52,true);view.setUint16(10,crc16(bin),true);
+function firmware(length,fwid=0xfffe){
+  const bin=new Uint8Array(length),dat=new Uint8Array(14),view=new DataView(dat.buffer);
+  view.setUint16(0,0x52,true);view.setUint16(8,1,true);view.setUint16(10,fwid,true);view.setUint16(12,crc16(bin),true);
   return nrfPackage('app.zip',zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),'app.bin':bin,'app.dat':dat}));
 }
-function transport({failDelayPhase=null,readiness=null}={}){
+function otafix({version=16,state=1,flags=0x7d,options=0}={}){
+  return {
+    info:slipEncode([0x50,0x8d,1,0x22, 1,flags,state,0, 0,0,11,0, 0xff,version,4,2, 1,0,0,0, 0,0,0,0, 0,0,0,0]),
+    profile:slipEncode([0x51,0xcd,0,0xe2, 1,0x81,0xb6,0, 0xab,0x68,0xb6,0xc8, 0,0,0,options])
+  };
+}
+function transport({failDelayPhase=null,readiness=null,loader,late=false}={}){
   let waited=0,pending=null,phase='',phaseDelays=0;
   const events=[],failure=Error('Bootloader wait interrupted');
   const link={buffer:[],port:{async setSignals(signals){events.push({type:'signals',signals,at:waited});}},async write(packet){
     const frame=slipDecode(packet.subarray(1,-1));
     if(frame[1]===0x0d){
+      if(frame[0]===0x2c||frame[0]===0x2d){
+        assert.deepEqual([...frame],[frame[0],0x0d,0,frame[0]===0x2c?0xc7:0xc6]);
+        events.push({type:'query',command:frame[0],at:waited});
+        pending=frame[0]===0x2c?loader?.info:loader?.profile;
+        return;
+      }
       assert.deepEqual([...frame],[0x2a,0x0d,0,0xc9]);
       events.push({type:'probe',at:waited});
       const state=readiness?.(waited,events.findLast(event=>event.type==='write')?.command);
@@ -23,6 +35,7 @@ function transport({failDelayPhase=null,readiness=null}={}){
     }
     const command=new DataView(frame.buffer,frame.byteOffset).getUint32(4,true),ack=((frame[0]&7)+1)&7;
     events.push({type:'write',command,at:waited});pending=slipEncode([ack<<3,0,0,(-(ack<<3))&255]);
+    if(late&&command===3)pending=Uint8Array.from([...loader.info,...loader.profile,...pending]);
   },async read(){const result=pending;pending=null;return result||new Uint8Array();}};
   return {link,events,failure,waited:()=>waited,onProgress(value,label,{transferAcknowledged=false,preparing=false,secondsRemaining}={}){
     const next=label.startsWith('Preparing')?'prepare':label.startsWith('Activating firmware')?'activate':'other';
@@ -33,6 +46,55 @@ function transport({failDelayPhase=null,readiness=null}={}){
     waited+=ms;
   }};
 }
+
+test('OTAFIX 2.4.16 USB follows packet ACKs without padding the transfer or shortening the activation guard',async()=>{
+  const pkg=firmware(710296,0xb6);
+  for(const [loader,fast] of [[otafix(),true],[otafix({version:15}),false],[otafix({options:2}),false],[{info:otafix().info},false]]){
+    const io=transport({loader,late:fast});
+    let checked;
+    await flashNrf(io.link,pkg,io.onProgress,{delay:io.delay,now:io.waited,checkProfile:profile=>{checked=profile.hardwareVersion;}});
+    const writes=io.events.filter(event=>event.type==='write');
+    assert.equal(checked,fast?0xc8b668ab:undefined);
+    assert.equal(writes.filter(event=>event.command===4).length,1388);
+    assert.equal(writes.at(-1).command,5);
+    assert.equal(writes.at(-1).at,fast?0:45875);
+    const pages=Math.ceil(pkg.payload.length/4096)+1;
+    assert.equal(io.waited()-writes.at(-1).at,Math.ceil(pages*89.7)+Math.ceil(pages*204.8));
+    assert.equal(io.events.filter(event=>event.type==='signals').length,1);
+  }
+});
+
+test('late capability replies never replace a missing ACK on a fast USB write',async()=>{
+  const loader=otafix(),io=transport({loader}),read=io.link.read;
+  io.link.read=async timeout=>{
+    const reply=await read();
+    if(io.events.findLast(event=>event.type==='write')?.command!==4)return reply;
+    await io.delay(timeout);
+    return loader.profile;
+  };
+  await assert.rejects(flashNrf(io.link,firmware(4096),io.onProgress,{delay:io.delay,now:io.waited,ackTimeoutMs:200}),error=>{
+    assert.equal(error.code,'NRF_DFU_ACK_TIMEOUT');
+    assert.equal(error.nrfDfu.acknowledgedBytes,0);
+    return true;
+  });
+  assert.deepEqual(io.events.filter(event=>event.type==='write').map(event=>event.command),[3,1,4,4,4]);
+  assert.equal(io.events.some(event=>event.transferAcknowledged),false);
+});
+
+test('USB checks the current OTAFIX radio before START and leaves an incompatible or busy radio alone',async()=>{
+  const pkg=firmware(4096);
+  for(const [loader,image,reason,checkProfile] of [
+    [otafix({state:0}),pkg,/busy/], [otafix({state:5}),pkg,/low voltage/],
+    [otafix({flags:0xfd}),pkg,/signed application/],
+    [otafix(),firmware(730000),/smaller build/], [otafix(),firmware(4096,0x123),/SoftDevice/],
+    [otafix(),pkg,/wrong radio/,()=>{throw Error('wrong radio');}],
+    [{info:otafix().info.map((b,i)=>i===5?2:b)},pkg,/Invalid DFU capabilities/],
+  ]){
+    const io=transport({loader});
+    await assert.rejects(flashNrf(io.link,image,io.onProgress,{delay:io.delay,now:io.waited,checkProfile}),reason);
+    assert.equal(io.events.some(event=>event.type==='write'),false);
+  }
+});
 
 test('serial DFU probes every second and sends each phase as soon as the bootloader is ready',async()=>{
   const io=transport({readiness:(at,command)=>{

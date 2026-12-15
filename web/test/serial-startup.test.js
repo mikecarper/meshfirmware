@@ -75,18 +75,40 @@ test('serial open retries stop before trying a superseded selection',async()=>{
   assert.equal(opens,1);
 });
 
+test('an arriving USB ACK wakes a blocked read without a timer tick and preserves trailing bytes',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const f=fixture(),{link}=f;
+  await link.open();
+  t.after(()=>close(f));
+  let ack;
+  const pending=link.read(10000,4).then(bytes=>{ack=bytes;});
+  await f.enqueue(Uint8Array.of(0x10,0,0,0xf0,0xc0));
+  assert.deepEqual(ack,Uint8Array.of(0x10,0,0,0xf0));
+  await pending;
+  assert.deepEqual(await link.read(0),Uint8Array.of(0xc0));
+  const silent=link.read(100);
+  t.mock.timers.tick(100);
+  assert.equal((await silent).length,0);
+  const failure=assert.rejects(link.read(10000),/lost port/);
+  await f.readerError(new Error('lost port'));
+  await failure;
+  assert.equal(link.inputWaiters.size,0);
+});
+
 test('a reviewed serial getter resumes as soon as its echoed reply and full line ending arrive',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date']});
-  const link=new SerialLink({});
-  link.write=async bytes=>assert.equal(new TextDecoder().decode(bytes),'get tx\r\n');
+  const f=fixture(),{link}=f;
+  await link.open();
+  t.after(()=>close(f));
   let complete=false;
   const response=link.command('get tx',600,{framedReply:true}).then(value=>{complete=true;return value;});
   await settle();
   for(const fragment of ['get tx\r\n','  -> 2','0\r']){
-    link.buffer.push(...encode(fragment));t.mock.timers.tick(10);await settle();
+    await f.enqueue(fragment);
     assert.equal(complete,false);
   }
-  link.buffer.push(10);t.mock.timers.tick(10);await settle();
+  await f.enqueue('\n');await settle();
+  assert.deepEqual(f.written,[[...encode('get tx\r\n')]]);
   assert.equal(complete,true);
   assert.equal(await response,'get tx\r\n  -> 20\r\n');
   assert.deepEqual(link.buffer,[]);
@@ -98,12 +120,12 @@ test('unrecognized output and multiline serial replies keep the original collect
     ['get tx',true,'> 20\n','unsolicited output\r\n'],
     ['get acl',false,'get acl\r\n  -> ACL:\r\n','03 abc\r\n'],
   ]){
-    const link=new SerialLink({});link.write=async()=>{};
+    const f=fixture(),{link}=f;await link.open();t.after(()=>close(f));
     let complete=false;
     const response=link.command(command,600,{framedReply}).then(value=>{complete=true;return value;});
     await settle();
-    link.buffer.push(...encode(first));t.mock.timers.tick(10);await settle();assert.equal(complete,false);
-    link.buffer.push(...encode(last));t.mock.timers.tick(20);await settle();assert.equal(complete,false);
+    await f.enqueue(first);t.mock.timers.tick(10);await settle();assert.equal(complete,false);
+    await f.enqueue(last);t.mock.timers.tick(20);await settle();assert.equal(complete,false);
     t.mock.timers.tick(570);await settle();assert.equal(complete,true);
     assert.equal(await response,first+last);
   }

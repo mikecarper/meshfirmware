@@ -1342,6 +1342,24 @@ async function nrfActivationWorkbench(){
   ui.appPort=appPort;return ui;
 }
 
+test('a different, unambiguous live USB bootloader profile stops an application write at the handoff',async()=>{
+  const ui=await nrfActivationWorkbench();
+  const url='heltec_t096_bootloader_s140_6.1.1.zip';
+  ui.context.activationItem.bootloaderInfo={profile:'t1000e'};
+  ui.context.otherItem={hardware:'Heltec Mesh Node T096',action:'flash',architecture:'nrf52',project:'MeshCore',
+    bootloaderInfo:{profile:'heltec_t096',url}};
+  ui.context.manifest={profiles:[{id:'heltec_t096',storage:'internal',files:{zip:{name:url}}}]};
+  ui.evaluate('state.bootloaderCatalog={manifest};state.items=[activationItem,otherItem];');
+  ui.context.flashNrf=async(_link,_pkg,_progress,{checkProfile})=>{
+    checkProfile({flags:0x81,fwid:0xb6,hardwareVersion:0xc8b668ab});
+    ui.calls.push('unexpected-start');
+  };
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(ui.calls,['dfu-open','dfu-close']);
+  assert.match(ui.elements.get('notice').textContent,/Heltec Mesh Node T096.*T1000-E.*No firmware was sent/);
+  assert.equal(ui.evaluate('state.verification'),null);
+});
+
 test('every nRF transfer failure invalidates stale application evidence before another preparation',async()=>{
   for(const message of ['Malformed DFU acknowledgement','Serial read failed','Serial write failed']){
     const ui=await nrfActivationWorkbench();ui.port.getInfo=()=>({usbVendorId:0x1a86,usbProductId:0x7523});

@@ -30,6 +30,23 @@ function completeFramedReply(reply,command){
 }
 
 export class SerialLink {
+  // Wake readers directly on a Web Serial event. A 10 ms polling loop
+  // otherwise adds a timer tick to almost every DFU packet acknowledgement.
+  inputWaiters = new Set();
+  waitForInput(ms) {
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.inputWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      this.inputWaiters.add(finish);
+    });
+  }
+  wakeReaders() {
+    for (const finish of this.inputWaiters) finish();
+  }
   constructor(port) { this.port = port; this.buffer = []; this.error = null; this.reader = null; this.readTask = null; this.startupEvidence = null; }
   async open(baudRate = 115200,{application=false,delay=sleep,retryOpen=null,now=Date.now}={}) {
     if(typeof delay!=='function')fail('Invalid serial startup delay.');
@@ -56,7 +73,23 @@ export class SerialLink {
     try {
       await this.port.setSignals({ dataTerminalReady: applicationDtr(this.port,baudRate,application), requestToSend: false });
       this.reader = this.port.readable.getReader();
-      this.readTask = (async () => { try { while (true) { const { value, done } = await this.reader.read(); if (done) { this.error=new Error('Serial device disconnected.'); break; } if (this.buffer.length + value.length > (1 << 20)) fail('Serial receive limit exceeded.'); for(const byte of value) this.buffer.push(byte); } } catch (e) { this.error = e; } finally { this.reader.releaseLock(); this.reader = null; } })();
+      this.readTask = (async () => {
+        try {
+          while (true) {
+            const { value, done } = await this.reader.read();
+            if (done) { this.error=new Error('Serial device disconnected.'); break; }
+            if (this.buffer.length + value.length > (1 << 20)) fail('Serial receive limit exceeded.');
+            for (const byte of value) this.buffer.push(byte);
+            if (value.length) this.wakeReaders();
+          }
+        } catch (error) {
+          this.error = error;
+        } finally {
+          this.wakeReaders();
+          this.reader.releaseLock();
+          this.reader = null;
+        }
+      })();
       if(uartApplication) {
         // Some USB-UART drivers reset the MCU when the application port opens,
         // even with DTR/RTS deasserted. Observe only the passive initial guard;
@@ -71,7 +104,14 @@ export class SerialLink {
     }
   }
   async write(data) { const writer = this.port.writable.getWriter(); try { await writer.write(data); } finally { writer.releaseLock(); } }
-  async read(ms = 500, maxBytes = Infinity) { const until = Date.now() + ms; while (!this.buffer.length && !this.error && Date.now() < until) await sleep(10); if (this.error && !this.buffer.length) throw this.error; return Uint8Array.from(this.buffer.splice(0,maxBytes)); }
+  async read(ms = 500, maxBytes = Infinity) {
+    const deadline = Date.now() + ms;
+    for (let remaining = ms; remaining > 0 && !this.buffer.length && !this.error; remaining = deadline - Date.now()) {
+      await this.waitForInput(remaining);
+    }
+    if (this.error && !this.buffer.length) throw this.error;
+    return Uint8Array.from(this.buffer.splice(0,maxBytes));
+  }
   async close() { if (this.reader) await this.reader.cancel().catch(() => {}); await this.readTask; await this.port.close().catch(() => {}); }
   async command(command, ms = 800, {framedReply=false,onWritten,replyComplete}={}) {
     this.buffer.length=0;
@@ -91,7 +131,7 @@ export class SerialLink {
         }
         if(this.error)break;
         seen=length;
-        await sleep(Math.min(10,remaining));
+        await this.waitForInput(remaining);
       }
     }else await sleep(ms);
     return decoder.decode(await this.read(50));
@@ -153,36 +193,43 @@ export function readNrfBootCapabilities(link) {
   });
 }
 
-export async function readNrfDfuInfo(link) {
-  const report = await readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), frame => {
-    const decoded = slipDecode(frame);
-    if (decoded.length !== 28 || ![0x50, 0x8d, 1, 0x22].every((v, i) => decoded[i] === v)) return null;
-    const view = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength);
-    return {info: recoveryInfo(view, 4), failure: decoded[17], diagnostics: diagnosticText(view, 16, decoded[17])};
-  });
+const infoFrame = frame => frame.length === 28 && [0x50, 0x8d, 1, 0x22].every((v, i) => frame[i] === v);
+const profileFrame = frame => frame.length === 16 && [0x51, 0xcd, 0, 0xe2].every((v, i) => frame[i] === v);
+
+export async function readNrfDfuInfo(link, {preflight = false} = {}) {
+  const report = await readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), escaped => {
+    const frame = slipDecode(escaped);
+    if (!infoFrame(frame)) return null;
+    const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+    return {info: recoveryInfo(view, 4), failure: frame[17], diagnostics: diagnosticText(view, 16, frame[17])};
+  }, preflight);
   if (report?.info.version >= dfuProfileVersion) {
-    report.info.profile = await readDfuQuery(link, slipEncode([0x2d, dfuStatusType, 0, 0xc6]), frame => {
-      const decoded = slipDecode(frame);
-      if (decoded.length !== 16 || ![0x51, 0xcd, 0, 0xe2].every((v, i) => decoded[i] === v)) return null;
-      return dfuProfile(new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength), 4);
-    });
+    report.info.profile = await readDfuQuery(link, slipEncode([0x2d, dfuStatusType, 0, 0xc6]), escaped => {
+      const frame = slipDecode(escaped);
+      if (!profileFrame(frame)) return null;
+      const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+      // Builds without a board ID cannot qualify for accelerated writes.
+      if (!view.getUint32(8, true)) return null;
+      return dfuProfile(view, 4);
+    }, preflight);
   }
   return report;
 }
 
-async function readDfuQuery(link, query, parse) {
+async function readDfuQuery(link, query, parse, preflight = false) {
+  const timeout = preflight ? 150 : 500;
   const pending = [];
   const byteLimit = 256;
   let budget = byteLimit;
   try {
-    await link.port.setSignals({dataTerminalReady:true, requestToSend:false});
+    if (!preflight) await link.port.setSignals({dataTerminalReady:true, requestToSend:false});
     if (link.buffer) link.buffer.length = 0;
     // USB can enumerate before the BLE handoff finishes. Retry a silent
     // read-only query once, never a partial reply or a startup command.
     for (let attempt = 0; attempt < 2; attempt++) {
       await link.write(query);
-      const deadline = performance.now() + 500;
-      for (let remaining = 500; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {
+      const deadline = performance.now() + timeout;
+      for (let remaining = timeout; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {
         const bytes = await link.read(remaining, budget);
         if (!bytes.length) break;
         if (bytes.length > budget) return null;
@@ -194,8 +241,10 @@ async function readDfuQuery(link, query, parse) {
       }
       if (budget !== byteLimit) break;
     }
-  } catch {
-    // A port can disappear while enumerating. Only a complete reply proves support.
+  } catch (error) {
+    // A diagnostic probe can disappear while enumerating. A failed transfer
+    // preflight must not continue on a lost port or invalid report.
+    if (preflight) throw error;
   }
   return null;
 }
@@ -210,7 +259,7 @@ export async function bootNrfApplication(link, slot = 'current') {
   const command=Uint8Array.from([...words(6),...new TextEncoder().encode(slot === 'current' ? 'OTAFIX-EXIT1' : 'OTAFIX-SLOT' + slot)]);
   await link.write(hciPacket(command,0));
 }
-export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null} = {}) {
+export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null, checkProfile} = {}) {
   if(!Number.isInteger(ackTimeoutMs)||ackTimeoutMs<1||ackTimeoutMs>60000)fail('DFU acknowledgement timeout must be 1–60000 ms.');
   if(activationCheck!==null&&typeof activationCheck!=='function')fail('DFU activation check must be a function or null.');
   if (hash(pkg.payload) !== pkg.payloadHash || hash(pkg.init) !== pkg.initHash || nrfMetadataHash(pkg)!==pkg.metadataHash) fail('DFU bytes or component metadata changed after validation.');
@@ -279,7 +328,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
         }
         for(const escaped of slipFrames(receive,await link.read(Math.min(100,until-time)))){
           const frame=slipDecode(escaped);
-          if(parseDfuStatus(frame)||bootCapabilityMask(frame)!==null)continue;
+          if(parseDfuStatus(frame)||bootCapabilityMask(frame)!==null||infoFrame(frame)||profileFrame(frame))continue;
           if(parseAck(frame)===((sequence+1)&7))return;
         }
       }
@@ -314,6 +363,31 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   onProgress(0,'Waiting for DFU start…',{preparing:true});
   const bootloaderStatus=await readDfuStatus();
   if(bootloaderStatus&&bootloaderStatus!=='idle')fail('The bootloader already has a DFU operation in progress. Re-enter DFU mode before trying again.');
+  const applicationOnly=pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.expert&&pkg.sdSize===0&&pkg.blSize===0&&pkg.appSize===pkg.payload.length&&!/(?:with[-_]bootloader|bootloader[-_]updater|^R_)/i.test(pkg.name||'');
+  // OTAFIX 2.4.16 reports capabilities and profile instead of the older
+  // readiness states. Its USB ACK follows synchronous processing of each
+  // packet, including any page erase. Never infer this from the USB ID.
+  let pacedByAck=false;
+  if(!bootloaderStatus&&applicationOnly){
+    const report=await readNrfDfuInfo(link,{preflight:true});
+    const info=report?.info;
+    if(info?.version>=dfuProfileVersion&&info.serial){
+      if(!info.idle)fail('The bootloader is busy. Wait for the current update to finish.');
+      if(info.low)fail('The bootloader reports low voltage. Connect power and restart the radio.');
+      if(pkg.appSize>info.capacity)fail('The application needs '+pkg.appSize+' bytes. The bootloader allows '+info.capacity+' bytes. Choose a smaller build.');
+      if(info.signed&&pkg.dfuVersion!==0.8)fail('This bootloader requires a signed application ZIP.');
+      const profile=info.profile;
+      if(profile&&!profile.recovery){
+        const init=new DataView(pkg.init.buffer,pkg.init.byteOffset,pkg.init.byteLength);
+        const required=Array.from({length:init.getUint16(8,true)},(_,i)=>init.getUint16(10+2*i,true));
+        if(init.getUint16(0,true)!==0x52||!required.length)fail('OTAFIX requires an nRF52 ZIP with a SoftDevice list.');
+        if(!required.includes(0xfffe)&&!required.includes(profile.fwid))fail('The application is incompatible with the installed SoftDevice (0x'+profile.fwid.toString(16)+'). Choose a matching ZIP.');
+        checkProfile?.(profile);
+        pacedByAck=true;
+        onProgress(0,'OTAFIX ready. Starting the transfer…',{preparing:true});
+      }
+    }
+  }
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
     // START may have been accepted and triggered an erase even if the host
@@ -324,19 +398,19 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   }
   const preparationDeadline=now()+readinessTimeout;
   if(bootloaderStatus)await waitForDfuStatus('ready-for-init','Preparing DFU',preparationDeadline);
-  else await waitWithProgress(legacyPreparationWait,secondsRemaining=>onProgress(0,'Preparing the radio. Writing starts automatically.',{preparing:true,secondsRemaining}));
+  else if(!pacedByAck)await waitWithProgress(legacyPreparationWait,secondsRemaining=>onProgress(0,'Preparing the radio. Writing starts automatically.',{preparing:true,secondsRemaining}));
   onProgress(0,'Sending firmware metadata…',{preparing:true});
   const initPadding = pkg.dfuVersion === 0.8 ? new Uint8Array((-pkg.init.length) & 3) : [0, 0];
   await send(Uint8Array.from([...words(1),...pkg.init,...initPadding]),'init');
   // Some bootloaders validate INIT before erasing. Be sure they can accept
   // payload data as well as the preceding metadata before transmitting it.
   if(bootloaderStatus)await waitForDfuStatus('ready-for-data','Preparing DFU flash space',preparationDeadline);
-  else await delay(205);
+  else if(!pacedByAck)await delay(205);
   for (let offset = 0; offset < pkg.payload.length; offset += 512) {
     const end = Math.min(offset + 512,pkg.payload.length); await send(Uint8Array.from([...words(4),...pkg.payload.subarray(offset,end)]),'data'); acknowledgedBytes=end;
-    onProgress(end / pkg.payload.length * .95,'Writing DFU'); if ((offset / 512 + 1) % 8 === 0) await delay(205);
+    onProgress(end / pkg.payload.length * .95,'Writing DFU'); if (!pacedByAck && (offset / 512 + 1) % 8 === 0) await delay(205);
   }
-  await delay(205);
+  if(!pacedByAck)await delay(205);
   try{await send(words(5),'activate');}
   catch(error){
     // STOP might have reached the bootloader even if the serial write, read,
@@ -346,7 +420,6 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     await waitWithProgress(activationWait,seconds=>onProgress(.95,`Activation unconfirmed; waiting before closing USB · about ${seconds}s remaining. Keep USB and power connected.`));
     throw uncertainFailure(error,'activate');
   }
-  const applicationOnly=pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.expert&&pkg.sdSize===0&&pkg.blSize===0&&pkg.appSize===pkg.payload.length&&!/(?:with[-_]bootloader|bootloader[-_]updater|^R_)/i.test(pkg.name||'');
   // STOP was acknowledged. The transfer is at 100%, but even an ACK cannot
   // establish that the bootloader has finished applying the firmware.
   const reportActivation=message=>onProgress(1,message,{transferAcknowledged:true});
