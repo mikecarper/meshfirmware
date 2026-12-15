@@ -635,7 +635,7 @@ function syncInstallMode(){
   const modeLabel=state.installMode==='install'?'install':'update';
   const dfuLabel=state.pkg?.architecture==='nrf52'||catalogArchitecture()==='nrf52'?' (DFU)':'';
   $('prepare-label').textContent=`Prepare ${modeLabel} only${dfuLabel}`;
-  $('flash-label').textContent=state.installMode==='install'?'Review erase & install':'Review & flash';
+  $('flash-label').textContent=state.installMode==='install'?'Review erase & install':state.pkg&&selectedBootloader(state.pkg)?'Review & flash bootloader':'Review & flash';
   const locked=installModeLocked();for(const id of ['install-mode-update','install-mode-install'])$(id).disabled=state.busy||locked;
   const component=state.pkg&&(state.pkg.expert||(state.pkg.architecture==='nrf52'&&(state.pkg.kind!=='application'||state.pkg.erase)));
   $('install-mode-hint').textContent=locked?(canStartNewRadio()?'Use Flash a new device to begin another update, or optionally verify the previous device.':'Finish the pending USB handoff, reset, recovery or migration before changing the installation mode. The original image and recovery checks are retained.'):component?'Advanced component/recovery file loaded. Its own board, offset and destructive-write checks still apply; this switch filters application builds.':state.installMode==='install'?'Erase & new install deletes node identity and settings. ESP32 uses a merged image; nRF52 validates an erase ZIP first, then writes the application after you reselect the same radio.':'Update writes the application without a whole-chip erase. Required partition migration is checked separately.';
@@ -649,7 +649,8 @@ function syncInstallMode(){
   $('muzi-model-downloads').hidden = !muziBaseModel(hardware) || (!!role && role !== 'companionFull');
   $('muzi-erase-usb').disabled = state.busy || !state.port || dfuIds.has(portId(state.port)) || $('already-bootloader').checked;
   if (missing) $('install-mode-hint').textContent = 'This build has no published erase ZIP. See the recovery options under Installation.';
-  $('install-mode-hint').hidden=!locked&&!component&&!missing&&state.installMode!=='install'&&!wadameshSelected();
+  $('install-mode-hint').hidden=!locked&&!missing&&state.installMode!=='install'&&!wadameshSelected()&&
+    (!component||!!loadedBluetoothBootloader()?.board);
 }
 function applyWadameshInstallDefault({explicitMode=false,port=state.port}={}){
   if(!isWadamesh($('provider').value)||explicitMode||installModeLocked())return;
@@ -726,6 +727,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
   else if(!state.port&&selectedWifiCompanionItem()&&wifiCompanionReady())message='Your settings backup downloads before Wi-Fi starts.';
   else if(state.wirelessDraft?.component==='bootloader')message='Reconnect to check the bootloader version.';
+  else if(loadedBluetoothBootloader())message=$('update-firmware').disabled?'':'Your settings backup downloads before the bootloader update.';
   else if(state.wirelessDraft?.phase==='unconfirmed')message='Reconnect to check which firmware started.';
   else if(bluetoothDfuHandoff())message='Firmware prepared for Bluetooth update.';
   else if(state.wirelessDraft?.method==='bluetooth'&&state.wirelessDraft.phase==='handoff')message='';
@@ -871,7 +873,9 @@ function setNextAction(element=null,{scroll=true}={}){
   state.nextActionElement=element&&!element.disabled&&!element.hidden?element:null;
   if(state.nextActionElement){state.nextActionElement.classList.toggle('next-action',true);state.nextActionElement.setAttribute('aria-current','step');}
   // Console operations update the cue without pulling readers away from output.
-  nextStepScroller.update(state.nextActionElement,{initial:!nextStepScrolling||!scroll});
+  // Keep the bootloader version and any USB requirement in view above the action.
+  const showTarget=['update-firmware','dismiss-wireless'].includes(state.nextActionElement?.id)&&loadedBluetoothBootloader();
+  nextStepScroller.update(showTarget?$('wireless-update'):state.nextActionElement,{initial:!nextStepScrolling||!scroll});
 }
 function nextFlasherControl(){
   if(state.busy)return state.earlyUsbBackup?.reading&&!$('flash').disabled?'flash':null;
@@ -895,7 +899,7 @@ function nextFlasherControl(){
     if(wirelessResultAvailable()&&!$('dismiss-wireless').hidden&&!state.wirelessDraft?.retrySettingsCheck&&
       !(state.wirelessDraft?.trialImageHash&&state.wirelessDraft.phase!=='verified'))return 'dismiss-wireless';
     if(!$('reconnect-wireless').hidden&&!$('reconnect-wireless').disabled)return 'reconnect-wireless';
-    if(!state.port&&!$('update-firmware').hidden)return 'update-firmware';
+    if(!state.port&&!$('update-firmware').hidden)return $('update-firmware').disabled?'dismiss-wireless':'update-firmware';
   }
   if(state.finishedFirmware?.verified&&(!state.pkg||state.finishedFirmware.sha256===state.pkg.sha256)&&!continuingDeviceFlow()&&!state.esp)return 'select-port';
   if(missingCatalogErase()&&state.port)return !$('muzi-erase-help').hidden&&!$('muzi-erase-usb').disabled?'muzi-erase-usb':'choose-erase-file';
@@ -991,6 +995,7 @@ function controls() {
   $('backup-application-help').hidden=!state.backupApplicationRequest;
   $('quit-backup-dfu').hidden=!canQuitDfuForBackup();
   syncSelectionLink();
+  updateArtifactRelease();
   updateFirmwareInspection();
   const artifact=$('artifact').value,espImage=state.pkg||(artifact?state.items[Number(artifact)]:null);
   $('esp-write-slot-setting').hidden=espImage?.architecture!=='esp32'||!!(espImage.merged||espImage.expert)||state.installMode!=='update';
@@ -1448,20 +1453,22 @@ function bluetoothFirst(){
 function updateWirelessControls(){
   const panel=$('wireless-update'),button=$('update-firmware'),draft=state.wirelessDraft,wifi=currentWifiCompanionUpdate();
   const wifiItem=selectedWifiCompanionItem(),bleItem=selectedSecureBleItem();
+  const loaded=loadedBluetoothBootloader();
   const canUseBluetooth=!!navigator.bluetooth?.requestDevice;
   const blocked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest||state.installMode!=='update';
   const usb=useUsbUpdateButton();
   const bluetooth=state.bluetooth?.link.connected?state.bluetooth:null;
   const readyOverBluetooth=canUseBluetooth&&bluetooth?.device.role==='companion'&&!!bleItem;
-  panel.hidden=blocked||!(usb||draft||wifi||(!state.port&&(readyOverBluetooth||wifiCompanionReady(wifiItem))));
+  panel.hidden=blocked||!(usb||draft||wifi||loaded||(!state.port&&(readyOverBluetooth||wifiCompanionReady(wifiItem))));
   const target=usb?state.items[Number($('artifact').value)]:(wifi?.item||draft?.item||bleItem||wifiItem);
   const device=usb?state.device:bluetooth?.device||state.device;
   const installed=usb?device?.version:draft?.installed||device?.version;
   const version=target?.version&&target.hardware?`${target.hardware} · ${installed||'Installed version unavailable'} → ${target.version}${usb?' · USB':''}`:'';
   const loader=draft?.component==='bootloader';
   const firmwareLabel=loader?target.hardware+' · OTAFIX '+installed+' → '+target.version:target?.local?`${target.hardware} / ${target.name}`:version;
-  const summarizesBluetooth=!panel.hidden&&!usb&&!!version&&bluetooth?.device.role==='companion'&&
-    installed===device.version&&(!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware;
+  const summarizesBluetooth=!panel.hidden&&!usb&&bluetooth?.device.role==='companion'&&
+    (!!loaded?.board||!!version&&installed===device.version&&
+      (!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware);
   if(bluetooth)renderBluetoothStatus(bluetooth,summarizesBluetooth);
   $('bluetooth-radio').hidden=!$('bluetooth-status').textContent;
   const bootloader=panel.hidden||usb?null:bluetoothDfuHandoff(bleItem);
@@ -1475,7 +1482,8 @@ function updateWirelessControls(){
   const resume=canResumeBluetooth(bleItem);
   const handoffUnavailable=!usb&&!state.busy&&draft?.method==='bluetooth'&&draft.phase==='handoff'&&!bootloader;
   button.hidden=handoffUnavailable||(result&&!resume);
-  button.textContent=resume?'Resume with '+bleItem.bootloaderInfo.deviceName:wifi?.url?'Continue Wi-Fi update':bootloader?`Select ${bootloader.deviceName}`:'Update firmware';
+  button.disabled=state.busy||!!loaded&&!loaded.secure;
+  button.textContent=loaded?'Update bootloader':resume?'Resume with '+bleItem.bootloaderInfo.deviceName:wifi?.url?'Continue Wi-Fi update':bootloader?`Select ${bootloader.deviceName}`:'Update firmware';
   const downgrade=target?.version?firmwareVersionWarning(installed,target.version):'';
   const instruction=handoffUnavailable
     ?'The original build or board profile is unavailable. Discard this prepared update to choose a file again.'
@@ -1486,13 +1494,13 @@ function updateWirelessControls(){
       :draft?.phase==='transferred'?'Firmware transfer finished.':'Check the radio if you want to confirm the installed firmware.'))
     :bootloader&&!state.wirelessImage?'The original ZIP will download again and be checked before upload.'
     :wifi?.url?'Join MeshCore-OTA in Wi-Fi settings, then return here.':'';
-  $('wireless-update-status').textContent=[firmwareLabel,instruction,downgrade].filter(Boolean).join(' ');
+  $('wireless-update-status').textContent=loaded?loaded.label:[firmwareLabel,instruction,downgrade].filter(Boolean).join(' ');
   $('reconnect-wireless').hidden=!canVerifyWireless()||(verified&&!draft.retrySettingsCheck)||!canUseBluetooth;
   $('reconnect-wireless').textContent=loader?'Reconnect & verify bootloader':verified?'Check settings again':draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect & check settings':'Reconnect & verify';
-  $('dismiss-wireless').hidden=!draft&&!result;
+  $('dismiss-wireless').hidden=!loaded&&!draft&&!result;
   $('dismiss-wireless').classList.toggle('primary',result);
   $('dismiss-wireless').classList.toggle('secondary',!result);
-  $('dismiss-wireless').textContent=draft?.phase==='unconfirmed'?'Dismiss':result?'Done':'Discard prepared update';
+  $('dismiss-wireless').textContent=loaded?'Back to firmware':draft?.phase==='unconfirmed'?'Dismiss':result?'Done':'Discard prepared update';
   syncQuickBootloader();
   syncWirelessRestore();
   return summarizesBluetooth;
@@ -1510,7 +1518,7 @@ function updateBluetoothControls(){
   $('backup-bluetooth').hidden=!connected||isMeshtastic(session?.device);
   $('backup-bluetooth').disabled ||= locked;
   const nrfCompanion=connected&&bluetoothNrfCompanion(),item=nrfCompanion?bluetoothUpdateItem():null;
-  $('download-bluetooth-update').disabled ||= !item;
+  $('download-bluetooth-update').disabled ||= !item||!!loadedBluetoothBootloader();
   $('bluetooth-update-status').textContent=nrfCompanion
     ?(item?'Use Update over Bluetooth with a Secure DFU bootloader, or download the ZIP for the Nordic DFU app.':'Choose a Bluetooth or Full Companion build under Update.')
     :'Connect a supported nRF52 Companion over Bluetooth to download its update ZIP.';
@@ -1557,6 +1565,11 @@ function bluetoothFirmwareSelection(){
 }
 
 function selectedSecureBleItem() {
+  // A loaded component takes priority over the application still in the picker.
+  if(state.pkg?.architecture==='nrf52'&&(state.pkg.kind!=='application'||state.pkg.erase))return null;
+  return selectedBleBoard();
+}
+function selectedBleBoard() {
   if (state.installMode !== 'update' || state.plan || continuingDeviceFlow() || restoreWorkflowBlocked() ||
       state.backupApplicationRequest || state.flashProgress || state.radioDefaults?.dirty || state.radioDefaults?.customizedBytes) return null;
   const item=bluetoothFirmwareSelection();
@@ -2394,6 +2407,11 @@ function restoreWirelessCatalogSelection(){
 }
 
 async function updateFirmware(){
+  const loaded=loadedBluetoothBootloader();
+  if(loaded){
+    if(!loaded.secure)fail(loaded.label);
+    return updateBluetoothBootloader(loaded);
+  }
   let wifi=currentWifiCompanionUpdate();
   if(wifi?.url){
     if(wifi.identity&&!hasDirectWifiUpload(wifi))$('relay-wifi-companion').onclick();
@@ -2589,6 +2607,9 @@ $('update-firmware').onclick=()=>useUsbUpdateButton()?$('flash').onclick():opera
 $('reconnect-wireless').onclick=()=>operation(verifyWirelessUpdate,{resumeWorkflow:false});
 $('dismiss-wireless').onclick=()=>{
   if(state.busy)return;
+  if(loadedBluetoothBootloader()){
+    clearLoadedBootloader();notice('');$('progress').hidden=$('progress-label').hidden=true;controls();return;
+  }
   forgetWirelessUpdate();state.wifiCompanionUpdate=null;controls();
 };
 $('merged-companion-backup').onchange=()=>{
@@ -4252,8 +4273,13 @@ async function clearFirmwareSelection() {
 }
 function customInstallModeSyncAllowed(){return !installModeLocked()&&!continuingDeviceFlow()&&!state.flashProgress;}
 function updateFirmwareInspection(){
-  const pkg=state.pkg,box=$('firmware-inspection');box.hidden=!pkg;
-  if(!pkg)return;
+  const pkg=state.pkg,box=$('firmware-inspection');
+  // This panel describes the combined USB image. Bluetooth sends only the
+  // bootloader, with its board and version shown beside the update action.
+  const bluetooth=!!loadedBluetoothBootloader()?.board;
+  $('image-warning').hidden=bluetooth;
+  box.hidden=!pkg||bluetooth;
+  if(box.hidden)return;
   const chip=({0:'ESP32',2:'ESP32-S2',5:'ESP32-C3',9:'ESP32-S3',13:'ESP32-C6'})[pkg.chipId]||'ESP32';
   const address=value=>'0x'+value.toString(16),plan=state.plan&&state.plan.sha256===pkg.sha256&&Array.isArray(state.plan.addresses)&&state.plan.addresses.length&&state.plan.addresses.every(Number.isInteger)?state.plan:null;
   let title=pkg.kind,detail='';
@@ -4510,7 +4536,7 @@ async function copySelectionLink(){
   finally{if(state.selectionCopyPending===generation)state.selectionCopyPending=null;syncSelectionLink();}
 }
 $('copy-selection-link').onclick=copySelectionLink;
-const bootloaderReinstallWarning='This combined SoftDevice/bootloader DFU ZIP requires reinstalling the exact compatible application afterward. Settings may be lost. The flasher automatically downloads a backup when it can read the running radio.';
+const bootloaderReinstallWarning='Over USB, this combined SoftDevice/bootloader DFU ZIP requires reinstalling the exact compatible application afterward. Settings may be lost. The flasher automatically downloads a backup when it can read the running radio.';
 const recoveryWarning='Temporary allow-all recovery bridge: choose the CURRENTLY INSTALLED bootloader profile, not the physical target board. It retains that installed identity and relaxes board/version checks. Install the normal bootloader for the actual physical board next, then its compatible application. Plan for application/settings loss; do not leave this bridge installed.';
 function selectedBootloader(pkg){const info=state.item?.bootloaderInfo;return info&&pkg.kind!=='application'&&pkg.sha256===info.sha256&&pkg.name===(info.localName||new URL(info.url).pathname.split('/').pop())?info:null;}
 function selectedRecovery(pkg){if(!pkg||pkg.architecture!=='nrf52'||pkg.kind==='application')return null;if(state.loadedRecovery?.sha256===pkg.sha256)return state.loadedRecovery;const profile=state.recoveryCatalog?.profiles.find(p=>p.sha256===pkg.sha256);return profile?{...profile,version:state.recoveryCatalog.version}:null;}
@@ -4618,16 +4644,40 @@ function quickBootloaderContext(custom=null){
     const context=bootloaderUpdateContext();
     return canPrepareBootloaderUpdate(context)&&bootloaderShortcut(context).application?context:null;
   }
+  if(!selectedSecureBleItem())return null;
+  const context=bluetoothBootloaderContext(custom);
+  return context?.assessment.offerUpdate?context:null;
+}
+function bluetoothBootloaderContext(custom=null){
   const session=state.bluetooth,board=bluetoothUpdateItem();
-  if(!board||board!==selectedSecureBleItem()||board!==bootloaderItem()||!session.device.publicKey)return null;
+  if(!board||board!==selectedBleBoard()||board!==bootloaderItem()||!session.device.publicKey)return null;
   if(custom&&board.bootloaderInfo!==custom.source)return null;
   const info=custom?.info||board.bootloaderInfo,assessment=assessBootloaderVersion(session.device.bootloaderVersion,info.version);
-  if(!assessment.offerUpdate)return null;
   // FE59 through 2.4.15 understands application objects only. Do not reboot
   // those devices into a DFU session that cannot perform this operation.
   const stable=assessment.status==='older'&&/OTAFIX\d+\.\d+\.\d+$/i.test(assessment.reported);
   const secure=stable&&assessBootloaderVersion(assessment.reported,'2.4.15').status==='newer';
   return {session,board,info,assessment,secure};
+}
+function loadedBluetoothBootloader(){
+  if(state.port||state.wirelessDraft||!state.bluetooth?.link.connected||!state.pkg)return null;
+  const info=selectedBootloader(state.pkg);
+  if(!info)return null;
+  const context=bluetoothBootloaderContext();
+  const target=`${state.item.hardware} · OTAFIX ${info.version}`;
+  if(!context||!sameBootloaderSource(info,context.info)||info.version!==context.info.version)
+    return {label:target+'. Select the matching Companion build for the connected radio.'};
+  const {assessment,secure}=context;
+  const installed=assessment.installedVersion;
+  const from=assessment.status==='older'?`OTAFIX ${installed} → ${info.version}`:`OTAFIX ${info.version}`;
+  const label=assessment.status==='current'?target+' is already installed. Use USB to reinstall.'
+    :assessment.status==='newer'?target+` selected. OTAFIX ${installed} is newer. Bluetooth downgrades are unavailable.`
+    :secure?`${context.board.hardware} · ${from} · Bootloader only`
+    :`${context.board.hardware} · ${from}. Use USB on a computer. Bluetooth bootloader updates require OTAFIX 2.4.16 or later on the radio.`;
+  return {...context,pkg:state.pkg,label};
+}
+function clearLoadedBootloader(){
+  clearAutomaticSha();invalidateFirmwareSelection();updateDownload();updateFirmwareSelectionSummary();
 }
 function syncQuickBootloader(){
   const context=quickBootloaderContext();
@@ -4666,13 +4716,16 @@ async function updateBluetoothBootloader(context,custom=null){
     return;
   }
   const assertCurrent=()=>{
-    const current=quickBootloaderContext(custom);
-    if(!current?.secure||current.session!==session||current.board!==board||current.info!==info)
+    const current=context.pkg?loadedBluetoothBootloader():quickBootloaderContext(custom);
+    if(!current?.secure||current.session!==session||current.board!==board||current.info!==info||current.pkg!==context.pkg)
       fail('The radio or firmware selection changed. Reconnect and check the bootloader again.');
   };
   let pkg,packet;
   if(custom){
     ({pkg,packet}=custom);
+  }else if(context.pkg){
+    pkg=context.pkg;
+    packet=prepareSecureBootloader(pkg,info);
   }else{
     progress(0,'Checking the bootloader download…');
     const bytes=await boundedFetch(info.url,{expectedSha256:info.sha256});
@@ -4697,8 +4750,12 @@ async function updateBluetoothBootloader(context,custom=null){
   const requested=await requestBluetoothDfu(session);
   const device=await selectBootloaderForUpdate(info,requested);
   if(!device){progress(0,'Bootloader update cancelled.');return;}
-  if(state.port||state.bluetooth!==session||bootloaderItem()!==board||selectedSecureBleItem()!==board)
+  const sameSelection=context.pkg
+    ?state.pkg===context.pkg&&sameBootloaderSource(selectedBootloader(state.pkg),info)&&selectedBleBoard()===board
+    :selectedSecureBleItem()===board;
+  if(state.port||state.bluetooth!==session||bootloaderItem()!==board||!sameSelection)
     fail('The radio or firmware selection changed. No bootloader was sent.');
+  if(context.pkg)clearLoadedBootloader();
   await withFlashProgress('OTAFIX '+info.version,'Connecting to the Bluetooth bootloader…',async recordBytes=>{
     $('flash-progress-title').textContent='Updating bootloader';
     $('flash-progress-warning').textContent='Keep this page open and the radio powered until it restarts.';
@@ -4738,10 +4795,16 @@ function updateBootloaderOffer(){
   $('nrf-bootloader-warning').textContent=reason||(switchToBinary?'Switches Companion USB to binary mode and turns off USB logging to back up settings before DFU. ':'Backs up settings before entering DFU. ')+
     'Reinstall the selected application, then restore the saved settings.';
 }
+function updateArtifactRelease(){
+  const loader=state.pkg&&selectedBootloader(state.pkg);
+  const item=$('artifact').value?state.items[Number($('artifact').value)]:null;
+  const version=loader?'OTAFIX '+loader.version:item?.version;
+  $('artifact-release').hidden=!version;
+  $('artifact-release-version').textContent=version||'';
+}
 function updateDownload() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=bootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
-  $('artifact-release').hidden=!item?.version;
-  $('artifact-release-version').textContent=item?.version||'';
+  updateArtifactRelease();
   $('bootloader-source').replaceChildren(...urls.map(url=>new Option(`${info?(info.cached?'Last verified ':'')+'OTAFIX '+info.version+' · ':''}${new URL(url).pathname.split('/').pop()}`,url)));
   $('bootloader-detail').textContent=info?`${info.cached?'Latest release could not be checked; using our last verified stable':'Our stable'} OTAFIX ${info.version} · ${info.profile}. SHA-256 is checked before loading. ${info.profile.startsWith('xiao_nrf52840_ble')?'This matches the installed bootloader, not proof of the physical module. Confirm the board and same device. ':''}${bootloaderReinstallWarning}`:item?.hardware==='Seeed Studio Xiao nRF52 WIO'?'XIAO and Sense share an application; read the running repeater or matching DFU INFO_UF2.TXT to identify the installed loader. Confirm the physical board. Application updates remain available.':item?.bootloaderUnavailable||'Select exact hardware or a firmware artifact for its board-specific bootloader recommendation; conflicting profiles require an explicit artifact.';
   if(item){
@@ -4988,7 +5051,10 @@ async function loadBootloaderFirmware(){
     if(state.port!==port||state.device!==device||state.generation!==generation||['provider','hardware','role','artifact'].some((id,index)=>$(id).value!==selection[index]))fail('The selected radio or bootloader changed. Review it again.');
     if(info&&bytes.length!==info.size)fail('Published bootloader size does not match the downloaded ZIP.');
     await loadFirmware(new URL(url).pathname.split('/').pop(),bytes,item);
-    if(info)notice(`Our stable OTAFIX ${info.version} loaded and SHA-256 verified. ${bootloaderReinstallWarning}`);
+    if(loadedBluetoothBootloader()){
+      $('progress').hidden=$('progress-label').hidden=true;
+      notice('');
+    }else if(info)notice(`Our stable OTAFIX ${info.version} loaded and SHA-256 verified. ${bootloaderReinstallWarning}`);
   }catch(error){revealPanel('image-details');revealPanel('custom-firmware');throw new Error(error.message+' If this exact build is not hosted and the source blocks fetching, download the bootloader ZIP and choose it locally.');}
 }
 $('load-bootloader').onclick=()=>operation(loadBootloaderFirmware);

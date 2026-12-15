@@ -5766,6 +5766,8 @@ test('the selected Sense bootloader is preserved through download and image insp
   ui.context.boundedFetch=async()=>new Uint8Array(selected.size);ui.context.hash=()=>selected.sha256;ui.context.checkedZip=()=>[{name:'manifest.json'},{name:'bootloader.bin'},{name:'bootloader.dat'}];ui.context.inspectFirmware=()=>ui.context.component;
   ui.evaluate('state.finishedFirmware={kind:"temporary-recovery"};controls();');
   await ui.elements.get('load-bootloader').onclick();assert.equal(ui.evaluate('state.item.bootloaderInfo.profile'),'xiao_nrf52840_ble_sense');assert.equal(ui.evaluate('selectedBootloader(state.pkg).profile'),'xiao_nrf52840_ble_sense');assert.equal(ui.evaluate('state.plan'),null);
+  assert.equal(ui.elements.get('flash-label').textContent,'Review & flash bootloader');
+  assert.equal(ui.elements.get('wireless-update').hidden,true);
 });
 
 test('the optional INFO_UF2 fallback selects Sense only for the matching current DFU port',async()=>{

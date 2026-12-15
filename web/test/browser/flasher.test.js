@@ -122,6 +122,8 @@ async function expectActionNearTop(page,id){
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
+  ['loadBootloader','Bluefy Load bootloader ZIP switches the main action and sends only the selected bootloader'],
+  ['currentBootloader','Bluefy Load bootloader ZIP shows an installed version without sending the Companion app'],
   ['customBootloader','Bluefy backs up and sends only the bootloader from a local ZIP without fetching the release'],
   ['lostBootloader','Bluefy can verify the bootloader after a missing final receipt without repeating the update'],
   ['reloadFinal','Bluefy reload during a missing final receipt offers verification before another DFU connection'],
@@ -150,7 +152,7 @@ for (const [mode,title] of [
   const publishedName=local?'t1000e_companion_radio_full-v1.18.0.1.zip':name;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
   const customBootloader=mode==='customBootloader';
-  const selfUpdate=mode==='bootloader'||mode==='lostBootloader'||customBootloader,bl=trackerBootloader();
+  const selfUpdate=mode==='bootloader'||mode==='lostBootloader'||mode==='loadBootloader'||customBootloader,bl=trackerBootloader();
   const tag='v0.11.0-OTAFIX2.4.17',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
   const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
   const zipName=`t1000_e_bootloader-${tag}_s140_7.3.0.zip`;
@@ -167,11 +169,15 @@ for (const [mode,title] of [
   const item={project:'MeshCore',provider,hardware,role,version:local?'v1.18.0.1':version,architecture:'nrf52',
     action:'flash',name:publishedName,url:`https://example.test/${publishedName}`};
   await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:'2026-12-01T00:00:00Z',warnings:[],bootloaderCatalog,items:[{...item,sha256}]}}));
-  if(selfUpdate&&!customBootloader)await context.route(zip.url,route=>route.fulfill({body:bl.zip,headers:{'access-control-allow-origin':'*'}}));
-  else if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
+  let loaderRequests=0;
+  if((selfUpdate&&!customBootloader)||mode==='legacy'||mode==='currentBootloader')await context.route(zip.url,route=>{
+    loaderRequests++;
+    return route.fulfill({body:bl.zip,headers:{'access-control-allow-origin':'*'}});
+  });
+  if(!selfUpdate&&!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,cancel,interrupted,lostFinal,reloadFinal})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,currentBootloader,cancel,interrupted,lostFinal,reloadFinal})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -297,7 +303,7 @@ for (const [mode,title] of [
           const command=decoder.decode(frame.subarray(1));
           if(command==='start ota')window.dfuRequested=true;
           const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`
-            :command==='get bootloader.ver'?(selfUpdate&&!result.activated?'> v0.11.0-OTAFIX2.4.16':savedCustom?'OTAFIX2.4.15':trial||selfUpdate?'OTAFIX2.4.17':'Unknown command')
+            :command==='get bootloader.ver'?(selfUpdate&&!result.activated?'> v0.11.0-OTAFIX2.4.16':savedCustom?'OTAFIX2.4.15':trial||selfUpdate||currentBootloader?'OTAFIX2.4.17':'Unknown command')
             :command==='start ota'&&(protectedPage||selfUpdate)?'OK - Bluetooth DFU scheduled'
             :command==='ota slots'&&trial?`DUALBOOT1 active=A a=${result.activated&&window.healthyTrial?imageHash.slice(0,8):'11223344'} b=${result.activated&&!window.healthyTrial?imageHash.slice(0,8):'-'}`:'Unknown command';
           send([29,...encoder.encode(reply)]);break;
@@ -332,7 +338,7 @@ for (const [mode,title] of [
       return app;
     }}});
   },{cancel:mode==='cancel',interrupted:mode==='interrupted',lostFinal:['lostFinal','lostBootloader','reloadFinal'].includes(mode),reloadFinal:mode==='reloadFinal',imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
-    savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
+    currentBootloader:mode==='currentBootloader',savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
   if(['diagnostics','cancel','interrupted'].includes(mode)){
     await page.locator('#advanced-options > summary').click();
@@ -446,12 +452,50 @@ for (const [mode,title] of [
     await page.getByRole('button',{name:'Got it'}).click({timeout:3000});
     assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
   }
+  if(['loadBootloader','currentBootloader','legacy'].includes(mode)){
+    await page.locator('#advanced-options > summary').click();
+    await page.locator('#bootloader-options > summary').click();
+    await page.locator('#load-bootloader').click();
+    const main=page.locator('#update-firmware'),status=page.locator('#wireless-update-status');
+    await page.getByRole('button',{name:'Update bootloader',exact:true}).and(main).waitFor({timeout:4000});
+    assert.equal(await bootloader.isVisible(),false);
+    assert.match(await status.textContent(),/OTAFIX .*2\.4\.17/);
+    assert.equal(await page.locator('#artifact-release-version').textContent(),'OTAFIX 2.4.17');
+    assert.equal(await page.locator('#firmware-inspection').isVisible(),false);
+    assert.equal(await page.locator('#image-warning').isVisible(),false);
+    assert.equal(await page.locator('#install-mode-hint').isVisible(),false);
+    assert.equal(await page.locator('#download-bluetooth-update').isDisabled(),true);
+    assert.doesNotMatch(await status.textContent(),/v1\.19|v1\.18/);
+    assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
+    assert.equal(loaderRequests,1);
+    // The button alone can fit on screen with the version and USB warning clipped.
+    await page.waitForFunction(()=>{
+      const status=document.querySelector('#wireless-update-status').getBoundingClientRect();
+      const action=document.querySelector('#wireless-update .next-action')?.getBoundingClientRect();
+      return status.top>=0&&action?.bottom<=innerHeight;
+    },null,{timeout:4000});
+    if(mode==='loadBootloader'){
+      assert.match(await status.textContent(),/2\.4\.16 → 2\.4\.17 · Bootloader only/);
+    }else{
+      assert.equal(await main.isDisabled(),true);
+      assert.match(await status.textContent(),mode==='legacy'?/2\.4\.15 → 2\.4\.17.*Use USB.*2\.4\.16/:/already installed/);
+      assert.equal(await page.locator('#dismiss-wireless.next-action').isVisible(),true);
+      await page.getByRole('button',{name:'Back to firmware'}).click();
+      assert.equal(await update.textContent(),'Update firmware');
+      assert.match(await status.textContent(),/v1\.19/);
+      assert.equal(await page.locator('#artifact-release-version').textContent(),version);
+      assert.equal(await page.locator('#download-bluetooth-update').isEnabled(),true);
+      assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),0);
+      if(mode==='currentBootloader'){verifyTraffic();return;}
+    }
+  }
   if(selfUpdate){
     assert.equal(await page.locator('#quick-bootloader-version').textContent(),'2.4.16 → OTAFIX 2.4.17');
     if(customBootloader){
       await expectActionNearTop(page,'custom-bootloader-update');
       await page.locator('#custom-bootloader-update').click();
     }
+    else if(mode==='loadBootloader')await update.click();
     else await bootloader.click();
     await page.locator('#confirm-submit').waitFor({timeout:4000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
     assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
@@ -468,6 +512,7 @@ for (const [mode,title] of [
     assert.equal(await verifyBootloader.textContent(),'Reconnect & verify bootloader');
     assert.equal(await page.locator('#flash-progress-title').textContent(),mode==='lostBootloader'?'Update unconfirmed':'DONE',await page.locator('#notice').textContent());
     assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),bl.image);
+    assert.equal(loaderRequests,customBootloader?0:1);
     assert.match(await page.locator('#log').textContent(),/Previous DFU issue: Bluetooth connection lost/);
     assert.match(await page.locator('#log').textContent(),/40960 bytes available, 40960 required/);
     const check=await page.evaluate(()=>window.dfuFixture.checkpoint);
