@@ -66,7 +66,9 @@ def opened(port, baud=115200):
     import serial
     recheck(port)
     link = serial.Serial(port=None, baudrate=baud, timeout=.1, write_timeout=1)
-    link.port, link.rts, link.dtr = port.device, False, baud == 1200
+    # Native application CDC may wait for host presence before answering.
+    # Keep both lines low on DFU and never signal a generic UART bridge.
+    link.port, link.rts, link.dtr = port.device, False, (port.vid, port.pid) in APP_IDS
     if os.name != "nt":
         link.exclusive = True
     link.open()
@@ -97,9 +99,17 @@ def touch(port):
         except entry.usb.ResetError as exc:
             raise ValueError(str(exc)) from exc
     else:
-        with opened(port, 1200) as link:
-            time.sleep(.05)
-            link.dtr = False
+        try:
+            with opened(port, 1200) as link:
+                time.sleep(.15)
+                recheck(port)
+                link.dtr = False
+        except PermissionError:
+            raise
+        except OSError:
+            # A reboot may detach USB before Windows acknowledges DTR-low.
+            # Never retry the touch. Only the same serial in DFU can proceed.
+            print("USB touch unconfirmed. Checking for the selected radio.")
 
 
 def select_usb(mounted, check_only, choose, use_serial):
@@ -134,7 +144,8 @@ def select_usb(mounted, check_only, choose, use_serial):
         while time.monotonic() < end:
             time.sleep(.6)
             target = unique(uf2.drives() if mounted else ports(), selected.serial)
-            if target and (mounted or target.dfu):
+            if target and (mounted or (target.dfu and (not selected.location or
+                                                       selected.location == target.location))):
                 return target
         raise ValueError("Same USB serial did not return in DFU. Double reset, mount the drive if needed and reselect.")
 

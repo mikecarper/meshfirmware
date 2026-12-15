@@ -114,7 +114,9 @@ def installed(packages):
 
 
 def dependencies(action, transport, check):
-    if action in ("backup", "restore", "verify-archive"):
+    if action == "verify-archive":
+        return {"PyNaCl": MESH["PyNaCl"]}
+    if action in ("backup", "restore"):
         return {**SERIAL, **MESH}
     if transport == "bluetooth":
         return {"bleak": "0.22.3", "meshcore": MESH["meshcore"]}

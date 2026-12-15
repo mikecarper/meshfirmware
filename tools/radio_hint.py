@@ -58,7 +58,11 @@ def hint(info_path, catalog, vid="", pid=""):
         if not sep or key in fields or key not in ("Model", "Board-ID", "SoftDevice", "Date"):
             return
         if key == "Date":
-            datetime.datetime.strptime(value, "%b %d %Y")
+            date = re.fullmatch(r"([A-Z][a-z]{2}) {1,2}([1-9]|[12][0-9]|3[01]) ([12][0-9]{3})", value)
+            if not date:
+                return
+            month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(date[1]) + 1
+            datetime.date(int(date[3]), month, int(date[2]))
         if key == "SoftDevice" and not re.fullmatch(r"not found|S1\d\d (?:0x[\da-fA-F]{1,4}|\d{1,5}|\d{1,3}(?:\.\d{1,3}){2})", value):
             return
         fields[key] = value

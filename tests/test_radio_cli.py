@@ -1,5 +1,6 @@
 """Hardware-free USB, Bluetooth, recovery and archive menu regressions."""
 import asyncio
+import binascii
 from contextlib import redirect_stdout
 from dataclasses import replace
 import hashlib
@@ -9,11 +10,11 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 import zlib
-import binascii
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -98,6 +99,23 @@ class USB(unittest.TestCase):
                 patch("builtins.input", return_value="y"), patch.object(usb.time, "sleep"):
             self.assertEqual(usb.select_usb(True, False, cli.choose, True), right)
             touch.assert_called_once_with(APP)
+
+    def test_native_usb_open_signals_presence_only_for_application(self):
+        for port, expected in [(APP, True), (PORT, False)]:
+            link = Mock()
+            with patch.dict(sys.modules, {"serial": SimpleNamespace(Serial=lambda **kwargs: link)}), \
+                    patch.object(usb, "ports", return_value=[port]):
+                with usb.opened(port) as connection:
+                    self.assertIs(connection.dtr, expected)
+                    self.assertIs(connection.rts, False)
+                link.close.assert_called_once()
+
+    def test_verify_requires_installed_version_after_dfu_not_just_reappearance(self):
+        with patch.object(usb, "ports", return_value=[PORT]), patch.object(uf2, "drives", return_value=[]), \
+                patch.object(usb.time, "sleep"), patch.object(usb, "read_report") as probe:
+            probe.side_effect = [REPORT, replace(REPORT, version=NEXT)]
+            usb.verify(PORT.serial, (2, 4, 17), "heltec_t096")
+            self.assertEqual(probe.call_count, 2)
 
     def test_version_and_app_are_different_evidence(self):
         def frame(data):
@@ -229,6 +247,16 @@ class Bluetooth(unittest.TestCase):
 
 
 class Menus(unittest.TestCase):
+    def test_backup_rechecks_device_and_verifies_archive(self):
+        with patch.object(usb, "ports", return_value=[APP]), patch.object(cli, "choose", return_value=0), \
+                patch.object(cli.backup, "create_backup", return_value=SimpleNamespace(
+                    path=Path("test.json"), completeness="partial", safe_for_wipe=False)) as save, \
+                patch.object(cli.backup, "verify_archive_file") as verify, patch("builtins.input", return_value="y"):
+            with self.assertRaisesRegex(ValueError, "Do not wipe"):
+                cli.archives("backup", None)
+            self.assertEqual(save.call_args.args[0].usb_serial, APP.serial)
+            verify.assert_called_once_with(Path("test.json"))
+
     def test_board_table_and_catalog_guards(self):
         self.assertIn(sync.tables(), (ROOT / "tools/radio_hint.py").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as folder:
