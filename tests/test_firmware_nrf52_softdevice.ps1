@@ -50,6 +50,8 @@ function Read-Host ([string]$Prompt) {
     return $script:answer
 }
 
+# Windows PowerShell 5.1 resolves ZipArchiveMode before ZipFile.Open runs.
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $directory = Join-Path ([System.IO.Path]::GetTempPath()) ('dfu-softdevice-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $directory

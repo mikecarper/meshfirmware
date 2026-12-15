@@ -50,7 +50,15 @@ function Write-Progress {
     })
 }
 
-$fixtureStatements = @($dfu.Body.EndBlock.Statements | Where-Object {
+# The transfer-active try/finally wraps both the callbacks and the result
+# checks. Extract their shared scope without executing any device setup.
+$callback = $dfu.Body.Find({ param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -eq 'Update-NrfutilInlineProgress'
+}, $true)
+if ($null -eq $callback) { throw 'Missing DFU progress callback.' }
+$transferStatements = $callback.Parent.Statements
+$fixtureStatements = @($transferStatements | Where-Object {
     ($_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
         $_.Left.Extent.Text -in @('$nrfProgress', '$outputBuffer', '$lineBuffer')) -or
     ($_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -159,7 +167,7 @@ Invoke-ProgressFixture -TotalSteps 4 -Action {
 # status and explicit start/programmed evidence.
 $resultStatements = @()
 $inResult = $false
-foreach ($statement in $dfu.Body.EndBlock.Statements) {
+foreach ($statement in $transferStatements) {
     if ($statement -is [System.Management.Automation.Language.AssignmentStatementAst] -and
         $statement.Left.Extent.Text -eq '$outputText') { $inResult = $true }
     if ($inResult) { $resultStatements += $statement.Extent.Text }
