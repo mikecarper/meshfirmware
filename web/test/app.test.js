@@ -58,7 +58,8 @@ import {gzipSync} from 'node:zlib';
 import {unzipSync,zipSync} from 'fflate';
 import {crc16} from '../src/firmware.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
-import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget} from '../src/secure-ble-package.js';
+import {sameDfuProfile} from '../src/dfu-recovery.js';
+import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile} from '../src/secure-ble-package.js';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const source=(await readFile(new URL('../src/app.js',import.meta.url),'utf8')).replace(/^import .*;\r?$/gm,'');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
@@ -109,7 +110,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
     prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false,
     companionBackupProof:archive=>({publicKey:archive.payload.publicKey})});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
-  Object.assign(context,{chooseSecureDfuDevice,nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget});
+  Object.assign(context,{chooseSecureDfuDevice,sameDfuProfile,nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile});
   Object.assign(context,dualBoot);
   Object.assign(context,bluetoothSlots);
   context.petPanel=()=>({controls(){}});
@@ -7662,6 +7663,10 @@ test('DFU boot options preserve the backup and send only the chosen slot on the 
   const ui=await quitBackupDfuWorkbench();
   ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;controls();');
   assert.equal(ui.elements.get('dfu-boot-menu').hidden,true);
+  ui.context.readNrfDfuInfo=async link=>{
+    assert.equal(link.port,ui.dfuPort);
+    return {info:{available:['current','A','B'],idle:true,text:'OTAFIX'},diagnostics:'OK'};
+  };
   ui.context.readNrfBootCapabilities=async link=>{
     assert.equal(link.port,ui.dfuPort);
     return {current:true,slots:true,button:false};
@@ -7687,6 +7692,32 @@ test('DFU boot options preserve the backup and send only the chosen slot on the 
   assert.deepEqual(ui.calls,['dfu-open','slot B','dfu-close']);
 });
 
+test('Lost or changed USB diagnostics invalidate saved slot actions until refreshed',async()=>{
+  const ui=await quitBackupDfuWorkbench();
+  ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;');
+  const info={available:['current','B'],idle:true,version:0x020410ff,profile:{hardwareVersion:1,fwid:0xb6,flags:1}};
+  let reply={info};
+  ui.context.readNrfDfuInfo=async()=>reply;
+  ui.context.readNrfBootCapabilities=async()=>({current:true,slots:true});
+  ui.elements.get('advanced-options').open=true;
+  await ui.evaluate('operation(discoverDfuBootOptions,{resumeWorkflow:false});');
+  const refresh=ui.elements.get('read-usb-dfu-info'), button=ui.elements.get('dfu-boot-B');
+  for(const next of [null,{info:{...info,profile:undefined}},{info:{...info,profile:{...info.profile,hardwareVersion:2}}},{info:{...info,available:[]}}]){
+    assert.equal(button.disabled,false);
+    reply=next;
+    if(!next || !next.info.profile) await refresh.onclick();
+    else await button.onclick();
+    assert.equal(button.disabled,true);
+    assert.equal(button.hidden,true);
+    assert.equal(ui.elements.get('usb-dfu-details').open,true);
+    assert.equal(ui.calls.includes('quit-dfu'),false);
+    reply={info};
+    await refresh.onclick();
+  }
+  assert.equal(button.disabled,false);
+  assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup);
+});
+
 test('DFU slot requests require support from the current connection even if two ports share an ID',async()=>{
   const ui=await quitBackupDfuWorkbench();
   ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;');
@@ -7704,6 +7735,7 @@ test('DFU slot requests require support from the current connection even if two 
   assert.equal(ui.elements.get('dfu-boot-menu').hidden,true);
   await assert.rejects(ui.evaluate("requestDfuBoot('B')"),/not reported support/);
   ui.evaluate('state.port=dfuPort;state.generation++;');
+  ui.context.readNrfDfuInfo=async()=>null;
   ui.context.readNrfBootCapabilities=async()=>({current:true,slots:false,button:false});
   ui.elements.get('advanced-options').open=true;
   await ui.evaluate('operation(discoverDfuBootOptions,{resumeWorkflow:false});');
@@ -7764,4 +7796,47 @@ test('an application disconnect during backup identity reading cannot adopt the 
   ui.serialEvents.connect({port:ui.appPort});for(let i=0;i<12&&!finish;i++)await Promise.resolve();assert.ok(finish);
   ui.serialEvents.disconnect({port:ui.appPort});finish({...ui.context.backupApplicationDevice});await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(ui.calls,['application-open','application-detect','application-close']);assert.equal(ui.evaluate('state.port'),ui.dfuPort);assert.equal(ui.evaluate('state.backup'),ui.context.staleBackup);
+});
+
+test('DFU summary gives a next step for saved-only and crash-loop recovery',async()=>{
+  const ui=workbench({productionDefaults:true});
+  assert.match(ui.evaluate("recoverySummary({idle:true,available:['B']})"),/Choose a saved slot/);
+  assert.match(ui.evaluate("recoverySummary({idle:true,bootLoop:true,available:['current']})"),/Repeated startup failures/);
+  assert.match(ui.evaluate("recoverySummary({idle:true,available:['current']})"),/Ready to start/);
+});
+
+test('DFU report selects a unique recovery bridge without overriding another port or a manual choice',async()=>{
+  const ui=workbench({productionDefaults:true}); await Promise.resolve();
+  const id='wiscore_rak3401_auto', name='R_wiscore_rak3401_auto_bootloader-test_s140_6.1.1.zip';
+  ui.context.manifest={profiles:[{id,storage:'adaptive',files:{zip:{name}}}]};
+  ui.context.catalog={profiles:[{id,name},{id:'wiscore_rak3401',name}]};
+  const profile={hardwareVersion:0x54177dc5,fwid:0xb6,flags:11,text:'adaptive'};
+  ui.context.report={info:{profile,text:'OTAFIX 2.4.16'}};
+  ui.evaluate('state.bootloaderCatalog={manifest};state.recoveryCatalog=catalog;');
+  const choice=ui.elements.get('recovery-profile');
+  ui.elements.get('auto-detect-board').checked=false;
+  assert.match(ui.evaluate('reportDfuRecovery(report)'),/wiscore_rak3401_auto/);
+  assert.equal(choice.value,'');
+  ui.elements.get('auto-detect-board').checked=true;
+  ui.evaluate('reportDfuRecovery(report)');
+  assert.equal(choice.value,id);
+  ui.context.report={info:{profile:{...profile,recovery:true}}};
+  ui.evaluate('reportDfuRecovery(report)');
+  assert.equal(choice.value,'');
+  ui.context.report={info:{profile,text:'OTAFIX 2.4.16'}};
+  ui.evaluate('reportDfuRecovery(report)');
+  choice.value='wiscore_rak3401';choice.onchange();
+  ui.evaluate('clearDfuPreset();reportDfuRecovery(report)');
+  assert.equal(choice.value,'wiscore_rak3401');
+  choice.value='';
+  ui.evaluate('state.recoveryManual=false;state.port={};reportDfuRecovery(report,true)');
+  assert.equal(choice.value,'');
+  ui.evaluate('reportDfuRecovery(report)');
+  assert.equal(choice.value,id);
+  for (const mismatch of [{fwid:0x123},{flags:1},{flags:3},{hardwareVersion:0x3401}]) {
+    ui.context.report={info:{profile:{...profile,...mismatch}}};
+    assert.match(ui.evaluate('reportDfuRecovery(report)'),/No exact catalog match/);
+    assert.equal(choice.value,'');
+  }
+  assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,[]);
 });

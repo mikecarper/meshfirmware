@@ -10,12 +10,59 @@ const stacks = new Map([
   ['7.3.0', {fwid: 0x123, base: 0x27000}],
 ]);
 
+function profileId(name) {
+  return name === 'wiscore_rak3401' ? 0x3401 : crc32(new TextEncoder().encode(name));
+}
+
+// Retired fixed-storage profiles have an R_ ZIP but no normal download.
+// Never substitute the newer adaptive loader for an installed fixed profile.
+const recoveryStorage = new Map([
+  ['wiscore_rak3401', 'internal'], ['wiscore_rak3401_rak13302_w25q16', 'qspi'],
+  ['wiscore_rak4631_board', 'internal'], ['wiscore_rak4631_board_rak15001_slot_c', 'qspi'],
+  ['wiscore_rak4631_w25q16', 'qspi'],
+]);
+
+// These loaders cover multiple carriers or radio variants. Filtering the
+// catalog down to a single application does not identify the physical radio.
+const sharedHardware = new Set(['gat562','wio_tracker_l1','wiscore_rak4631_auto',
+  'xiao_nrf52840_ble','xiao_nrf52840_ble_sense','promicro_nrf52840']);
+
+// Only use verified catalog entries. A USB ID, advertising name or similar
+// model never decides between installed profiles (including both RAK builds).
+export function resolveDfuProfile(report, manifest, recovery, items = []) {
+  if (!report) return null;
+  const profiles = manifest?.profiles || [];
+  const bridges = recovery?.profiles || [];
+  const ids = [...new Set([...profiles, ...bridges, ...(manifest?.unavailableProfiles || [])].map(p => p.id))]
+    .filter(id => profileId(id) === report.hardwareVersion);
+  if (ids.length !== 1) return null;
+  const id = ids[0], profile = profiles.find(p => p.id === id);
+  const compatible = url => {
+    const version = /_s140_([\d.]+)\.zip$/.exec(url || '')?.[1];
+    return stacks.has(version) && stacks.get(version).fwid === report.fwid;
+  };
+  // Bits 4–7 describe optional slot, bank and RAM features. The low
+  // nibble distinguishes internal, QSPI, SD/combined and adaptive stores.
+  const storage = {1:'internal', 2:'qspi', 4:'sd', 5:'sd', 11:'adaptive', 15:'adaptive'}[report.flags & 15];
+  const bridge = bridges.find(p => p.id === id && compatible(p.name));
+  if (!profile) {
+    return bridge && storage && recoveryStorage.get(id) === storage
+      ? {id, compatible:true, recovery:id, hardware:null}
+      : {id, compatible:false};
+  }
+  if (profile.storage !== storage || !compatible(profile.files.zip.name)) return {id, compatible:false};
+  const hardware = new Set(items.filter(item => item.project === 'MeshCore' &&
+    item.architecture === 'nrf52' && item.action === 'flash' &&
+    item.bootloaderInfo?.profile === id && compatible(item.bootloaderInfo.url)).map(item => item.hardware));
+  return {id, compatible:true, recovery:bridge?.id, hardware:hardware.size === 1 && !sharedHardware.has(id) ? [...hardware][0] : null};
+}
+
 export function secureBleTarget(info) {
   if (!/^[a-z0-9_]+$/.test(info?.profile || '') || !info.deviceName) return null;
   const version = /_s140_([\d.]+)\.zip$/.exec(info.url || '')?.[1];
   const stack = stacks.get(version);
   if (!stack) return null;
-  const hardwareVersion = info.profile === 'wiscore_rak3401' ? 0x3401 : crc32(new TextEncoder().encode(info.profile));
+  const hardwareVersion = profileId(info.profile);
   return {...stack, hardwareVersion, deviceName: info.deviceName};
 }
 
@@ -56,7 +103,7 @@ function securePacket(image, target, version, type) {
   const metadata = [...integer(1, version), ...integer(2, target.hardwareVersion),
     ...message(3, varint(target.fwid)), ...integer(4, type), ...integer(type === 2 ? 6 : 7, image.length), ...digest];
   const command = Uint8Array.from(message(1, [...integer(1, 1), ...message(2, metadata)]));
-  return {command, image};
+  return {command, image, target};
 }
 
 // Nordic Android selects FE59 ahead of Legacy when both are present. Translate

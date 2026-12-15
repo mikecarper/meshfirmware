@@ -1,4 +1,4 @@
-import { diagnosticText, recoveryInfo } from './dfu-recovery.js';
+import { diagnosticText, recoveryInfo, dfuProfile, dfuProfileVersion } from './dfu-recovery.js';
 import { fail, sleep, words, crc16, hash, nrfMetadataHash } from './firmware.js';
 import {chooseConnection} from './connection-choice.js';
 import {nrfApplicationUsbIds} from './nrf-usb-ids.js';
@@ -153,13 +153,21 @@ export function readNrfBootCapabilities(link) {
   });
 }
 
-export function readNrfDfuInfo(link) {
-  return readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), frame => {
+export async function readNrfDfuInfo(link) {
+  const report = await readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), frame => {
     const decoded = slipDecode(frame);
     if (decoded.length !== 28 || ![0x50, 0x8d, 1, 0x22].every((v, i) => decoded[i] === v)) return null;
     const view = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength);
-    return {info: recoveryInfo(view, 4), diagnostics: diagnosticText(view, 16, decoded[17])};
+    return {info: recoveryInfo(view, 4), failure: decoded[17], diagnostics: diagnosticText(view, 16, decoded[17])};
   });
+  if (report?.info.version >= dfuProfileVersion) {
+    report.info.profile = await readDfuQuery(link, slipEncode([0x2d, dfuStatusType, 0, 0xc6]), frame => {
+      const decoded = slipDecode(frame);
+      if (decoded.length !== 16 || ![0x51, 0xcd, 0, 0xe2].every((v, i) => decoded[i] === v)) return null;
+      return dfuProfile(new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength), 4);
+    });
+  }
+  return report;
 }
 
 async function readDfuQuery(link, query, parse) {

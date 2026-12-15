@@ -1,3 +1,6 @@
+// OTAFIX 2.4.16 introduces profile reads and pre-erase cancellation.
+export const dfuProfileVersion = 0x020410ff;
+
 export const lastFailure = {
   2: 'DFU timed out', 3: 'image rejected', 4: 'Bluetooth connection lost',
   5: 'Bluetooth failed to start', 6: 'insufficient space', 7: 'checksum failed',
@@ -21,7 +24,13 @@ export function recoveryInfo(view, offset) {
     methods.join(', '), flags & 128 && 'Signed updates only',
     idle && capacity + ' bytes maximum application size',
   ].filter(Boolean).join(' · ');
-  return {available, text};
+  return {available, text, version, idle, low, bootLoop:Boolean(state & 2), signed:Boolean(flags & 128)};
+}
+
+// Compare the installed build, never use a profile as proof of physical identity.
+export function sameDfuProfile(previous, current) {
+  return !!previous && !!current && previous.version === current.version && previous.signed === current.signed &&
+    ['hardwareVersion','fwid','flags','recovery'].every(key => previous.profile?.[key] === current.profile?.[key]);
 }
 
 export function diagnosticText(view, offset, reason) {
@@ -36,4 +45,42 @@ export function diagnosticText(view, offset, reason) {
   if (!reason) return 'No DFU failure recorded.';
   return [lastFailure[reason] || 'DFU error ' + reason, transport, phase,
     total && (received + ' of ' + total + ' bytes received')].filter(Boolean).join(' · ') + '.';
+}
+
+const outcomes = ['', 'transfer saved', 'interrupted', 'failed', 'rolled back',
+  'cancelled before erase', 'bootloader copy requested', 'trial installed',
+  'startup confirmed', 'bootloader installed'];
+const rollbackReasons = {1:'startup was not confirmed', 2:'installation was interrupted', 3:'trial could not start'};
+const otaReasons = {
+  0xac: 'previous image restored', 0xad: 'rollback or slot copy failed',
+  0xb1: 'applying staged image', 0xb3: 'invalid package', 0xb4: 'unknown application size',
+  0xb5: 'base firmware mismatch', 0xb7: 'checksum failed', 0xb9: 'invalid update layout',
+  0xbc: 'approval write failed', 0xbd: 'SD handoff rejected', 0xbe: 'RAM handoff rejected',
+  0xbf: 'settings write failed', 0xc2: 'invalid bootloader package', 0xc3: 'incompatible bootloader',
+  0xc4: 'bootloader checksum failed', 0xc5: 'invalid manifest', 0xc6: 'approval failed',
+  0xc7: 'bootloader copy failed', 0xc9: 'bootloader handoff failed',
+};
+
+export function dfuProfile(view, offset, {bluetooth = false, idle} = {}) {
+  const flags = view.getUint8(offset + 1), fwid = view.getUint16(offset + 2, true);
+  const hardwareVersion = view.getUint32(offset + 4, true);
+  const result = view.getUint8(offset + 8), reason = view.getUint8(offset + 9);
+  const method = view.getUint8(offset + 10), options = view.getUint8(offset + 11);
+  const cancel = Boolean(options & 1), recovery = Boolean(options & 2);
+  const transport = ['', 'Bluetooth', 'Secure BLE', 'Legacy BLE', 'USB', 'mOTA'][method];
+  if (view.getUint8(offset) !== 1 || (options & ~3) || (cancel && (!bluetooth || idle !== false)) ||
+      !hardwareVersion || outcomes[result] === undefined || transport === undefined || (!result && (reason || method))) {
+    throw new Error('Invalid DFU profile. Read diagnostics again.');
+  }
+  const storage = ['internal', 'QSPI', 'SD', 'adaptive', 'tracker slots', 'dual boot', 'dual bank', 'RAM staging']
+    .filter((_, i) => flags & (1 << i)).join(', ') || 'internal';
+  const hex = n => '0x' + n.toString(16).toUpperCase();
+  const detail = method !== 5 ? lastFailure[reason]
+    : (result === 4 && rollbackReasons[reason]) || otaReasons[reason];
+  const reasonText = reason && !(method === 5 && [0xb8, 0xc8].includes(reason))
+    ? detail || 'code ' + hex(reason) : '';
+  const lastUpdate = result && ['Last update ' + outcomes[result], transport, reasonText].filter(Boolean).join(' · ');
+  return {hardwareVersion, fwid, flags, cancel, recovery, interrupted:result === 2,
+    text:['Profile ' + hex(hardwareVersion), 'SoftDevice ' + hex(fwid), storage, recovery && 'Temporary recovery loader', lastUpdate].filter(Boolean).join(' · '),
+    lastUpdate: lastUpdate || ''};
 }

@@ -74,15 +74,28 @@ If a USB port is selected, the report describes that port.
 ### Recover an nRF52 radio in DFU mode
 
 Open **Advanced options & troubleshooting**. Use **Bluetooth DFU recovery &
-diagnostics > Read diagnostics** and select the radio's DFU name. If Bluetooth
-is unavailable, choose the radio's USB DFU port, then **Start firmware from USB
-DFU > Read USB diagnostics**. A compatible OTAFIX bootloader reports the last
-failure and the available firmware. Older versions may have fewer controls.
+diagnostics > Check Bluetooth radio** and select the radio's DFU name.
+For USB, choose its DFU port. Opening Advanced options checks the port
+automatically. Expand **Start firmware from USB DFU** to see the result.
 
-**Start current firmware** exits idle DFU without a new upload. A saved slot
-button asks the bootloader to verify and install that copy. Keep power connected
-and reconnect to confirm startup. If the radio reports low voltage, connect
-stable power and restart it before updating.
+- **Cancel update & restart** appears only when a Secure Bluetooth update
+  stopped before erase and the current app can still start. To resume
+  instead, reconnect with the same package.
+- **Start current firmware** exits idle DFU. Keep power connected and
+  reconnect to check startup.
+- **Saved firmware & details** offers verified slot choices when available.
+  Selecting a saved slot asks the loader to check and install that copy.
+
+With OTAFIX 2.4.16 or later, the flasher matches the installed profile,
+storage type and SoftDevice to the catalog. Check the physical board if
+several radios share a profile. **Details** shows the last update result
+and any rollback reason retained across restart. Power loss can clear
+that history. Older loaders may offer fewer controls.
+
+When a transfer stops after erase, retry with the same firmware. If the
+radio reports repeated startup failures, choose a known working build or an
+available saved slot. The flasher checks the reported profile and available
+startup options again before asking the radio to start a saved copy.
 
 ### Bluetooth connection
 
@@ -143,10 +156,10 @@ reinstall the application and restore its settings if needed.
 For subsequent compatible releases, open the flasher in Bluefy, connect the
 running radio, then choose **Update bootloader**. Confirm the backup and
 select the named DFU device when it appears. The flasher verifies the release
-ZIP and sends only the 40 KiB bootloader. The radio needs free staging space
-below the settings area and a matching Bluetooth stack. Keep power connected
-through restart and reconnect to check the version. A transfer receipt alone
-does not verify installation. Use USB if the radio rejects the update.
+ZIP, matches the installed profile and Bluetooth stack, and checks for free
+space below the settings area before sending the 40 KiB bootloader. Keep power
+connected through restart. Reconnect to verify the installed version. Use USB
+if the radio cannot confirm support or rejects the update.
 
 For the Nordic app workflow, connect the running nRF52 Companion, select its
 Bluetooth or Full Companion build under **Update**, and click **Download

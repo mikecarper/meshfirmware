@@ -1,4 +1,5 @@
 import './style.css';
+import { sameDfuProfile } from './dfu-recovery.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
 import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo } from './serial.js';
@@ -12,7 +13,7 @@ import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions,
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
 import { chooseSecureDfuDevice, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from './secure-ble-dfu.js';
-import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from './secure-ble-package.js';
+import { nordicApplicationZip, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget, resolveDfuProfile } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
 import { ripplePayload, addRippleSdFiles, rippleSavedFilesZip, restoreRippleIdentity, wadameshIdentityImport } from './ripple-backup.js';
@@ -1768,6 +1769,7 @@ async function updateOverSecureBluetooth() {
     notice(`No bootloader selected. Put the radio in Bluetooth DFU mode and choose ${target.deviceName}. A Legacy-only bootloader requires the Nordic DFU app.`);
     return;
   }
+  clearBluetoothRecovery();
   if (device.name && device.name !== target.deviceName) fail(`Selected ${device.name}. Choose ${target.deviceName} for ${item.hardware}.`);
   const appDevice=session?.link.connected?session.device:null;
   const {pkg,packet,digest}=await inspectBluetoothUpdate(item,appDevice);
@@ -1892,6 +1894,8 @@ async function connectBluetoothRadio({verification=false}={}){
     notice('No radio selected. If your radio didn’t appear, disconnect it in the MeshCore app and try again.');
     return chooserCancelled;
   }
+  clearBluetoothRecovery();
+  clearDfuPreset();
   if(previous?.link.connected)previous.link.close();
   notice('');
   bluetoothConnectionProgress('Connecting over Bluetooth. Enter the radio PIN if prompted.');
@@ -2860,21 +2864,113 @@ async function checkRadio(){
   $('radio-report-text').value=report;
   $('radio-check-status').textContent='Support report ready.';
 }
-function reportDfuRecovery(report) {
-  return [report.info?.text, report.diagnostics].filter(Boolean).join('. ');
+// Only clear suggestions made by a DFU read. Invalidating a firmware plan
+// here would advance the USB generation and schedule another automatic read.
+function clearDfuPreset() {
+  const preset = state.dfuPreset;
+  state.dfuPreset = null;
+  if (state.dfuSuggestedRecovery && $('recovery-profile').value === state.dfuSuggestedRecovery &&
+      !state.recoveryManual && !$('installed-identity').value.trim()) {
+    $('recovery-profile').value = '';
+    $('recovery-detection').textContent = '';
+  }
+  state.dfuSuggestedRecovery = null;
+  if (!preset || state.pkg || state.plan || continuingDeviceFlow() ||
+      state.manualSelections.hardware || state.manualSelections.role || state.manualSelections.version ||
+      preset.hardware !== $('hardware').value || preset.artifact !== $('artifact').value) return;
+  for (const id of ['hardware','role','version']) $(id).value = '';
+  filterCatalog('provider');
+  updateFirmwareSelectionSummary();
+}
+
+function reportDfuRecovery(report, bluetooth = false) {
+  const profile = report.info?.profile;
+  const match = resolveDfuProfile(profile, state.bootloaderCatalog?.manifest, state.recoveryCatalog, state.items);
+  // A separate Bluetooth chooser never supplies evidence for a selected USB port.
+  const canSelect = $('auto-detect-board').checked && (!bluetooth || !state.port) &&
+    !state.bluetooth?.link.connected && !state.device && !continuingDeviceFlow() && !state.pkg &&
+    !state.wirelessDraft && !state.plan && !state.recoveryManual && !$('installed-identity').value.trim();
+  if (canSelect) {
+    $('recovery-profile').value = '';
+    $('recovery-detection').textContent = '';
+    state.dfuSuggestedRecovery = null;
+    if (!match?.compatible || profile.recovery || match.hardware !== state.dfuPreset?.hardware) clearDfuPreset();
+  }
+  if (!profile) return [report.info?.text, report.diagnostics].filter(Boolean).join('. ');
+  const lines = [report.info.text, match?.id, profile.text];
+  if (report.failure) lines.push('Last DFU error · ' + report.diagnostics);
+  if (!match?.compatible) lines.push('No exact catalog match. Check the installed bootloader and SoftDevice.');
+  else if (canSelect && !profile.recovery) {
+    if (match.recovery && !report.info.signed) {
+      state.dfuSuggestedRecovery = match.recovery;
+      $('recovery-profile').value = match.recovery;
+      $('recovery-detection').textContent = 'Matched the installed DFU profile. Confirm the physical board before writing.';
+    }
+    if (match.hardware && !state.manualSelections.hardware &&
+        !state.manualSelections.role && !state.manualSelections.version &&
+        !$('hardware').value && !$('artifact').value && $('provider').value !== 'Custom' &&
+        [...$('hardware').options].some(option => option.value === match.hardware)) {
+      $('hardware').value = match.hardware;
+      filterCatalog('hardware');
+      applyAutomaticSelections(null, {detectedHardware:match.hardware});
+      if ($('hardware').value === match.hardware) {
+        state.dfuPreset = {hardware:match.hardware, artifact:$('artifact').value};
+        lines.push('Selected ' + match.hardware + ' from the installed bootloader. Check the physical board.');
+      }
+    }
+  }
+  return lines.filter(Boolean).join(' · ');
+}
+
+function recoverySummary(info) {
+  if (!info) return 'No detailed status available.';
+  if (info.profile?.cancel) return 'Update interrupted before erase. Restart to use the existing firmware.';
+  if (info.low) return 'Connect power before updating.';
+  if (info.profile?.recovery) return 'Temporary recovery loader. Check the board before installing its normal bootloader.';
+  if (!info.idle && info.profile?.interrupted) return 'Update interrupted. Keep power connected and retry with the same firmware.';
+  if (!info.idle) return 'Update in progress. Keep the radio powered.';
+  if (!info.available.length) return 'No startup image available. Install firmware for this board.';
+  if (!info.available.includes('current')) return 'Choose a saved slot to restore firmware.';
+  if (info.bootLoop) return 'Repeated startup failures. Choose working firmware for this board.';
+  return info.profile?.lastUpdate || 'Ready to start the current firmware.';
+}
+
+function showSavedBootOptions(details, info) {
+  const saved = info?.available.some(slot => slot === 'A' || slot === 'B');
+  $(details.id + '-label').textContent = saved ? 'Saved firmware & details' : 'Details';
+  details.open = !!saved && !info.available.includes('current');
+}
+
+function clearBluetoothRecovery() {
+  showBluetoothBootOptions();
+  $('ble-dfu-info').textContent = '';
+  $('dfu-diagnostics-status').textContent = '';
 }
 
 function showBluetoothBootOptions(device, info) {
-  for (const slot of ['current', 'A', 'B']) {
+  const details = $('ble-dfu-details'), check = $('read-dfu-diagnostics');
+  details.hidden = !device;
+  if (device) {
+    showSavedBootOptions(details, info);
+    if (info?.available.length || info?.profile?.cancel) details.append(check);
+    else details.before(check);
+    check.textContent = 'Check again';
+  } else {
+    if (check.parentElement === details) details.before(check);
+    check.textContent = 'Check Bluetooth radio';
+  }
+  for (const slot of ['current', 'A', 'B', 'cancel']) {
     const button = $('ble-boot-' + slot);
-    button.hidden = !info?.available.includes(slot);
+    button.hidden = slot === 'cancel' ? !info?.profile?.cancel : !info?.available.includes(slot);
     button.onclick = button.hidden ? null : () => operation(async () => {
       const result = $('dfu-diagnostics-status');
       showBluetoothBootOptions();
       result.textContent = 'Checking ' + (device.name || 'the bootloader') + '…';
       try {
-        await bootBluetoothApplication(device, slot);
-        result.textContent = 'Start request accepted. Keep power connected and reconnect to check startup.';
+        await bootBluetoothApplication(device, slot, info);
+        result.textContent = slot === 'cancel'
+          ? 'Cancellation accepted. Reconnect to check startup.'
+          : 'Start request accepted. Keep power connected and reconnect to check startup.';
       } catch (error) {
         result.textContent = error.message || 'Start unconfirmed. Read diagnostics again.';
       }
@@ -2883,17 +2979,20 @@ function showBluetoothBootOptions(device, info) {
 }
 
 $('read-dfu-diagnostics').onclick=()=>operation(async()=>{
-  showBluetoothBootOptions();
+  clearBluetoothRecovery();
   const result=$('dfu-diagnostics-status');
-  result.textContent='';
+  let device;
   try {
-    const device=await chooseSecureDfuDevice(navigator.bluetooth);
+    device=await chooseSecureDfuDevice(navigator.bluetooth);
     result.textContent='Reading diagnostics…';
     const report = await readDfuRecovery(device);
-    result.textContent = [device.name, reportDfuRecovery(report)].filter(Boolean).join(' · ');
+    const detail = reportDfuRecovery(report, true);
+    $('ble-dfu-info').textContent = detail;
+    result.textContent = [device.name, report.info ? recoverySummary(report.info) : detail].filter(Boolean).join(' · ');
     showBluetoothBootOptions(device, report.info);
-    log('DFU diagnostics · '+result.textContent);
+    log('DFU diagnostics · ' + detail);
   } catch(error) {
+    if (device && !state.port) clearDfuPreset();
     result.textContent=error?.name==='NotFoundError'||String(error?.message??error)==='2'
       ?'No bootloader selected. Disconnect the radio from other apps and try again.'
       :error?.message||'Could not read diagnostics. Reconnect and try again.';
@@ -4055,6 +4154,7 @@ function invalidateFirmwareSelection() {
   $('erase-source').replaceChildren();
 }
 async function clearFirmwareSelection() {
+  state.dfuPreset = null;
   invalidateFirmwareSelection();
   await closeEsp();
 }
@@ -4459,6 +4559,7 @@ async function selectBootloaderForUpdate(info,requested){
     if(answer!=='continue'||!picker)return null;
     const {device,error}=await picker;
     if(error&&!['NotFoundError','AbortError'].includes(error.name)&&String(error.message??error)!=='2')throw error;
+    if(device)clearBluetoothRecovery();
     if(device?.name===info.deviceName)return device;
     message=device?'That bootloader belongs to a different board.':'No bootloader selected. Check that the radio is in Bluetooth DFU mode.';
   }
@@ -4634,6 +4735,8 @@ async function selectUsbPort({flashResult=null}={}){
     }
     closeFlashResult();
   }
+  clearBluetoothRecovery();
+  clearDfuPreset();
   if(state.radioFailure?.port!==port)state.radioFailure=null;
   if(state.backupApplicationRequest){
     const expectedPublicKey=state.backupApplicationRequest.expectedPublicKey;
@@ -5754,12 +5857,41 @@ async function discoverDfuBootOptions() {
     opened = true;
     if (currentDfuBootProbe() === probe && canRequestDfuBoot()) {
       probe.capabilities = await readNrfBootCapabilities(link);
+      if (probe.capabilities?.current && currentDfuBootProbe() === probe && canRequestDfuBoot()) {
+        await readUsbRecovery(probe, link);
+      }
     }
   } catch {
     // Unavailable or older bootloaders can still use the normal flashing workflow.
   } finally {
     if (opened) await link.close();
   }
+}
+
+function invalidateUsbRecovery(probe) {
+  if (currentDfuBootProbe() !== probe) return;
+  probe.capabilities.available = [];
+  probe.report = '';
+  probe.summary = 'Could not confirm the bootloader. Check the USB connection and try again.';
+  $('usb-dfu-details').open = true;
+  clearDfuPreset();
+}
+
+async function readUsbRecovery(probe, link) {
+  const report = await readNrfDfuInfo(link);
+  if (currentDfuBootProbe() !== probe || !canRequestDfuBoot()) return;
+  // A missing reply after a successful read is not legacy slot support.
+  if ((!report && probe.info) || (probe.info?.profile && !report?.info.profile)) {
+    invalidateUsbRecovery(probe);
+    return;
+  }
+  probe.info = report?.info;
+  probe.report = report ? reportDfuRecovery(report) : 'Older bootloaders may only support startup controls.';
+  probe.summary = recoverySummary(report?.info);
+  if (report) probe.capabilities.available = report.info.available;
+  const options = report?.info || {available:probe.capabilities.slots ? ['current','A','B'] : ['current']};
+  showSavedBootOptions($('usb-dfu-details'), options);
+  log('USB DFU · ' + probe.report);
 }
 
 $('read-usb-dfu-info').onclick = () => operation(async () => {
@@ -5771,11 +5903,10 @@ $('read-usb-dfu-info').onclick = () => operation(async () => {
     await link.open(115200);
     opened = true;
     if (currentDfuBootProbe() !== probe || !canRequestDfuBoot()) return;
-    const report = await readNrfDfuInfo(link);
-    if (currentDfuBootProbe() !== probe) return;
-    probe.report = report ? reportDfuRecovery(report) : 'No diagnostic reply. Older bootloaders may only support startup controls.';
-    if (report) probe.capabilities.available = report.info.available;
-    log('USB DFU · ' + probe.report);
+    await readUsbRecovery(probe, link);
+  } catch (error) {
+    invalidateUsbRecovery(probe);
+    throw error;
   } finally {
     if (opened) await link.close();
   }
@@ -5788,12 +5919,21 @@ function supportsDfuBoot(slot, capabilities) {
 
 async function requestDfuBoot(slot) {
   if (!canRequestDfuBoot()) fail('Choose an idle nRF52 DFU port to start firmware.');
-  if (!supportsDfuBoot(slot, currentDfuBootProbe()?.capabilities)) fail('The connected bootloader has not reported support for this boot option.');
+  const probe = currentDfuBootProbe();
+  if (!supportsDfuBoot(slot, probe?.capabilities)) fail('The connected bootloader has not reported support for this boot option.');
   const port = state.port, generation = state.generation, link = new SerialLink(port);
   let sent = false, opened = false;
   try {
     await link.open(115200);
     opened = true;
+    if (currentDfuBootProbe() !== probe || !canRequestDfuBoot()) fail('The selected DFU connection changed.');
+    if (probe.info) {
+      const latest = await readNrfDfuInfo(link);
+      if (!sameDfuProfile(probe.info, latest?.info) || !latest.info.available.includes(slot)) {
+        invalidateUsbRecovery(probe);
+        fail('The bootloader or available firmware changed. Check the radio again.');
+      }
+    }
     if (state.port !== port || state.generation !== generation || !canRequestDfuBoot() || !supportsDfuBoot(slot, currentDfuBootProbe()?.capabilities)) fail('The selected DFU connection changed.');
     state.plan = state.backupApproved = state.nrfPrepareResume = null;
     sent = true;
@@ -5815,8 +5955,9 @@ function updateDualBootControls() {
   const idle = canRequestDfuBoot(), probe = currentDfuBootProbe();
   const capabilities = idle && probe?.capabilities;
   $('dfu-boot-menu').hidden = !capabilities?.current;
+  $('usb-dfu-status').textContent = probe?.summary || '';
   $('usb-dfu-info').textContent = probe?.report || '';
-  $('dfu-boot-button-hint').hidden = !capabilities?.button;
+  $('dfu-boot-button-hint').hidden = !capabilities?.button || !supportsDfuBoot('B', capabilities);
   for (const slot of ['current', 'A', 'B']) {
     const button = $('dfu-boot-' + slot);
     button.hidden = !supportsDfuBoot(slot, capabilities);

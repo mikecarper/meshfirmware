@@ -367,11 +367,17 @@
           <div class="inline-actions"><button id="download-bluetooth-update" class="secondary" type="button" data-lock>Download Bluetooth update ZIP</button><a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">Nordic DFU for iPhone</a><a href="https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu">Nordic DFU for Android</a></div>
         </details>
           <details id="dfu-boot-menu" hidden><summary>Start firmware from USB DFU</summary>
-            <p class="hint">Keep the radio powered until the application returns.</p>
-            <div class="inline-actions"><button id="dfu-boot-current" type="button" class="secondary" data-lock hidden disabled>Start current firmware</button><button id="dfu-boot-A" type="button" class="secondary" data-lock hidden disabled>Start saved slot A</button><button id="dfu-boot-B" type="button" class="secondary" data-lock hidden disabled>Start saved slot B</button></div>
-            <button id="read-usb-dfu-info" type="button" class="secondary" data-lock>Read USB diagnostics</button>
-            <p id="usb-dfu-info" class="hint" role="status"></p>
-            <p id="dfu-boot-button-hint" class="hint" hidden>Four quick taps of the user button in idle DFU also start saved slot B.</p>
+            <p id="usb-dfu-status" class="hint" role="status"></p>
+            <button id="dfu-boot-current" type="button" data-lock hidden disabled>Start current firmware</button>
+            <details id="usb-dfu-details"><summary id="usb-dfu-details-label">Details</summary>
+              <p id="usb-dfu-info" class="hint"></p>
+              <button id="read-usb-dfu-info" type="button" class="secondary" data-lock>Check again</button>
+              <div class="inline-actions">
+                <button id="dfu-boot-A" type="button" class="secondary" data-lock hidden disabled>Start saved slot A</button>
+                <button id="dfu-boot-B" type="button" class="secondary" data-lock hidden disabled>Start saved slot B</button>
+              </div>
+              <p id="dfu-boot-button-hint" class="hint" hidden>Four quick taps also start slot B.</p>
+            </details>
           </details>
           <details id="connection-options"><summary>Connection &amp; automatic setup</summary>
             <label for="transport-mode">Bootloader connection</label><select id="transport-mode" data-lock><option value="auto" selected>Automatic · detect connection method</option><option value="no_reset">ESP32 already in ROM · no reset</option><option value="default_reset">ESP32 UART bridge · CH340 / CP210x / FTDI</option><option value="usb_reset">ESP32 hardware USB-Serial/JTAG</option><option value="tinyusb">ESP32 TinyUSB application · USB control-line handoff</option><option value="nrf52">nRF52 Adafruit serial DFU</option></select>
@@ -396,14 +402,17 @@
             <a href="https://github.com/mikecarper/meshfirmware/blob/main/ESP32-RECOVERY.md" target="_blank" rel="noopener noreferrer">Full recovery instructions ↗</a>
           </details>
           <details id="bluetooth-diagnostics"><summary>Bluetooth DFU recovery &amp; diagnostics</summary>
-            <p class="hint">Choose the radio in Bluetooth DFU mode to read its last failure. No firmware is sent.</p>
-            <button id="read-dfu-diagnostics" class="secondary" type="button" data-lock>Read diagnostics</button>
             <p id="dfu-diagnostics-status" class="hint" role="status"></p>
-            <div class="inline-actions">
-              <button id="ble-boot-current" type="button" class="secondary" hidden data-lock>Start current firmware</button>
-              <button id="ble-boot-A" type="button" class="secondary" hidden data-lock>Start saved slot A</button>
-              <button id="ble-boot-B" type="button" class="secondary" hidden data-lock>Start saved slot B</button>
-            </div>
+            <button id="ble-boot-cancel" type="button" hidden data-lock>Cancel update &amp; restart</button>
+            <button id="ble-boot-current" type="button" hidden data-lock>Start current firmware</button>
+            <button id="read-dfu-diagnostics" class="secondary" type="button" data-lock>Check Bluetooth radio</button>
+            <details id="ble-dfu-details" hidden><summary id="ble-dfu-details-label">Details</summary>
+              <p id="ble-dfu-info" class="hint"></p>
+              <div class="inline-actions">
+                <button id="ble-boot-A" type="button" class="secondary" hidden data-lock>Start saved slot A</button>
+                <button id="ble-boot-B" type="button" class="secondary" hidden data-lock>Start saved slot B</button>
+              </div>
+            </details>
           </details>
           <details id="radio-check"><summary>Check radio &amp; copy support report</summary>
             <p class="hint">Select a USB port or connect a radio by Bluetooth. The check reads identity and version information without changing settings or flashing.</p>

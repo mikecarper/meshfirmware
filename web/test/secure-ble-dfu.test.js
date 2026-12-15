@@ -83,7 +83,9 @@ class Radio extends EventTarget {
       this.notification(op, this.detail);
     } else if (op === 0xd2) {
       this.notification(op, this.info || [], this.info ? 1 : 2);
-    } else if (op === 0xd3) {
+    } else if (op === 0xd4) {
+      this.notification(op, this.profile || [], this.profile ? 1 : 2);
+    } else if (op === 0xd3 || op === 0xd5) {
       this.bootRequest = [...bytes];
       if (!this.dropFinal) this.notification(op, [], this.rejectBoot ? 8 : 1);
       this.gatt.disconnect();
@@ -177,10 +179,27 @@ test('OTAFIX checks staging space before the first object and reports the previo
   assert.equal(radio.packetWrites.length, 0);
   assert.match(log[0], /60 seconds/);
   assert.match(log[1], /0 bytes available/);
-  const ready = new Radio({ space:40960 });
-  await uploadSecureDfu(ready, { command, image, component:'bootloader', onDiagnostic:message => log.push(message) });
+  const target = {hardwareVersion:0x3ff78eb5,fwid:0x123};
+  const ready = new Radio({space:40960,info:[0x00017501,655360,0x020410ff],profile:[0x01233101,target.hardwareVersion,0]});
+  await uploadSecureDfu(ready, { command, image, target, component:'bootloader', onDiagnostic:message => log.push(message) });
   assert.match(log.at(-1), /40960 bytes/);
   assert.deepEqual(Uint8Array.from(ready.data[2]), image);
+});
+
+test('a different or unconfirmed DFU target stops before object selection or data writes', async () => {
+  const target = {hardwareVersion:0x3ff78eb5,fwid:0x123};
+  const info = [0x00017501,655360,0x020410ff], profile = [0x01233101,target.hardwareVersion,0];
+  for (const override of [{unsupported:true}, {info:undefined}, {profile:undefined},
+      {profile:[profile[0],1,0]}, {profile:[0x00b63101,profile[1],0]},
+      {info:[0x0001f501,655360,0x020410ff]}, {profile:[profile[0],profile[1],0x02000000]}]) {
+    const radio = new Radio({space:40960,info,profile,...override});
+    await assert.rejects(uploadSecureDfu(radio, {command,image,target,component:'bootloader'}), /USB|signed updates/);
+    assert.ok(radio.operations.every(([op]) => [0xd0,0xd2,0xd4].includes(op)));
+    assert.equal(radio.packetWrites.length,0);
+  }
+  const wrong = new Radio({info,profile:[profile[0],1,0]});
+  await assert.rejects(uploadSecureDfu(wrong,{command,image,target,diagnostics:true}), /match the bootloader/);
+  assert.deepEqual(wrong.operations.map(([op])=>op),[0xd0,0xd2,0xd4]);
 });
 
 test('status is optional for applications and older bootloaders, invalid status stops a bootloader write', async () => {
@@ -366,11 +385,11 @@ test('timed-out connection is closed even if it finishes late', async t => {
 });
 
 test('Bluetooth recovery rechecks an idle target on the same radio and requires acknowledgement', async () => {
-  const info = [0x00037501, 655360, 0x02041001];
+  const info = [0x00037501, 655360, 0x02040fff];
   const radio = new Radio({ diagnosticsOnly:true, info });
   const report = await readDfuRecovery(radio);
   assert.deepEqual(report.info.available, ['current','B']);
-  assert.match(report.info.text, /OTAFIX 2.4.16.*Repeated startup failures.*655360/);
+  assert.match(report.info.text, /OTAFIX 2.4.15.*Repeated startup failures.*655360/);
   await assert.rejects(bootBluetoothApplication(radio, 'A'), /unavailable/);
   assert.equal(radio.bootRequest, undefined);
   await bootBluetoothApplication(radio, 'B');
@@ -384,4 +403,34 @@ test('Bluetooth recovery rechecks an idle target on the same radio and requires 
     await assert.rejects(bootBluetoothApplication(busy, 'B'), /unavailable/);
     assert.equal(busy.bootRequest, undefined);
   }
+});
+
+test('Bluetooth cancellation rechecks a retained RAM session without sending object commands', async () => {
+  const info = [0x00007501, 0, 0x020410ff], profile = [0x01233101, 0x3ff78eb5, 0x01020402];
+  const radio = new Radio({diagnosticsOnly:true, info, profile});
+  const report = await readDfuRecovery(radio);
+  assert.equal(report.info.profile.cancel, true);
+  assert.match(report.info.profile.text, /tracker slots.*interrupted.*Secure BLE.*connection lost/);
+  for (const other of [undefined, [profile[0],profile[1] + 1,profile[2]], [profile[0] + 65536,profile[1],profile[2]]]) {
+    radio.profile = other;
+    await assert.rejects(bootBluetoothApplication(radio, 'cancel', report.info), /changed or could not be confirmed/);
+    assert.equal(radio.bootRequest, undefined);
+  }
+  radio.profile = [profile[0], profile[1], 0x00020402];
+  await assert.rejects(bootBluetoothApplication(radio, 'cancel'), /no longer/);
+  assert.equal(radio.bootRequest, undefined);
+  radio.profile = profile;
+  await bootBluetoothApplication(radio, 'cancel', report.info);
+  assert.deepEqual(radio.bootRequest, [0xd5,1,0,0xa5]);
+  assert.deepEqual(radio.packetWrites, []);
+  assert.ok(radio.operations.every(([op]) => [0xd0, 0xd2, 0xd4, 0xd5].includes(op)));
+  for (const options of [{dropFinal:true}, {rejectBoot:true}]) {
+    await assert.rejects(bootBluetoothApplication(new Radio({info,profile,...options}), 'cancel'), /disconnected|rejected/);
+  }
+  for (const bad of [[profile[0],0,0], [profile[0],profile[1],0x04000000], [profile[0],profile[1],0xff]]) {
+    await assert.rejects(readDfuRecovery(new Radio({info,profile:bad})), /Invalid DFU/);
+  }
+  const older = new Radio({info:[info[0],0,0x02040fff]});
+  await assert.rejects(bootBluetoothApplication(older,'cancel'),/no longer/);
+  assert.deepEqual(older.operations, [[0xd2,0]]);
 });

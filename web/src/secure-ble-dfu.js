@@ -1,12 +1,12 @@
 import { crc32 } from './firmware.js';
-import { diagnosticText, lastFailure, recoveryInfo } from './dfu-recovery.js';
+import { diagnosticText, lastFailure, recoveryInfo, dfuProfile, dfuProfileVersion, sameDfuProfile } from './dfu-recovery.js';
 
 const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
 const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
-const otafixStatus = 0xd0, otafixDetail = 0xd1, otafixInfo = 0xd2, otafixBoot = 0xd3;
+const otafixStatus = 0xd0, otafixDetail = 0xd1, otafixInfo = 0xd2, otafixBoot = 0xd3, otafixProfile = 0xd4, otafixCancel = 0xd5;
 const standardPacketSize = 20, fastPacketSize = 180, receiptInterval = 8, timeoutMs = 30000;
 const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
 const timeoutCode = 'BLE_DFU_TIMEOUT', fastPacketCode = 'BLE_DFU_FAST_PACKET_UNAVAILABLE';
@@ -42,7 +42,7 @@ class SecureDfuLink {
       if (value?.byteLength < 3 || value?.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
       // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
-      if ((op === otafixStatus || op === otafixDetail || op === otafixInfo) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
+      if ((op === otafixStatus || op === otafixDetail || op === otafixInfo || op === otafixProfile) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
         return this.pending.resolve(null);
       }
       // OTAFIX uses 0x60/0x08/0x08 for a rejected packet write, which has
@@ -215,7 +215,14 @@ async function readStatus(link) {
 // create or execute an object on a radio that may have a resumable update.
 async function readRecoveryInfo(link) {
   const reply = await link.request([otafixInfo], 15);
-  return reply && recoveryInfo(reply, 3);
+  if (!reply) return null;
+  const info = recoveryInfo(reply, 3);
+  // Older receivers can treat an unknown control as a transfer attempt.
+  if (info.version >= dfuProfileVersion) {
+    const profile = await link.request([otafixProfile], 15);
+    if (profile) info.profile = dfuProfile(profile, 3, {bluetooth:true, idle:info.idle});
+  }
+  return info;
 }
 
 export async function readDfuRecovery(device) {
@@ -231,19 +238,27 @@ export async function readDfuRecovery(device) {
         : (lastFailure[status.reason] || 'DFU error ' + status.reason) + '.';
       if (!detail) return {diagnostics};
     }
-    return {diagnostics, info: await readRecoveryInfo(link)};
+    return {diagnostics, failure: status.reason, info: await readRecoveryInfo(link)};
   } finally {
     link.close();
   }
 }
 
-export async function bootBluetoothApplication(device, slot) {
+export async function bootBluetoothApplication(device, slot, expected) {
   const target = ['current', 'A', 'B'].indexOf(slot);
-  if (target < 0) throw new Error('Choose current firmware or a saved slot.');
+  if (target < 0 && slot !== 'cancel') throw new Error('Choose current firmware or a saved slot.');
   const link = new SecureDfuLink(device);
   try {
     await link.open({ diagnosticsOnly: true });
     const info = await readRecoveryInfo(link);
+    if (expected && !sameDfuProfile(expected, info)) {
+      throw new Error('The bootloader changed or could not be confirmed. Check the radio again.');
+    }
+    if (slot === 'cancel') {
+      if (!info?.profile?.cancel) throw new Error('This transfer can no longer be cancelled. Read diagnostics again.');
+      await link.request([otafixCancel, 1, 0, 0xa5], 3, {final:true, waitMs:5000});
+      return;
+    }
     if (!info?.available.includes(slot)) throw new Error('Firmware unavailable or DFU busy. Read diagnostics again.');
     await link.request([otafixBoot, 1, target, 0xa5], 3, {final: true, waitMs: 5000});
   } finally {
@@ -251,14 +266,27 @@ export async function bootBluetoothApplication(device, slot) {
   }
 }
 
-async function readBootloaderStatus(link, component, size, log) {
+async function readBootloaderStatus(link, component, size, target, log) {
   const status = await readStatus(link);
-  if (!status) return;
+  if (!status) {
+    if (component === 'bootloader') throw new Error('This radio did not confirm Bluetooth bootloader updates. Use USB to update the bootloader.');
+    return;
+  }
   const { reason, capacity } = status;
   if (reason) log(`Previous DFU issue: ${lastFailure[reason] || 'code ' + reason}.`);
   if (component === 'bootloader') {
     log(`Bootloader staging space: ${capacity} bytes available, ${size} required.`);
     if (capacity < size) throw new Error('Insufficient space to stage this bootloader. No update was sent. Use USB to update the bootloader.');
+  }
+  // Recheck the actual DFU connection, including on resume. The original
+  // Companion and the bootloader come from separate Bluetooth choosers.
+  if (target || component === 'bootloader') {
+    const info = await readRecoveryInfo(link);
+    if (!info?.profile || !target || info.profile.hardwareVersion !== target.hardwareVersion ||
+        info.profile.fwid !== target.fwid || info.profile.recovery) {
+      throw new Error('Could not match the bootloader and Bluetooth stack to this update. Check the selected radio or use USB.');
+    }
+    if (info.signed) throw new Error('This radio requires signed updates. Choose a signed package for its installed key.');
   }
 }
 
@@ -307,7 +335,7 @@ async function transferImage(link, command, image, { interval, tryFast }, onRece
   return resumedFrom;
 }
 
-export async function uploadSecureDfu(device, { command, image, component = 'application', diagnostics = false,
+export async function uploadSecureDfu(device, { command, image, target, component = 'application', diagnostics = false,
   onDiagnostic = () => {}, onProgress = () => {}, onBytesConfirmed = () => {} }) {
   if (!(command instanceof Uint8Array) || !command.length || command.length > 256 ||
       !(image instanceof Uint8Array) || image.length < 8 || image.length > 1024 * 1024 || image.length % 4) {
@@ -329,7 +357,7 @@ export async function uploadSecureDfu(device, { command, image, component = 'app
     try {
       await link.open();
       if (diagnostics || component === 'bootloader') {
-        await readBootloaderStatus(link, component, image.length, onDiagnostic);
+        await readBootloaderStatus(link, component, image.length, target, onDiagnostic);
       }
       const resumedFrom = await transferImage(link, command, image, profile, onReceipt, report);
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');

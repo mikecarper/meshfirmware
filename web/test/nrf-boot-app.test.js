@@ -98,10 +98,12 @@ test('USB status reads tolerate a silent first request after Bluetooth handoff',
   assert.deepEqual(link.packets, Array(2).fill([0xc0, 0x2b, 13, 0, 0xc8, 0xc0]));
 
   const handoff = probeLink([[], slipEncode([0x50,0x8d,1,0x22, 1,0x79,1,0, 0,0xe0,10,0, 255,16,4,2,
-    1,8,1,1, 0,0,0,0, 0,0,0,0])]);
+    1,8,1,1, 0,0,0,0, 0,0,0,0]), slipEncode([0x51,0xcd,0,0xe2, 1,11,0xb6,0, 0xc5,0x7d,0x17,0x54, 2,8,1,0])]);
   const report = await readNrfDfuInfo(handoff);
   assert.match(report.diagnostics, /no Bluetooth update progress for 60 seconds/);
-  assert.deepEqual(handoff.packets, Array(2).fill([0xc0, 0x2c, 13, 0, 0xc7, 0xc0]));
+  assert.equal(report.info.profile.hardwareVersion, 0x54177dc5);
+  const status = [0xc0, 0x2c, 13, 0, 0xc7, 0xc0];
+  assert.deepEqual(handoff.packets, [status, status, [0xc0, 0x2d, 13, 0, 0xc6, 0xc0]]);
 });
 
 test('capability discovery caps total bytes and fails closed when USB disconnects', async () => {
@@ -136,7 +138,7 @@ test('a late capability response ahead of a transfer ACK does not interrupt flas
 });
 
 test('USB recovery shares the BLE report and handles fragmented, escaped serial data', async()=>{
-  const wire=slipEncode([0x50,0x8d,1,0x22, 1,0x7d,1,0, 0,0,10,0, 1,16,4,2,
+  const wire=slipEncode([0x50,0x8d,1,0x22, 1,0x7d,1,0, 0,0,10,0, 0xff,15,4,2,
     1,4,2,10, 0xdb,0xc0,0,0, 0,0,10,0]);
   const link=probeLink([wire.slice(0,22),wire.slice(22)]);
   const report=await readNrfDfuInfo(link);
@@ -145,5 +147,34 @@ test('USB recovery shares the BLE report and handles fragmented, escaped serial 
   assert.deepEqual(link.packets,[[0xc0,0x2c,13,0,0xc7,0xc0]]);
   for(const bad of [[],wire.slice(1),capabilityFrame(0x43),wire.map((v,i)=>i===5?2:v)]) {
     assert.equal(await readNrfDfuInfo(probeLink([bad])),null);
+  }
+});
+
+test('USB reads the installed profile and rollback result, never offers Bluetooth cancellation', async () => {
+  const wire = slipEncode([0x50,0x8d,1,0x22, 1,0x7d,1,0, 0,0,10,0, 0xff,16,4,2,
+    1,0,0,0, 0,0,0,0, 0,0,0,0]);
+  const profile = slipEncode([0x51,0xcd,0,0xe2, 1,0x31,0x23,1, 0xb5,0x8e,0xf7,0x3f, 4,1,5,0]);
+  const link = probeLink([wire,profile.slice(0,10),profile.slice(10)]);
+  const report = await readNrfDfuInfo(link);
+  assert.equal(report.info.profile.hardwareVersion,0x3ff78eb5);
+  assert.equal(report.info.profile.fwid,0x123);
+  assert.equal(report.info.profile.cancel,false);
+  assert.match(report.info.profile.lastUpdate,/rolled back.*startup was not confirmed/);
+  for (const [result,reason,detail] of [
+    [4,2,/installation was interrupted/], [4,3,/trial could not start/],
+    [4,0xac,/previous image restored/], [8,0,/startup confirmed/], [9,0,/bootloader installed/],
+  ]) {
+    const response = profile.slice();
+    response[13] = result;
+    response[14] = reason;
+    const updated = await readNrfDfuInfo(probeLink([wire,response]));
+    assert.match(updated.info.profile.lastUpdate,detail);
+  }
+  assert.deepEqual(link.packets[1],[0xc0,0x2d,13,0,0xc6,0xc0]);
+  const tagged = await readNrfDfuInfo(probeLink([wire,profile.map((v,i)=>i===16?2:v)]));
+  assert.equal(tagged.info.profile.recovery, true);
+  assert.equal(tagged.info.profile.cancel, false);
+  for(const bad of [[],profile.slice(1),profile.map((v,i)=>i===16?1:v),profile.map((v,i)=>i===16?8:v)]) {
+    assert.equal((await readNrfDfuInfo(probeLink([wire,bad]))).info.profile,null);
   }
 });

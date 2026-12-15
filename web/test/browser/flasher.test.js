@@ -112,6 +112,8 @@ async function downloadFrom(page, selector) {
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
+  ['cancel','Bluefy cancels an interrupted update on the same bootloader before erase'],
+  ['interrupted','Bluefy keeps retry visible after an interruption once cancellation is unavailable'],
   ['diagnostics','Bluefy reads the last DFU fault without a firmware or Companion connection'],
   ['local','Bluefy updates a T1000-E from a custom ZIP and checks settings'],
   ['trial','Bluefy automatically stages a slot trial and checks promotion on reconnect'],
@@ -154,7 +156,7 @@ for (const [mode,title] of [
   else if(!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,cancel,interrupted})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -180,8 +182,9 @@ for (const [mode,title] of [
       const object=objects[selected];
       if(op===0xd0)notify(op,1,1|(4<<8)|(40960<<16));
       else if(op===0xd1)notify(op,1,0x0a020401,228123,710296);
-      else if(op===0xd2)notify(op,1,0x00017501,655360,0x02041001);
-      else if(op===0xd3){result.boot=[...bytes];notify(op,1);radio.gatt.disconnect();}
+      else if(op===0xd2)notify(op,1,(cancel||interrupted)?0x00007001:0x00017501,(cancel||interrupted)?0:655360,cancel||interrupted||selfUpdate||trial?0x020410ff:0x02040fff);
+      else if(op===0xd4)notify(op,1,0x01233101,0x3ff78eb5,cancel?0x01020402:0x00020402);
+      else if(op===0xd3||op===0xd5){result.boot=[...bytes];notify(op,1);radio.gatt.disconnect();}
       else if(op===6)notify(op,1,object.maximum,object.offset,object.crc);
       else if(op===3)notify(op,1,object.offset,object.crc);
       else{
@@ -211,7 +214,10 @@ for (const [mode,title] of [
     }};
     radio.gatt={
       connected:false,
-      async connect(){this.connected=true;result.connections++;return this;},
+      async connect(){
+        if(interrupted && result.chooser===2)throw new Error('No response from second radio');
+        this.connected=true;result.connections++;return this;
+      },
       disconnect(){this.connected=false;radio.dispatchEvent(new Event('gattserverdisconnected'));},
       async getPrimaryService(){return {getCharacteristic:async uuid=>uuid.startsWith('8ec90001')?control:packet};},
     };
@@ -295,20 +301,54 @@ for (const [mode,title] of [
       companion.chooser++;
       return app;
     }}});
-  },{imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
+  },{cancel:mode==='cancel',interrupted:mode==='interrupted',imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
     savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
-  if(mode==='diagnostics'){
+  if(['diagnostics','cancel','interrupted'].includes(mode)){
     await page.locator('#advanced-options > summary').click();
     await page.locator('#bluetooth-diagnostics > summary').click();
     await page.locator('#read-dfu-diagnostics').click();
-    await page.locator('#dfu-diagnostics-status').getByText(/Secure BLE · receiving firmware · 228123 of 710296 bytes/).waitFor({timeout:4000});
+    await page.locator('#dfu-diagnostics-status').getByText(/T1KE_DFU/).waitFor({timeout:4000});
+    assert.ok(await page.locator('#ble-dfu-info').isHidden());
+    if(mode==='interrupted'){
+      assert.match(await page.locator('#dfu-diagnostics-status').textContent(), /retry with the same firmware/);
+      assert.ok(await page.locator('#ble-boot-cancel').isHidden());
+      assert.ok(await page.locator('#ble-boot-current').isHidden());
+      assert.equal(await page.locator('#hardware').inputValue(),hardware);
+      await page.locator('#read-dfu-diagnostics').click();
+      await page.waitForFunction(()=>window.dfuFixture.chooser===2&&!document.getElementById('read-dfu-diagnostics').disabled);
+      assert.match(await page.locator('#dfu-diagnostics-status').textContent(),/No response from second radio/);
+      assert.equal(await page.locator('#hardware').inputValue(),'');
+      assert.equal(await page.locator('#recovery-profile').inputValue(),'');
+      assert.ok(await page.locator('#ble-dfu-details').isHidden());
+      assert.deepEqual(await page.evaluate(()=>window.dfuFixture.received),[]);
+      verifyTraffic();
+      return;
+    }
+    assert.ok(await page.locator('#read-dfu-diagnostics').isHidden());
+    assert.match(await page.locator('#ble-dfu-info').textContent(), /Secure BLE · receiving firmware · 228123 of 710296 bytes/);
     const result=await page.evaluate(()=>window.dfuFixture);
     assert.equal(result.chooser,1);
     assert.equal(result.connections,1);
     assert.equal(result.activated,false);
+    if(mode==='cancel'){
+      assert.ok(await page.locator('#ble-boot-current').isHidden());
+      assert.match(await page.locator('#dfu-diagnostics-status').textContent(), /interrupted before erase/);
+      assert.match(await page.locator('#ble-dfu-info').textContent(),/t1000_e.*SoftDevice 0x123/);
+      assert.equal(await page.locator('#hardware').inputValue(), hardware);
+      await page.locator('#ble-boot-cancel').click();
+      await page.locator('#dfu-diagnostics-status').getByText(/Cancellation accepted/).waitFor({timeout:4000});
+      assert.deepEqual(await page.evaluate(()=>window.dfuFixture.boot),[0xd5,1,0,0xa5]);
+      assert.deepEqual(await page.evaluate(()=>window.dfuFixture.received),[]);
+      assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),1);
+      verifyTraffic();
+      return;
+    }
+    assert.ok(await page.locator('#ble-boot-cancel').isHidden());
     assert.ok(await page.locator('#ble-boot-current').isVisible());
     assert.ok(await page.locator('#ble-boot-A').isHidden());
+    assert.ok(await page.locator('#ble-boot-B').isHidden());
+    await page.locator('#ble-dfu-details > summary').click();
     await page.locator('#ble-boot-B').click();
     await page.locator('#dfu-diagnostics-status').getByText(/Start request accepted/).waitFor({timeout:4000});
     assert.deepEqual(await page.evaluate(()=>window.dfuFixture.boot),[0xd3,1,2,0xa5]);
@@ -919,7 +959,9 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     await page.locator('#advanced-options > summary').click();
     assert.equal(await page.locator('#version').isVisible(), true);
     assert.equal(await page.locator('#dfu-boot-menu').isHidden(), true);
-    for (const summary of await page.locator('#advanced-options details:not(#dfu-boot-menu) > summary').all()) {
+    assert.ok(await page.locator('#usb-dfu-details').isHidden());
+    assert.ok(await page.locator('#ble-dfu-details').isHidden());
+    for (const summary of await page.locator('#advanced-options details:not(#dfu-boot-menu,#usb-dfu-details,#ble-dfu-details) > summary').all()) {
       assert.equal(await summary.isVisible(), true, await summary.textContent());
     }
     for (const id of ['load-bootloader', 'dfu-key-install', 'dfu-key-sign', 'dfu-key-recover', 'read-bootloader-info', 'download-bluetooth-update', 'erase-file', 'dfu-boot-current', 'dfu-boot-A', 'dfu-boot-B']) {
@@ -1183,8 +1225,12 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
         this.writable = new WritableStream({write(bytes) {
           radio.writes.push(Array.from(bytes));
           if (bytes[1] === 0x2c) {
-            receive.enqueue(Uint8Array.of(0xc0,0x50,0x8d,1,0x22, 1,0x7d,1,0, 0,0,10,0, 1,16,4,2,
+            const targets = radio.mask === 7 ? 5 : radio.mask === 3 ? 7 : 1;
+            receive.enqueue(Uint8Array.of(0xc0,0x50,0x8d,1,0x22, 1,0x78|targets,1,0, 0,0,10,0, 0xff,radio.mask===7?16:15,4,2,
               1,4,2,10, 0,16,0,0, 0,0,10,0, 0xc0));
+          }
+          if (bytes[1] === 0x2d) {
+            receive.enqueue(Uint8Array.of(0xc0,0x51,0xcd,0,0xe2, 1,0x81,0xb6,0, 0xab,0x68,0xb6,0xc8, 4,1,5,0,0xc0));
           }
           const query = [0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0];
           if (radio.mask !== null && bytes.length === query.length && query.every((byte, i) => bytes[i] === byte)) {
@@ -1210,20 +1256,31 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
       await advanced.locator(':scope > summary').click();
     }
     await page.waitForFunction(() => window.dfuFixture.closed && !document.getElementById('select-port').disabled);
-    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), Array(mask === null ? 2 : 1).fill([0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]));
+    const queries = Array(mask === null ? 2 : 1).fill([0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]);
+    if (mask) queries.push([0xc0, 0x2c, 0x0d, 0, 0xc7, 0xc0]);
+    if (mask === 7) queries.push([0xc0, 0x2d, 0x0d, 0, 0xc6, 0xc0]);
+    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), queries);
   }
   for (const mask of [1, 3, 7]) {
     await connect(mask);
     await menu.waitFor({state:'visible'});
-    if (!(await menu.evaluate(details => details.open))) await menu.locator('summary').click();
+    if (!(await menu.evaluate(details => details.open))) await menu.locator(':scope > summary').click();
     assert.ok(await page.locator('#dfu-boot-current').isVisible());
-    for (const slot of ['A', 'B']) {
-      assert.equal(await page.locator('#dfu-boot-' + slot).isVisible(), Boolean(mask & 2));
-    }
+    assert.ok(await page.locator('#dfu-boot-B').isHidden());
+    await page.locator('#usb-dfu-details > summary').click();
+    assert.equal(await page.locator('#dfu-boot-A').isVisible(), mask === 3);
+    assert.equal(await page.locator('#dfu-boot-B').isVisible(), Boolean(mask & 2));
     assert.equal(await page.locator('#dfu-boot-button-hint').isVisible(), Boolean(mask & 4));
   }
+  assert.match(await page.locator('#usb-dfu-status').textContent(), /rolled back.*startup was not confirmed/);
+  assert.match(await page.locator('#usb-dfu-info').textContent(), /Secure BLE · receiving firmware · 4096 of 655360/);
+  const selected = await page.locator('#hardware').inputValue();
+  assert.match(selected,/T096/);
   await page.locator('#read-usb-dfu-info').click();
-  await page.locator('#usb-dfu-info').getByText(/Secure BLE · receiving firmware · 4096 of 655360/).waitFor({timeout:4000});
+  await page.waitForFunction(() => !document.getElementById('select-port').disabled);
+  assert.equal(await page.locator('#hardware').inputValue(), selected);
+  assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes.map(frame=>frame[1])), [0x2b,0x2c,0x2d,0x2c,0x2d]);
+  await page.locator('#usb-dfu-details > summary').click();
   assert.ok(await page.locator('#dfu-boot-A').isHidden());
   await page.getByRole('button', {name: 'Start saved slot B'}).click();
   await page.waitForFunction(() => document.getElementById('notice').textContent.includes('Requested saved slot B'));
@@ -1231,6 +1288,7 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
   assert.equal(bootPackets.length, 1);
   assert.ok(Buffer.from(bootPackets[0]).includes(Buffer.from('OTAFIX-SLOTB')));
   await connect(null);
+  assert.notEqual(await page.locator('#hardware').inputValue(), selected);
   assert.ok(await menu.isHidden());
   verifyTraffic();
 });
