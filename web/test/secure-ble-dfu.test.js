@@ -104,6 +104,7 @@ class Radio extends EventTarget {
       if (this.rejectRepeatedExecute && this.data[2].length === this.committed) return this.notification(op, [], 8);
       this.committed = this.data[2].length;
       if (this.committed === image.length) {
+        if (this.silentFinal) return;
         if (this.dropFinal || this.lateFinal) {
           this.gatt.disconnect();
           if (this.lateFinal) setTimeout(() => this.notification(op), 10);
@@ -248,6 +249,66 @@ test('disconnect without final EXECUTE receipt is unconfirmed, queued final rece
   assert.equal(lost.connections, 1);
   const late = new Radio({ lateFinal: true });
   assert.equal((await uploadSecureDfu(late, { command, image })).bytes, image.length);
+});
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a silent bootloader resumes once from its checked offset without replaying a write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const radio = new Radio();
+  const write = radio.packet.writeValueWithoutResponse;
+  radio.packet.writeValueWithoutResponse = async bytes => {
+    await write(bytes);
+    if (radio.connections === 1 && radio.data[2].length === 360) return new Promise(() => {});
+  };
+  const stages = [];
+  const pending = uploadSecureDfu(radio, { command, image, onProgress: (_, stage) => stages.push(stage) });
+  await settle();
+  assert.equal(radio.data[2].length, 360);
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.equal(radio.gatt.connected, false);
+  assert.match(stages.at(-1), /30 seconds.*Reconnecting/);
+  t.mock.timers.tick(400);
+  const result = await pending;
+  assert.equal(radio.connections, 2);
+  assert.equal(result.resumedFrom, 360);
+  assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+  assert.equal(radio.operations.filter(([op, kind]) => op === 1 && kind === 1).length, 1);
+  assert.ok(radio.packetWrites.filter(p => p.connection === 2).every(p => p.length <= 20));
+});
+
+test('a missing reply retries once, rechecks both objects, and stops on another timeout or a changed image', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const changed of [false, true]) {
+    const radio = new Radio({ commandOffset: command.length, dataOffset: 100 });
+    const request = radio.request.bind(radio);
+    radio.request = bytes => bytes[0] === 2 ? undefined : request(bytes);
+    const pending = assert.rejects(uploadSecureDfu(radio, { command, image }), changed ? /checksum/ : /Timed out/);
+    await settle();
+    t.mock.timers.tick(30000);
+    await settle();
+    if (changed) radio.data[2][0] ^= 1;
+    t.mock.timers.tick(400);
+    await settle();
+    t.mock.timers.tick(30000);
+    await pending;
+    assert.equal(radio.connections, 2);
+    assert.equal(radio.gatt.connected, false);
+    assert.deepEqual(radio.operations, [[6, 1], [6, 2], [6, 1], [6, 2]]);
+    assert.equal(radio.packetWrites.length, 0);
+  }
+});
+
+test('a silent final EXECUTE never reconnects or claims success', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const radio = new Radio({ silentFinal: true });
+  const pending = assert.rejects(uploadSecureDfu(radio, { command, image }), /check the installed version/);
+  await settle();
+  t.mock.timers.tick(30000);
+  await pending;
+  assert.equal(radio.connections, 1);
+  assert.equal(radio.committed, image.length);
 });
 
 test('timed-out connection is closed even if it finishes late', async t => {

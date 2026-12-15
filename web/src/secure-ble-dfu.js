@@ -95,6 +95,9 @@ class SecureDfuLink {
       if (this.closed) { connected.disconnect(); throw new Error('Bluetooth connection timed out.'); }
       return connected;
     });
+    // A pending connect can still complete late and disconnect a newer link.
+    // Only retry timeouts after this connection was actually established.
+    this.opened = true;
     const service = await this.bounded(() => server.getPrimaryService(serviceUuid));
     this.control = await this.bounded(() => service.getCharacteristic(controlUuid));
     this.packet = await this.bounded(() => service.getCharacteristic(packetUuid));
@@ -289,13 +292,23 @@ export async function uploadSecureDfu(device, { command, image, component = 'app
       return { bytes: image.length, resumedFrom };
     } catch (error) {
       const dropped = error.code === disconnectCode || (error.name === 'NetworkError' && !device.gatt.connected);
-      if (link.finalExecuteSent) throw error;
+      if (link.finalExecuteSent) {
+        if (error.code === timeoutCode || dropped) {
+          throw Object.assign(new Error(
+            'Bluetooth stopped responding before the transfer was confirmed. Reconnect to check the installed version before retrying.',
+            { cause: error },
+          ), { code: error.code });
+        }
+        throw error;
+      }
+      const stalled = link.opened && error.code === timeoutCode;
       if (profile.tryFast && error.code === fastPacketCode) {
         profile = { interval: receiptInterval, tryFast: false };
-      } else if (profile.interval !== 1 && (dropped || error.code === packetRejectedCode)) {
+      } else if (profile.interval !== 1 && (stalled || dropped || error.code === packetRejectedCode)) {
         profile = { interval: 1, tryFast: false };
       } else throw error;
-      report(`${error.message} Reconnecting to the same bootloader and checking the received bytes…`);
+      const reason = stalled ? 'No Bluetooth response for 30 seconds.' : error.message;
+      report(`${reason} Reconnecting to the same bootloader and checking the received bytes…`);
     } finally { link.close(); }
     // Allow the browser's native disconnect to settle before reopening GATT.
     await new Promise(resolve => setTimeout(resolve, 400));
