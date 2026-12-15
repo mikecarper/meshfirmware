@@ -54,6 +54,7 @@ class Drive(NamedTuple):
     root: Path
     usb: int
     instance: str
+    serial: str = ""
 
 
 class Loader(NamedTuple):
@@ -76,7 +77,9 @@ def linux_drives():
                     vid = (parent / "idVendor").read_text().strip()
                     pid = (parent / "idProduct").read_text().strip()
                     number = (parent / "devnum").read_text().strip()
-                    yield Drive(root, int(vid + pid, 16), f"{fields[0]}:{block}:{number}")
+                    serial = parent / "serial"
+                    yield Drive(root, int(vid + pid, 16), f"{fields[0]}:{block}:{number}",
+                                serial.read_text().strip() if serial.is_file() else "")
                     break
         except OSError:
             continue  # Removed during enumeration.
@@ -113,7 +116,10 @@ def windows_drives():
     for line in result.stdout.splitlines():
         letter, usb, parent, disk, serial = json.loads(line)
         if re.fullmatch(r"[A-Z]:", letter) and re.fullmatch(r"[a-fA-F0-9]{8}", usb):
-            yield Drive(Path(letter + "\\"), int(usb, 16), f"{parent}:{disk}:{serial}")
+            _, separator, identifier = parent.rpartition("\\")
+            if not separator or "&" in identifier:
+                identifier = ""
+            yield Drive(Path(letter + "\\"), int(usb, 16), f"{parent}:{disk}:{serial}", identifier)
 
 
 def drives():
@@ -246,6 +252,17 @@ def verify_uf2(data, profile, available, fwid):
     struct.pack_into("<I", image, 0x9FDC, 0)
     if image[-76:] != expected or zlib.crc32(image) != crc:
         raise ValueError("Embedded board, version, SoftDevice or CRC does not match the release.")
+    struct.pack_into("<I", image, 0x9FDC, crc)
+    return bytes(image)
+
+
+def download(release, manifest, available, loader):
+    profile = target(manifest, loader)
+    name = f"update-{profile['id']}_bootloader-{release['tag_name']}_mbr.uf2"
+    data = asset(release, name, profile["files"]["uf2"])
+    image = verify_uf2(data, profile, available, loader.fwid)
+    print(f"Verified {name} for {profile['label']}.")
+    return profile, data, image
 
 
 def choose_drive(check_only):
@@ -290,9 +307,9 @@ def write_update(drive, loader, data):
         raise OSError(f"UF2 copy could not be confirmed ({exc}). Keep power connected and check the installed version.") from exc
 
 
-def run(check_only=False):
+def run(check_only=False, *, selected=None, after_write=None):
     print("Update nRF52 bootloader (OTAFIX, USB UF2)", flush=True)
-    drive = choose_drive(check_only)
+    drive = selected or choose_drive(check_only)
     if not drive:
         print("Cancelled. No file was sent.")
         return
@@ -304,11 +321,7 @@ def run(check_only=False):
     if loader.version >= available:
         print("Already current or newer. No file was sent.")
         return
-    profile = target(manifest, loader)
-    name = f"update-{profile['id']}_bootloader-{release['tag_name']}_mbr.uf2"
-    data = asset(release, name, profile["files"]["uf2"])
-    verify_uf2(data, profile, available, loader.fwid)
-    print(f"Verified {name} for {profile['label']}.")
+    _, data, _ = download(release, manifest, available, loader)
     if check_only:
         print("Check only. No file was sent.")
         return
@@ -320,6 +333,8 @@ def run(check_only=False):
         print("Cancelled. No file was sent.")
         return
     write_update(drive, loader, data)
+    if after_write:
+        return after_write(drive, loader, available)
     print("UF2 copied. Wait for the radio to restart. Installation has not been verified.")
     print(f"Confirm OTAFIX {manifest['version']} using 'get bootloader.ver' or reopen INFO_UF2.TXT.")
 
