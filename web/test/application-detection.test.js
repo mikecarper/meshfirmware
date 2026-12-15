@@ -28,7 +28,18 @@ test('Station G3 recovery banner stops identification without starting a second 
 });
 
 test('Meshtastic fallback uses the same selected serial connection and returns only its local identity',async()=>{
-  const link=radio(),events=[],result=await detectApplication(link,{...options,onProgress:event=>events.push(event)});assert.equal(result.firmwareFamily,'meshtastic');assert.equal(result.meshtasticHardware,69);assert.equal(result.publicKey,null);assert.equal(result.nodeNum,9);assert.deepEqual(link.writes.slice(-2),[wake,request]);assert.ok(!link.commands.some(command=>/^set |reboot/.test(command)));assert.deepEqual(events,[{stage:'meshcore'},{stage:'meshtastic',elapsedSeconds:0,timeoutSeconds:1}]);
+  const link=radio(),events=[],read=link.read;
+  // Keep the 10 ms fixture deadline independent of concurrent test runners.
+  let elapsed=0;
+  link.read=async ms=>{const bytes=await read(ms);elapsed+=bytes.length?1:ms;return bytes;};
+  const result=await detectApplication(link,{...options,now:()=>elapsed,delay:async ms=>{elapsed+=ms;},onProgress:event=>events.push(event)});
+  assert.equal(result.firmwareFamily,'meshtastic');
+  assert.equal(result.meshtasticHardware,69);
+  assert.equal(result.publicKey,null);
+  assert.equal(result.nodeNum,9);
+  assert.deepEqual(link.writes.slice(-2),[wake,request]);
+  assert.ok(!link.commands.some(command=>/^set |reboot/.test(command)));
+  assert.deepEqual(events,[{stage:'meshcore'},{stage:'meshtastic',elapsedSeconds:0,timeoutSeconds:1}]);
 });
 
 test('progress errors are not protocol failures and never start a fallback or retry',async()=>{
