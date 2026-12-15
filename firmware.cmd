@@ -8911,9 +8911,9 @@ function Invoke-RadioCli {
     }
     $launcher = @'
 import concurrent.futures, hashlib, pathlib, runpy, sys, tempfile, urllib.request
-base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/92b201abd0f7428ea6e716a49bb5d226470ba898/tools/'
+base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/d9c0c504e4fcc3a4b0316c90a93d1f46696e6b10/tools/'
 pins = {
-    'radio_cli.py': 'b2e268ac909f3b2848a5e6180f0139862daf55724cbdfafc9d9a66bc59e52e2a',
+    'radio_cli.py': '476891b86cdd78d4046430fcbf557ce07f3e1bdd00fefd10afa9ed0603366a03',
     'radio_usb.py': '92170b667664db6d6d7e9924d64c1dc50d16dad1a7667277aba54f369432e716',
     'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
     'radio_dfu.py': '81e61edb94de022588ca5c0a73a8397271629fa7365d0df1690a260be0a9cca0',
