@@ -105,42 +105,70 @@ PY_ESP32_RECOVERY
     python3 -c "$bootstrap" --guided "$@" < /dev/tty
 }
 
-run_nrf52_bootloader_update() {
+run_radio_cli() {
     local launcher
     if ! command -v python3 >/dev/null; then
-        echo "Install Python 3 to use the nRF52 bootloader updater." >&2
+        echo "Install Python 3 to use the radio tools." >&2
         return 1
     fi
     launcher="$(cat <<'PY_OTAFIX_UF2'
-import hashlib, pathlib, runpy, sys, tempfile, urllib.request
-url = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/efbc6dcda139cd21713627a1c9c8f473fab24b0d/tools/otafix_uf2.py'
-digest = 'd49123f8de6c10edb541124a2036f13e91bff7c7fa4fd262c4cc8815ff6c8fde'
-local = pathlib.Path(sys.argv.pop(1))
-try:
-    if local.is_file():
-        data = local.read_bytes()
+import concurrent.futures, hashlib, pathlib, runpy, sys, tempfile, urllib.request
+base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/92b201abd0f7428ea6e716a49bb5d226470ba898/tools/'
+pins = {
+    'radio_cli.py': 'b2e268ac909f3b2848a5e6180f0139862daf55724cbdfafc9d9a66bc59e52e2a',
+    'radio_usb.py': '92170b667664db6d6d7e9924d64c1dc50d16dad1a7667277aba54f369432e716',
+    'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
+    'radio_dfu.py': '81e61edb94de022588ca5c0a73a8397271629fa7365d0df1690a260be0a9cca0',
+    'radio_hint.py': '386dd96c8ba0f8cccfb8a8b1ca6c19dcde99c5f4b44fb7ba1282d4abb50f691a',
+    'otafix_uf2.py': '537510c70c7958e67309781ec2cb46ad45716c3a411090cb595bc78e07221246',
+    'otafix_boot_app.py': 'a8d1b2fc6825cfe8142ad70554a58154facc201eec7d4bbcb11d2c9e4627a3f6',
+    'meshcore_backup.py': '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7',
+    'meshcore_restore.py': 'a9afe04b321cfc34c3fedf03eaad094aec1b6ccf07bac62045dcb651e91265b9',
+    'meshcore_usb_reset.py': '31d11f95f9155a51b66bb0f650b332f386cc5d74562d043969255a2900bc4656',
+    'meshcore_serial_touch.py': 'b2309b4aa49d04c5a7bc54f11c5d2175b7e8cd938e2beddcaa119619e5c580e7',
+}
+local = pathlib.Path(sys.argv.pop(1)) / 'tools'
+hint = sys.argv[1:2] == ['hint']
+if hint:
+    sys.argv.pop(1)
+def fetch(name):
+    path = local / name
+    if path.is_file():
+        data = path.read_bytes()
     else:
-        print('Downloading the verified OTAFIX updater...')
-        with urllib.request.urlopen(url, timeout=30) as response:
-            data = response.read(131073)
-    if hashlib.sha256(data).hexdigest() != digest:
-        sys.exit('OTAFIX updater checksum mismatch. No drive was opened.')
-    with tempfile.TemporaryDirectory(prefix='mesh-uf2-') as folder:
-        script = pathlib.Path(folder) / 'otafix_uf2.py'
-        script.write_bytes(data)
-        runpy.run_path(str(script), run_name='__main__')
+        with urllib.request.urlopen(base + name, timeout=30) as response:
+            data = response.read(524289)
+    data = data.replace(b'\r\n', b'\n')
+    if hashlib.sha256(data).hexdigest() != pins[name]:
+        sys.exit('Radio helper checksum mismatch: ' + name)
+    return name, data
+try:
+    with tempfile.TemporaryDirectory(prefix='mesh-radio-') as folder:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            modules = ['radio_hint.py'] if hint else [n for n in pins if n != 'radio_hint.py']
+            for name, data in pool.map(fetch, modules):
+                (pathlib.Path(folder) / name).write_bytes(data)
+        sys.path.insert(0, folder)
+        script = 'radio_hint.py' if hint else 'radio_cli.py'
+        runpy.run_path(str(pathlib.Path(folder) / script), run_name='__main__')
 except OSError as error:
-    sys.exit('Could not load the OTAFIX updater: ' + str(error))
+    sys.exit('Could not load the radio tools: ' + str(error))
 PY_OTAFIX_UF2
 )"
-    python3 -I -u -c "$launcher" "$PWD_SCRIPT/tools/otafix_uf2.py" "$@"
+    python3 -I -u -c "$launcher" "$PWD_SCRIPT" "$@"
 }
 
 esp32_recovery_early_menu() {
-    local choice status
-    if [[ "${1:-}" == --update-bootloader ]]; then
+    local choice status action=''
+    case "${1:-}" in
+        --update-bootloader) action=update ;;
+        --backup) action=backup ;;
+        --restore) action=restore ;;
+        --diagnostics) action=recover ;;
+    esac
+    if [[ -n "$action" ]]; then
         shift
-        if run_nrf52_bootloader_update "$@"; then status=0; else status=$?; fi
+        if run_radio_cli "$action" "$@"; then status=0; else status=$?; fi
         exit "$status"
     fi
     if [[ "${1:-}" == --recover-esp32 || "${1:-}" == --recover-station ]]; then
@@ -151,20 +179,29 @@ esp32_recovery_early_menu() {
         exit "$status"
     fi
     while true; do
-        printf '\nMesh firmware updater\n1) Install/update firmware (default)\n2) Recover boot-looping ESP32\n3) Update nRF52 bootloader (USB UF2)\n'
+        printf '\nMesh firmware updater\n1) Install/update firmware (default)\n2) Update bootloader\n3) Backup/restore\n4) Recovery and diagnostics\n'
         read -r -p 'Choice [1]: ' choice < /dev/tty || return 1
         case "$choice" in
             ''|1) return 0 ;;
-            2)
-                if run_esp32_recovery; then status=0; else status=$?; fi
-                exit "$status"
+            2) set -- update ;;
+            3) set -- archives ;;
+            4)
+                printf '\n1) nRF52 USB diagnostics and recovery\n2) nRF52 Bluetooth diagnostics and recovery\n3) Recover boot-looping ESP32\n0) Back\n'
+                read -r -p 'Choice [1]: ' choice < /dev/tty || return 1
+                case "$choice" in
+                    ''|1) set -- recover --transport usb ;;
+                    2) set -- recover --transport bluetooth ;;
+                    3)
+                        if run_esp32_recovery < /dev/tty; then status=0; else status=$?; fi
+                        exit "$status" ;;
+                    0) continue ;;
+                    *) echo 'Choose a listed number.'; continue ;;
+                esac
                 ;;
-            3)
-                if run_nrf52_bootloader_update < /dev/tty; then status=0; else status=$?; fi
-                exit "$status"
-                ;;
-            *) echo 'Choose 1, 2 or 3.' ;;
+            *) echo 'Choose 1, 2, 3 or 4.'; continue ;;
         esac
+        if run_radio_cli "$@" < /dev/tty; then status=0; else status=$?; fi
+        exit "$status"
     done
 }
 
@@ -4308,7 +4345,13 @@ choose_meshcore_firmware() {
 
 				if [[ "$choice" == 0 ]]; then
 					echo "Auto-detection requested."
-					if ! autodetect_device; then
+					if autodetect_device; then
+						:
+					elif [[ $? == 2 ]]; then
+						match=""
+						match_idx=-1
+						continue
+					else
 						echo "Hardware auto-detection failed; no firmware target was selected." >&2
 						return 1
 					fi
@@ -8470,6 +8513,44 @@ fast_detect_esp32_meshcore_identity() {
 }
 
 
+nrf52_device_from_uf2_volume() {
+	local mount=$1 image="$1/CURRENT.UF2" info="$1/INFO_UF2.TXT"
+	local identity source vid='' pid=''
+	if [[ ! -f "$image" || ! -r "$image" ]]; then
+		echo "The selected volume lacks a readable CURRENT.UF2 file." >&2
+		return 1
+	fi
+	if [[ -s "$image" ]]; then
+		if identity="$(detect_device_from_fw "$image")" && [[ -n "$identity" && "$identity" != unknown ]]; then
+			printf '%s\n' "$identity"
+			return 0
+		fi
+		echo "CURRENT.UF2 did not contain a usable hardware identity." >&2
+	else
+		echo "CURRENT.UF2 is an empty drive marker. Firmware readback is unavailable." >&2
+	fi
+	if [[ -f "$info" && -r "$info" && -s "$info" ]]; then
+		source="$(findmnt -nro SOURCE --mountpoint "$mount" 2>/dev/null || true)"
+		if [[ -n "$source" ]]; then
+			vid="$(udev_device_property "$source" ID_VENDOR_ID)"
+			pid="$(udev_device_property "$source" ID_MODEL_ID)"
+		fi
+		if [[ -r "$PWD_SCRIPT/tools/uf2_board_hint.mjs" ]] && command -v node >/dev/null &&
+			node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
+			identity="$(node "$PWD_SCRIPT/tools/uf2_board_hint.mjs" "$info" "$CONFIG_FILE" "$vid" "$pid" 2>/dev/null)" || identity=''
+		else
+			identity="$(run_radio_cli hint "$info" "$CONFIG_FILE" "$vid" "$pid" 2>/dev/null)" || identity=''
+		fi
+		if [[ -n "$identity" ]]; then
+			echo "Installed bootloader information matches this catalog entry. Confirm the physical board." >&2
+			printf '%s\n' "$identity"
+			return 0
+		fi
+	fi
+	echo "The bootloader information does not identify a unique supported target. Choose the hardware manually." >&2
+	return 2
+}
+
 autodetect_device() {
 	local -a DEVICES=()
 	local vendor_id="" product_id="" esp32_ready=0 scan_status=0
@@ -8644,15 +8725,12 @@ autodetect_device() {
 			echo "The selected USB device did not expose a matching UF2 volume." >&2
 			return 1
 		fi
-		if [[ ! -s "$MOUNT_FOLDER/CURRENT.UF2" ]]; then
-			echo "The selected UF2 volume did not contain a readable CURRENT.UF2 image." >&2
-			return 1
-		fi
-		if ! AUTODETECT_DEVICE="$(detect_device_from_fw \
-			"$MOUNT_FOLDER/CURRENT.UF2")" \
-			|| [[ -z "$AUTODETECT_DEVICE" || "$AUTODETECT_DEVICE" == "unknown" ]]; then
-			echo "CURRENT.UF2 did not contain a usable hardware identity." >&2
-			return 1
+		if AUTODETECT_DEVICE="$(nrf52_device_from_uf2_volume "$MOUNT_FOLDER")"; then
+			:
+		else
+			scan_status=$?
+			: > "$AUTODETECT_DEVICE_FILE" || return 1
+			return "$scan_status"
 		fi
 		
 	fi
@@ -9115,7 +9193,10 @@ else
 	fi
 	echo
 	echo "DFU package transfer completed for ${DEVICE} on ${DEVICE_PORT}."
-	echo "Application startup has not been verified; confirm the selected radio returns normally."
+	if [[ -z "${NRF52_RUNTIME_SERIAL:-}" || "${NRF52_ALLOW_UNMATCHED_DFU:-0}" == 1 ]] ||
+		! run_radio_cli verify-app --serial "$NRF52_RUNTIME_SERIAL"; then
+		echo "Application startup has not been verified; confirm the selected radio returns normally."
+	fi
 	meshcore_bluetooth_usb_notice "$DEVICE" "${ROLE:-}" "$DOWNLOADED_FILE"
 fi
 

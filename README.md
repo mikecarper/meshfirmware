@@ -7,35 +7,81 @@ or [Meshtastic](https://github.com/meshtastic/firmware) firmware over USB.
 (hardware preview; desktop Chrome/Edge, no local helper).
 See [browser features and limits](web/README.md).
 
+## Windows and Linux menus
+
+Run [firmware.cmd on Windows](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true)
+or [mcfirmware.sh on Linux](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true).
+
+| Main menu | What it does |
+| --- | --- |
+| 1. Install/update firmware | Open the normal firmware picker. This remains the default. |
+| 2. Update bootloader | Check and install a compatible OTAFIX nRF52 bootloader. |
+| 3. Backup/restore | Back up a running MeshCore radio, verify a backup or restore a matching Companion over USB. |
+| 4. Recovery and diagnostics | Read OTAFIX status over USB or Bluetooth, start available firmware or open ESP32 recovery. |
+
+The radio tools use Python 3.10 or later. Standalone scripts download the
+helpers from a pinned commit and verify their SHA-256 hashes. Additional
+Python packages are offered in a private environment under `.meshfirmware`
+in your home directory. On Linux you may need `python3-venv` and access to
+serial ports.
+
+When MeshCore firmware readback is empty, the scripts can suggest a board
+from a complete `INFO_UF2.TXT` identity and the selected firmware catalog.
+Check the physical board. Shared, unknown and conflicting identities require
+manual selection. Firmware selection hints never authorize a bootloader write.
+
 ## Update an nRF52 bootloader
 
-Choose **3) Update nRF52 bootloader (USB UF2)** in the first menu of
-[firmware.cmd for Windows](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true)
-or [mcfirmware.sh for Linux](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true).
-You can also run `bash mcfirmware.sh --update-bootloader` directly on Linux.
-Add `--check` to check for an update without writing.
+Back up settings first. Choose **2. Update bootloader** and keep the radio
+powered through the entire operation.
 
-1. Back up your settings. Connect the radio by USB and enter UF2 mode, usually
-   by pressing RESET twice. Mount the drive containing `INFO_UF2.TXT` if needed.
-2. If several drives appear, select the one for your radio. Check the detected
-   model, installed version and latest stable OTAFIX version.
-3. Type `UPDATE` to copy the verified bootloader file. Keep power connected
-   through restart. Confirm the installed version with `get bootloader.ver`
-   or reopen `INFO_UF2.TXT` after returning to UF2 mode.
+| Method | Requirements and effect |
+| --- | --- |
+| USB UF2 (default) | Standard OTAFIX 2.4.12+ on a recognized, mounted UF2 drive. Keeps the application and SoftDevice. Type `UPDATE` to copy. |
+| Serial DFU | Standard OTAFIX 2.4.16+ with a live matching profile. Works without a mounted drive. **Replaces the SoftDevice and requires an application reinstall.** Confirm with `REINSTALL` and the displayed board name, then use option 1 after the transfer. |
+| Bluetooth Secure DFU | Standard OTAFIX 2.4.16+ with a matching live profile, DFU name and sufficient staging space. Enter Bluetooth DFU mode first. Only the 40 KiB bootloader is sent after you type `UPDATE`. |
 
-The updater uses Python 3 and checks the USB identity, board, SoftDevice,
-release checksums and embedded bootloader manifest. It skips current or newer
-versions. It supports recognized standard OTAFIX 2.4.12+ USB drives and leaves
-the application and SoftDevice in place. For stock, recovery, serial-only or
-unrecognized loaders, follow the
+For USB, connect the radio and close other serial programs. If a supported
+application port is found, you can approve a single 1200-baud reset. Linux
+may ask for sudo to check that all serial ports on the radio are unused.
+If the radio does not reappear with the same USB serial, double-reset it
+manually and reselect it. Mount the drive for UF2.
+
+The updater checks the board, installed SoftDevice, release hashes, embedded
+manifest and image CRC. It skips current and newer versions. Serial and
+Bluetooth need a **newer** stable release than the installed one. They
+cannot upgrade an older loader that lacks the live profile report. For stock,
+recovery and unsupported loaders see the
 [OTAFIX upgrade instructions](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/latest).
+
+After transfer, the tool checks the same USB serial or Bluetooth address for
+the requested version. A running MeshCore Companion can confirm startup and,
+on supported firmware, report `get bootloader.ver`. A returning DFU device can
+confirm the version while the application remains stopped. If the connection
+changes, serial support is unavailable or the app cannot reply, check
+`get bootloader.ver` or reopen `INFO_UF2.TXT` before retrying.
+
+On Linux, check a radio already in DFU without resetting or programming it.
+
+```sh
+bash mcfirmware.sh --update-bootloader --check
+bash mcfirmware.sh --update-bootloader --transport serial --check
+bash mcfirmware.sh --update-bootloader --transport bluetooth --check
+```
+
+Omit `--check` to review an update. Run `bash mcfirmware.sh --diagnostics`
+or add `--transport bluetooth` for recovery. The report shows supported start
+options and any recorded update failure or rollback reason. Starting current
+firmware or a saved slot requires `START`. Use `ota slots` on the running radio
+to confirm the active slot. Bluetooth cancellation is offered only when the
+radio reports that the pending transfer can still be cancelled before erase.
 
 ## ESP32 stuck in a boot loop?
 
 If USB keeps disappearing and no write is in progress, hold **BOOT** (or **PRG**),
 tap **RESET**, then release **BOOT**. [See the manual button steps](ESP32-RECOVERY.md#if-the-usb-port-keeps-disappearing).
 
-Choose **Recover boot-looping ESP32** in the first menu of
+Choose **4. Recovery and diagnostics** → **3. Recover boot-looping ESP32** in
 [firmware.cmd for Windows](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true)
 or [mcfirmware.sh for Linux](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true).
 For macOS or standalone recovery, [download the recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip).
@@ -61,6 +107,17 @@ with the selected radio. A mismatch prompts before erase or upload; choose
 **Yes** to continue without bypassing the radio's own checks. No drive is required.
 
 ## Backup and restore
+
+Choose **3. Backup/restore** with the radio in application mode. Select
+the correct USB serial. Backups are saved under `~/.meshfirmware/backups`
+and may contain private keys and channel secrets. Keep them private. A
+partial archive is unsafe for a wipe. The guided restore accepts a verified
+MeshCore Companion archive and checks the USB radio, hardware and node
+identity. It requires `RESTORE` before replacing supported settings, channels
+and contacts. It does not migrate identities or reinstall firmware.
+
+On Linux, use `bash mcfirmware.sh --backup` or
+`bash mcfirmware.sh --restore --input /path/to/backup.json`.
 
 In the web flasher, open **Backup & restore** and use **Import JSON** with
 the MeshCore app's exported config. Restore merges channels and contacts and

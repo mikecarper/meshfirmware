@@ -26,7 +26,9 @@ class Menus(unittest.TestCase):
     def test_recovery_branches_before_normal_probes_and_tool_setup(self):
         self.assertLess(SHELL.index('\nesp32_recovery_early_menu "$@"'), SHELL.index('\ninitialize_privilege_mode\n'))
         self.assertLess(WINDOWS.index('\n$operation = Prompt-Menu'), WINDOWS.index('\ncheck_requirements\n'))
-        branch = WINDOWS.split('if ($operation.Index -eq 2) {', 1)[1].split('\n}', 1)[0]
+        branch = WINDOWS.split('if ($operation.Index -eq 4) {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('if ($recovery.Index -eq 3)', branch)
+        self.assertIn('Invoke-Esp32Recovery', branch)
         self.assertIn('exit $recoveryStatus', branch)
 
     def run_bootstrap(self, data, digest, result=0):

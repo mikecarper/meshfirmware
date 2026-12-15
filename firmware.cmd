@@ -3456,22 +3456,65 @@ function Resolve-MeshtasticNrf52AppPackage {
 }
 
 function GetModelFromNode {
-    # Iterate all removable drives (DriveType=2)
+    $mounted = @()
     foreach ($vol in Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=2") {
         $drive = $vol.DeviceID    # e.g. "E:"
         $infoFile = Join-Path $drive 'INFO_UF2.TXT'
-        if (Test-Path $infoFile) {
-            # Read the file and look for a line starting with "Model:"
+        if ((Test-Path -LiteralPath $infoFile -PathType Leaf) -and (Get-Item -LiteralPath $infoFile).Length -le 4096) {
             foreach ($line in Get-Content $infoFile -ErrorAction SilentlyContinue) {
-                if ($line -match '^\s*Model:\s*(.+)$') {
-                    return ,$matches[1].Trim(), $drive
+                if ($line -match '^Model: ([A-Za-z0-9 ._()+/-]{1,128})$') {
+                    $mounted += [pscustomobject]@{ Model = $matches[1].Trim(); Drive = $drive }
+                    break
                 }
             }
         }
     }
-    return ,$null, $null   # no INFO_UF2.TXT found or no Model: line
+    if (!$mounted.Count) { return @($null, $null) }
+    $index = 0
+    if ($mounted.Count -gt 1) {
+        $labels = @($mounted | ForEach-Object { "$($_.Drive)  $($_.Model)" })
+        $index = (Prompt-Menu -Title 'Select the physical UF2 drive' -Options $labels).Index - 1
+    }
+    return @($mounted[$index].Model, $mounted[$index].Drive)
 }
 
+function Get-MountedDfuPort {
+    param([string]$Drive)
+    $partitions = @(Get-CimAssociatedInstance -InputObject (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$Drive'") -Association Win32_LogicalDiskToPartition)
+    if ($partitions.Count -ne 1) { throw "Cannot identify the partition for $Drive" }
+    $disks = @(Get-CimAssociatedInstance -InputObject $partitions[0] -Association Win32_DiskDriveToDiskPartition)
+    if ($disks.Count -ne 1) { throw "Cannot identify the disk for $Drive" }
+    $parent = Resolve-UsbParentInstanceId -InitialInstanceId $disks[0].PNPDeviceID -ParentResolver {
+        param($id)
+        $props = Get-UsbPnpProperties -InstanceId $id -KeyNames @('DEVPKEY_Device_Parent')
+        return [string]$props['DEVPKEY_Device_Parent']
+    }
+    $ports = @(foreach ($port in Get-AvailableComPorts) {
+        $identity = Get-UsbComPortIdentity -ComPort $port
+        if ($parent -and $identity -and $identity.ParentInstanceId -eq $parent -and (Test-UsbIdentityIsNrf52Dfu $identity)) {
+            [pscustomobject]@{ ComPort = $port; Identity = $identity }
+        }
+    })
+    if ($ports.Count -ne 1) { throw "Could not match $Drive to exactly one nRF52 serial DFU port. Reconnect the radio and try again." }
+    return $ports[0]
+}
+
+function Get-MountedFirmwareHint {
+    param($Hw, $Catalog, $Devices)
+    $selected = Get-MountedDfuPort $Hw.DfuDrive
+    $parent = $selected.Identity.ParentInstanceId
+    if ($parent -ne $Hw.UsbIdentity.ParentInstanceId) { throw 'Selected UF2 radio changed.' }
+    if ($parent -notmatch '^USB\\VID_([0-9a-f]{4})&PID_([0-9a-f]{4})\\') { return }
+    $info = Join-Path $Hw.DfuDrive 'INFO_UF2.TXT'
+    try {
+        $hint = Invoke-RadioCli -Arguments @('hint', $info, $Catalog, $matches[1], $matches[2])
+        $index = [array]::IndexOf($Devices, [string]$hint)
+        if ($index -ge 0) {
+            Write-Host 'Installed bootloader match. Check the physical board before choosing.'
+            return [pscustomobject]@{ Match = $hint; MatchIdx = $index + 1 }
+        }
+    } catch { Write-Host 'No unique installed bootloader match. Choose the board manually.' }
+}
 
 
 
@@ -3828,8 +3871,15 @@ function GetHW() {
 		
 	}
 	if ($selectedNodeProject -eq "MeshCore") {
+		if ($DFU_node) {
+			$mountedPort = Get-MountedDfuPort $Drive
+			$selectedComPort = $mountedPort.ComPort
+			$selectedUsbIdentity = $mountedPort.Identity
+			Write-Host "Matched $Drive to $selectedComPort on the same USB device."
+		}
 		$hw = [PSCustomObject]@{
 			ComPort         = $selectedComPort
+			DfuDrive        = $Drive
 			HWNameFile      = $hwModelSlug
 			UsbIdentity     = $selectedUsbIdentity
 			DetectedBoard   = $script:DetectedMeshCoreBoard
@@ -4744,6 +4794,12 @@ function ChooseMeshCoreFirmware {
 	    $script:SUBTITLE     = Read-TextFileIfExists $SELECTED_SUBTITLE_FILE
 	    $script:VERSION      = Read-TextFileIfExists $SELECTED_VERSION_FILE
     $script:TYPE         = Read-TextFileIfExists $SELECTED_TYPE_FILE
+    $mounted = $Hw -and $Hw.PSObject.Properties['DfuDrive'] -and $Hw.DfuDrive
+    if ($mounted) {
+        # A prior session may belong to a different board, role or architecture.
+        $script:DEVICE = $script:ARCHITECTURE = $script:ERASE_URL = $script:ROLE = ''
+        $script:TITLE = $script:SUBTITLE = $script:VERSION = $script:TYPE = $script:CHOSEN_FILE = ''
+    }
 	#$script:devicePortName = Read-TextFileIfExists $DEVICE_PORT_NAME_FILE
 	#$script:deviceName     = Read-TextFileIfExists $DEVICE_PORT_FILE
 	
@@ -4776,7 +4832,7 @@ function ChooseMeshCoreFirmware {
         $devices = @($config.device | ForEach-Object { $_.name } | Where-Object { $_ } | Sort-Object -Unique)
         if ($devices.Count -eq 0) { throw "ERROR: no .device[].name entries found in $CONFIG_FILE" }
 
-        if ($devices.Count -eq 1) {
+        if ($devices.Count -eq 1 -and !$mounted) {
             $script:DEVICE = $devices[0]
             Write-Host "Auto-selected device: $($script:DEVICE)"
         } else {
@@ -4784,7 +4840,9 @@ function ChooseMeshCoreFirmware {
 			$devicePortName = $script:DetectedMeshCoreBoard
 			$deviceName = $script:COM_PORT
             $match = $null
-            if (-not [string]::IsNullOrWhiteSpace($devicePortName)) {
+            if ($mounted) {
+                $match = Get-MountedFirmwareHint $Hw $CONFIG_FILE $devices
+            } elseif (-not [string]::IsNullOrWhiteSpace($devicePortName)) {
                 $match = Pick-MatchingDevice -UsbString $devicePortName -Devices $devices
             }
 
@@ -4814,14 +4872,15 @@ function ChooseMeshCoreFirmware {
 
                 if ($choice -eq "0") {
                     Write-Host "Auto-detection requested."
-                    # TODO: implement Autodetect-Device to set $AUTODETECT_DEVICE_FILE (port name)
-                    # Autodetect-Device
-                    $devicePortName = Read-TextFileIfExists $AUTODETECT_DEVICE_FILE
+                    if ($mounted) {
+                        $match = Get-MountedFirmwareHint $Hw $CONFIG_FILE $devices
+                        continue
+                    }
+                    $devicePortName = $script:DetectedMeshCoreBoard
                     $match = $null
                     if (-not [string]::IsNullOrWhiteSpace($devicePortName)) {
                         $match = Pick-MatchingDevice -UsbString $devicePortName -Devices $devices
                     }
-                    $script:DEVICE = Read-TextFileIfExists $SELECTED_DEVICE_FILE
                     continue
                 }
 
@@ -8756,7 +8815,11 @@ function InvokeFlash {
 		}
 
 		if ($hw.Architecture -like '*nrf52*') {
-			Write-Host "nRF52 firmware transfer completed. Application startup has not been verified."
+			Write-Host "nRF52 firmware transfer completed."
+			if ($hw.Project -eq 'MeshCore' -and $hw.UsbIdentity.SerialNumber) {
+				try { Invoke-RadioCli -Arguments @('verify-app', '--serial', $hw.UsbIdentity.SerialNumber) | Out-Host }
+				catch { Write-Warning 'Application startup remains unconfirmed. Check the radio before retrying.' }
+			} else { Write-Host 'Application startup has not been verified.' }
 		}
 		else {
 			Write-Host "Flash completed."
@@ -8831,7 +8894,8 @@ except (Exception, KeyboardInterrupt) as error:
     return $status
 }
 
-function Invoke-Nrf52BootloaderUpdate {
+function Invoke-RadioCli {
+    param([string[]]$Arguments)
     # Keep stdin and stdout attached to the terminal for drive confirmation.
     $exe = (Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($exe) {
@@ -8846,47 +8910,79 @@ function Invoke-Nrf52BootloaderUpdate {
         }
     }
     $launcher = @'
-import hashlib, pathlib, runpy, sys, tempfile, urllib.request
-url = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/efbc6dcda139cd21713627a1c9c8f473fab24b0d/tools/otafix_uf2.py'
-digest = 'd49123f8de6c10edb541124a2036f13e91bff7c7fa4fd262c4cc8815ff6c8fde'
-local = pathlib.Path(sys.argv.pop(1))
-try:
-    if local.is_file():
-        data = local.read_bytes()
+import concurrent.futures, hashlib, pathlib, runpy, sys, tempfile, urllib.request
+base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/92b201abd0f7428ea6e716a49bb5d226470ba898/tools/'
+pins = {
+    'radio_cli.py': 'b2e268ac909f3b2848a5e6180f0139862daf55724cbdfafc9d9a66bc59e52e2a',
+    'radio_usb.py': '92170b667664db6d6d7e9924d64c1dc50d16dad1a7667277aba54f369432e716',
+    'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
+    'radio_dfu.py': '81e61edb94de022588ca5c0a73a8397271629fa7365d0df1690a260be0a9cca0',
+    'radio_hint.py': '386dd96c8ba0f8cccfb8a8b1ca6c19dcde99c5f4b44fb7ba1282d4abb50f691a',
+    'otafix_uf2.py': '537510c70c7958e67309781ec2cb46ad45716c3a411090cb595bc78e07221246',
+    'otafix_boot_app.py': 'a8d1b2fc6825cfe8142ad70554a58154facc201eec7d4bbcb11d2c9e4627a3f6',
+    'meshcore_backup.py': '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7',
+    'meshcore_restore.py': 'a9afe04b321cfc34c3fedf03eaad094aec1b6ccf07bac62045dcb651e91265b9',
+    'meshcore_usb_reset.py': '31d11f95f9155a51b66bb0f650b332f386cc5d74562d043969255a2900bc4656',
+    'meshcore_serial_touch.py': 'b2309b4aa49d04c5a7bc54f11c5d2175b7e8cd938e2beddcaa119619e5c580e7',
+}
+local = pathlib.Path(sys.argv.pop(1)) / 'tools'
+hint = sys.argv[1:2] == ['hint']
+if hint:
+    sys.argv.pop(1)
+def fetch(name):
+    path = local / name
+    if path.is_file():
+        data = path.read_bytes()
     else:
-        print('Downloading the verified OTAFIX updater...')
-        with urllib.request.urlopen(url, timeout=30) as response:
-            data = response.read(131073)
-    if hashlib.sha256(data).hexdigest() != digest:
-        sys.exit('OTAFIX updater checksum mismatch. No drive was opened.')
-    with tempfile.TemporaryDirectory(prefix='mesh-uf2-') as folder:
-        script = pathlib.Path(folder) / 'otafix_uf2.py'
-        script.write_bytes(data)
-        runpy.run_path(str(script), run_name='__main__')
+        with urllib.request.urlopen(base + name, timeout=30) as response:
+            data = response.read(524289)
+    data = data.replace(b'\r\n', b'\n')
+    if hashlib.sha256(data).hexdigest() != pins[name]:
+        sys.exit('Radio helper checksum mismatch: ' + name)
+    return name, data
+try:
+    with tempfile.TemporaryDirectory(prefix='mesh-radio-') as folder:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            modules = ['radio_hint.py'] if hint else [n for n in pins if n != 'radio_hint.py']
+            for name, data in pool.map(fetch, modules):
+                (pathlib.Path(folder) / name).write_bytes(data)
+        sys.path.insert(0, folder)
+        script = 'radio_hint.py' if hint else 'radio_cli.py'
+        runpy.run_path(str(pathlib.Path(folder) / script), run_name='__main__')
 except OSError as error:
-    sys.exit('Could not load the OTAFIX updater: ' + str(error))
+    sys.exit('Could not load the radio tools: ' + str(error))
 '@
-    $helper = Join-Path $ScriptPath 'tools\otafix_uf2.py'
-    & $exe -I -u -c $launcher $helper
-    if ($LASTEXITCODE -ne 0) { throw 'The nRF52 bootloader update did not complete.' }
+    & $exe -I -u -c $launcher $ScriptPath @Arguments
+    if ($LASTEXITCODE -ne 0) { throw 'The radio operation did not complete.' }
 }
 
 $operation = Prompt-Menu -Title 'Mesh firmware updater' -Options @(
-    'Install/update firmware', 'Recover boot-looping ESP32', 'Update nRF52 bootloader (USB UF2)'
+    'Install/update firmware', 'Update bootloader', 'Backup/restore', 'Recovery and diagnostics'
 ) -DefaultIndex 1
-if ($operation.Index -eq 3) {
+if ($operation.Index -eq 4) {
+    $recovery = Prompt-Menu -Title 'Recovery and diagnostics' -Options @(
+        'nRF52 USB diagnostics and recovery', 'nRF52 Bluetooth diagnostics and recovery', 'Recover boot-looping ESP32'
+    ) -DefaultIndex 1
+    if ($recovery.Index -eq 3) {
+        $recoveryStatus = Invoke-Esp32Recovery
+        $scriptOver = $true
+        Read-Host 'Press Enter to exit'
+        exit $recoveryStatus
+    }
+    $transport = if ($recovery.Index -eq 1) { 'usb' } else { 'bluetooth' }
+    $radioArgs = @('recover', '--transport', $transport)
+} elseif ($operation.Index -eq 2) {
+    $radioArgs = @('update')
+} elseif ($operation.Index -eq 3) {
+    $radioArgs = @('archives')
+}
+if ($operation.Index -ne 1) {
     $status = 0
-    try { Invoke-Nrf52BootloaderUpdate }
+    try { Invoke-RadioCli -Arguments $radioArgs }
     catch { Write-Warning $_; $status = 1 }
     $scriptOver = $true
     Read-Host 'Press Enter to exit'
     exit $status
-}
-if ($operation.Index -eq 2) {
-    $recoveryStatus = Invoke-Esp32Recovery
-    $scriptOver = $true
-    Read-Host 'Press Enter to exit'
-    exit $recoveryStatus
 }
 
 # Get release info

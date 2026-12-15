@@ -52,7 +52,7 @@ option below. If a script opens as text, save it with the filename shown.
 
 | Computer | Download and run |
 | --- | --- |
-| Windows | Save [firmware.cmd](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true), double-click it and choose **Recover boot-looping ESP32** in the first menu. |
+| Windows | Save [firmware.cmd](https://github.com/mikecarper/meshfirmware/blob/main/firmware.cmd?raw=true), double-click it and choose **4. Recovery and diagnostics** > **3. Recover boot-looping ESP32**. |
 | Linux | Save [mcfirmware.sh](https://github.com/mikecarper/meshfirmware/blob/main/mcfirmware.sh?raw=true) and run `bash mcfirmware.sh --recover-esp32` in its folder. |
 | macOS or standalone | Extract the [complete recovery ZIP](https://github.com/mikecarper/meshfirmware/releases/download/esp32-recovery-v1.1/ESP32-USB-Recovery-v1.1.zip). In the extracted folder, run `sh recover-esp32.sh` on macOS/Linux or double-click `recover-esp32.cmd` on Windows. Keep the `tools` folder alongside the scripts. |
 

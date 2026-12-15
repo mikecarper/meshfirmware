@@ -17,7 +17,8 @@ extract_function() {
 
 for function_name in normalize_usb_serial_identity nrf52_usb_path_stem \
 	usb_block_device_identity_rank usb_block_device_matches_identity \
-	scan_and_maybe_mount; do
+	scan_and_maybe_mount nrf52_device_from_uf2_volume detect_device_from_fw \
+	extract_name_from_firmware; do
 	definition="$(extract_function "$function_name")"
 	[[ "$definition" == "${function_name}() {"* ]] || {
 		echo "failed to extract ${function_name}" >&2
@@ -93,3 +94,54 @@ if scan_and_maybe_mount NOT-CONNECTED pci-test-usb-0:9.9 \
 fi
 [[ "$MOUNT_FOLDER" == "${tmp_dir}/fallback-mount" ]]
 echo "PASS: missing UF2 identity fails closed"
+
+PWD_SCRIPT="$repo_root"
+CONFIG_FILE="${tmp_dir}/config.json"
+catalog_name='RAK WisBlock / WisMesh (RAK 4631)'
+printf '{"device":[{"name":"%s","type":"nrf52"}]}\n' "$catalog_name" >"$CONFIG_FILE"
+findmnt() { printf '%s\n' "$tower_device"; }
+volume_hint() { nrf52_device_from_uf2_volume "$tower_mount"; }
+expect_manual() {
+	local hint status=0
+	hint="$(volume_hint 2>"${tmp_dir}/reason")" || status=$?
+	[[ $status == 2 && -z "$hint" ]]
+	grep -Fq 'Choose the hardware manually' "${tmp_dir}/reason"
+}
+write_info() {
+	printf 'UF2 Bootloader %s\r\nModel: %s\r\nBoard-ID: %s\r\n' "$@" >"$tower_mount/INFO_UF2.TXT"
+}
+
+expect_manual
+grep -Fq 'empty drive marker' "${tmp_dir}/reason"
+printf '.pio/libdeps/RAK_4631_companion_radio_full/source.cpp\0' >"$tower_mount/CURRENT.UF2"
+[[ "$(volume_hint)" == RAK_4631_companion_radio_full ]]
+: >"$tower_mount/CURRENT.UF2"
+echo "PASS: empty metadata offers manual selection and historical firmware readback still identifies a board"
+
+write_info 0.11.0 RAK4631 4631A
+run_radio_cli() {
+	[[ $1 == hint ]]
+	shift
+	python3 -I "$repo_root/tools/radio_hint.py" "$@"
+}
+for PWD_SCRIPT in "$repo_root" "$tmp_dir"; do
+	udev_device_property() { :; }
+	printf '{"device":[{"name":"%s","type":"nrf52"}]}\n' "$catalog_name" >"$CONFIG_FILE"
+	[[ "$(volume_hint)" == "$catalog_name" ]]
+	printf '\357\273\277{"device":[{"name":"%s","type":"nrf52"}]}\n' "$catalog_name" >"$CONFIG_FILE"
+	[[ "$(volume_hint)" == "$catalog_name" ]]
+	udev_device_property() { [[ $2 == ID_VENDOR_ID ]] && echo 1234 || echo 0029; }
+	expect_manual
+	udev_device_property() { :; }
+	write_info TEST_0x02040CFE RAK4631 4631A
+	expect_manual
+	write_info 0.11.0 RAK4631 '4631A extra'
+	expect_manual
+	write_info 0.11.0 'Seeed XIAO nRF52840' 'nRF52840-SeeedXiao-v1'
+	printf '{"device":[{"name":"Seeed Studio Xiao nRF52 WIO","type":"nrf52"}]}\n' >"$CONFIG_FILE"
+	expect_manual
+	write_info 0.11.0 RAK4631 4631A
+	printf '{"device":[{"name":"%s","type":"nrf52"},{"name":"%s","type":"esp32"}]}\n' "$catalog_name" "$catalog_name" >"$CONFIG_FILE"
+	expect_manual
+	echo "PASS: complete unique bootloader identities match. Conflicts, test loaders and shared targets stay manual"
+done

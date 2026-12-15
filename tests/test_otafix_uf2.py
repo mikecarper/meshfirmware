@@ -42,24 +42,36 @@ class MenuLaunchers(unittest.TestCase):
         shell = (ROOT / "mcfirmware.sh").read_text(encoding="utf-8")
         windows = (ROOT / "firmware.cmd").read_text(encoding="utf-8")
         self.launcher = shell.split("<<'PY_OTAFIX_UF2'\n", 1)[1].split("PY_OTAFIX_UF2\n", 1)[0]
-        self.assertEqual(self.launcher.rstrip(), windows.split("function Invoke-Nrf52BootloaderUpdate {", 1)[1]
+        self.assertEqual(self.launcher.rstrip(), windows.split("function Invoke-RadioCli {", 1)[1]
                          .split("$launcher = @'\n", 1)[1].split("\n'@", 1)[0])
         for entry in (shell, windows):
-            self.assertIn("Update nRF52 bootloader (USB UF2)", entry)
-        self.assertLess(windows.index("if ($operation.Index -eq 3)"), windows.index("\ncheck_requirements\n"))
+            for label in ("Install/update firmware", "Update bootloader", "Backup/restore", "Recovery and diagnostics"):
+                self.assertIn(label, entry)
+        self.assertLess(windows.index("if ($operation.Index -eq 4)"), windows.index("\ncheck_requirements\n"))
         self.assertLess(shell.index("--update-bootloader"), shell.index("\ninitialize_privilege_mode\n"))
-        self.data = (ROOT / "tools/otafix_uf2.py").read_bytes()
-        self.assertIn(f"digest = '{hashlib.sha256(self.data).hexdigest()}'", self.launcher)
-        self.assertRegex(self.launcher, r"meshfirmware/[0-9a-f]{40}/tools/otafix_uf2\.py")
+        from sync_radio_cli import SOURCES, TEMPLATE
+        self.files = {name + ".py": (ROOT / "tools" / (name + ".py")).read_bytes().replace(b"\r\n", b"\n")
+                      for name in SOURCES}
+        pins = "\n".join(f"    '{name}': '{hashlib.sha256(data).hexdigest()}'," for name, data in self.files.items())
+        revision = re.search(r"meshfirmware/([0-9a-f]{40})/tools/", self.launcher)[1]
+        self.assertEqual(self.launcher, TEMPLATE.replace("PINS", pins).replace("REVISION", revision))
+        self.original = sys.path[:]
+        self.addCleanup(setattr, sys, "path", self.original)
 
     def test_single_file_launch_downloads_checks_and_forwards_check_flag(self):
+        def download(url, timeout):
+            return io.BytesIO(self.files[url.rsplit("/", 1)[1]])
+
         def launch(path, run_name):
-            self.assertEqual(Path(path).read_bytes(), self.data)
+            for name, data in self.files.items():
+                if name != "radio_hint.py":
+                    self.assertEqual((Path(path).parent / name).read_bytes(), data)
+            self.assertEqual(Path(path).name, "radio_cli.py")
             self.assertEqual(run_name, "__main__")
-            self.assertEqual(sys.argv[1:], ["--check"])
+            self.assertEqual(sys.argv[1:], ["update", "--check"])
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(sys, "argv", ["launcher", str(Path(folder) / "missing.py"), "--check"]), \
-                patch("urllib.request.urlopen", return_value=io.BytesIO(self.data)), \
+                patch.object(sys, "argv", ["launcher", folder, "update", "--check"]), \
+                patch("urllib.request.urlopen", side_effect=download), \
                 patch("runpy.run_path", side_effect=launch) as run, contextlib.redirect_stdout(io.StringIO()):
             exec(self.launcher, {})
             run.assert_called_once()
@@ -67,12 +79,15 @@ class MenuLaunchers(unittest.TestCase):
 
     def test_modified_local_and_remote_helpers_do_not_execute(self):
         with tempfile.TemporaryDirectory() as folder:
-            helper = Path(folder) / "helper.py"
+            tools = Path(folder, "tools")
+            tools.mkdir()
             for local in (False, True):
                 if local:
-                    helper.write_bytes(b"corrupt")
-                with patch.object(sys, "argv", ["launcher", str(helper)]), \
-                        patch("urllib.request.urlopen", return_value=io.BytesIO(b"corrupt")), \
+                    for name, data in self.files.items():
+                        (tools / name).write_bytes(data)
+                    (tools / "radio_usb.py").write_bytes(b"corrupt")
+                with patch.object(sys, "argv", ["launcher", folder, "update"]), \
+                        patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(b"corrupt")), \
                         patch("runpy.run_path") as run, contextlib.redirect_stdout(io.StringIO()), \
                         self.assertRaisesRegex(SystemExit, "checksum mismatch"):
                     exec(self.launcher, {})
