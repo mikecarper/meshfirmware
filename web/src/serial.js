@@ -196,13 +196,27 @@ export function readNrfBootCapabilities(link) {
 const infoFrame = frame => frame.length === 28 && [0x50, 0x8d, 1, 0x22].every((v, i) => frame[i] === v);
 const profileFrame = frame => frame.length === 16 && [0x51, 0xcd, 0, 0xe2].every((v, i) => frame[i] === v);
 
-export async function readNrfDfuInfo(link, {preflight = false} = {}) {
+export async function readUsbLoader(port,assertCurrent) {
+  const link=new SerialLink(port);
+  await link.open();
+  try {
+    assertCurrent();
+    const report=await readNrfDfuInfo(link,{assertCurrent});
+    assertCurrent();
+    // Older normal loaders can still be identified by their INFO_UF2 file.
+    const info=report?.info;
+    if(info && info.version<dfuProfileVersion && !info.signed && info.idle && !info.low && !info.bootLoop)return null;
+    return report;
+  } finally { await link.close(); }
+}
+
+export async function readNrfDfuInfo(link, {preflight = false, assertCurrent} = {}) {
   const report = await readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), escaped => {
     const frame = slipDecode(escaped);
     if (!infoFrame(frame)) return null;
     const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
     return {info: recoveryInfo(view, 4), failure: frame[17], diagnostics: diagnosticText(view, 16, frame[17])};
-  }, preflight);
+  }, preflight, assertCurrent);
   if (report?.info.version >= dfuProfileVersion) {
     report.info.profile = await readDfuQuery(link, slipEncode([0x2d, dfuStatusType, 0, 0xc6]), escaped => {
       const frame = slipDecode(escaped);
@@ -211,12 +225,12 @@ export async function readNrfDfuInfo(link, {preflight = false} = {}) {
       // Builds without a board ID cannot qualify for accelerated writes.
       if (!view.getUint32(8, true)) return null;
       return dfuProfile(view, 4);
-    }, preflight);
+    }, preflight, assertCurrent);
   }
   return report;
 }
 
-async function readDfuQuery(link, query, parse, preflight = false) {
+async function readDfuQuery(link, query, parse, preflight = false, assertCurrent) {
   const timeout = preflight ? 150 : 500;
   const pending = [];
   const byteLimit = 256;
@@ -227,6 +241,7 @@ async function readDfuQuery(link, query, parse, preflight = false) {
     // USB can enumerate before the BLE handoff finishes. Retry a silent
     // read-only query once, never a partial reply or a startup command.
     for (let attempt = 0; attempt < 2; attempt++) {
+      assertCurrent?.();
       await link.write(query);
       const deadline = performance.now() + timeout;
       for (let remaining = timeout; remaining > 0 && budget > 0; remaining = deadline - performance.now()) {

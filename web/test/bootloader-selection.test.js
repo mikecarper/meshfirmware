@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {fileLoader, reportedLoader, selectLoader, supportsProfileQuery} from '../src/bootloader-selection.js';
+import {readUsbLoader, slipEncode} from '../src/serial.js';
+import {heltecReport, loaderSnapshot, decodedReport} from './fixtures/loader-selection.js';
+import {xiaoBootloaderSnapshot} from './fixtures/xiao-bootloader.js';
+
+test('shared USB identity needs an exact hardware ID, storage, S140 and unique verified release',()=>{
+  assert.ok(supportsProfileQuery('239a:0071'));
+  assert.ok(!supportsProfileQuery('239a:8029'));
+  for(const model of ['t096','t114']){
+    const installed=reportedLoader(decodedReport(heltecReport(model)),'239a:0071');
+    const match=selectLoader(loaderSnapshot(),installed);
+    assert.equal(match.item.bootloaderInfo.profile,'heltec_'+model);
+    assert.equal(match.assessment.status,'current');
+    assert.equal(match.item.hardware,undefined);
+    assert.equal(selectLoader(loaderSnapshot('2.4.17'),installed).assessment.offerUpdate,true);
+    assert.equal(selectLoader(loaderSnapshot('2.4.15'),installed).assessment.status,'newer');
+    assert.equal(reportedLoader(decodedReport(heltecReport(model)),'239a:0029'),null);
+    const catalog=loaderSnapshot();
+    catalog.manifest.profiles.push(catalog.manifest.profiles[0]);
+    assert.equal(selectLoader(catalog,installed),null);
+    const bad=loaderSnapshot();
+    bad.release.assets[1].digest='sha256:'+'f'.repeat(64);
+    assert.equal(selectLoader(bad,installed),null);
+  }
+});
+
+test('unsigned normal recommendation is withheld on incomplete, conflicting or non-standard reports',()=>{
+  for(const [key,index,value] of [['info',0,2],['info',1,248],['info',1,32],['info',2,0],['info',2,3],['info',2,5],
+    ['info',3,1],['info',8,3],['info',9,15],['profile',0,2],['profile',1,34],
+    ['profile',2,0],['profile',5,0],['profile',11,1],['profile',11,2],['profile',11,4]]){
+    const pair=heltecReport();pair[key][index]=value;
+    let parsed;
+    try{parsed=decodedReport(pair);}catch(e){assert.match(e.message,/Invalid DFU/);continue;}
+    assert.equal(selectLoader(loaderSnapshot(),reportedLoader(parsed)),null,[key,index,value].join(' '));
+  }
+  assert.equal(reportedLoader({info:heltecReport().info}),null);
+  assert.equal(reportedLoader({...heltecReport(),profile:new Uint8Array(11)}),null);
+});
+
+test('legacy file identity requires reviewed release, full pair, matching USB and stack, including joint Sense migration',()=>{
+  const info={model:'HT-n5262',boardId:'HT-n5262',version:'v0.11.0-OTAFIX2.4.15',softDevice:'S140 0x00B6'};
+  const match=fileLoader(info,'239a:0071');
+  assert.equal(selectLoader(loaderSnapshot(),match).item.bootloaderInfo.profile,'heltec_t114');
+  assert.equal(fileLoader(info,'239a:0029'),null);
+  assert.equal(fileLoader({...info,version:'R_0x02040FFF'},'239a:0071'),null);
+  assert.equal(fileLoader({...info,model:'HT-n5262G'},'239a:0071'),null);
+  assert.equal(fileLoader({...info,model:'Heltec MeshTower V2'},'239a:0071').id,'heltec_mesh_tower_v2_sdcard');
+  assert.equal(fileLoader({...info,model:'RAK4631',boardId:'4631A',version:'BL_0x02040FFF'},'239a:0029').id,'wiscore_rak4631_auto');
+  const sense=fileLoader({...info,model:'Seeed XIAO nRF52840',boardId:'nRF52840-SeeedXiaoSense-v1',softDevice:'S140 0x0123'},'2886:0045');
+  const catalog=xiaoBootloaderSnapshot();
+  assert.equal(selectLoader(catalog,sense),null);
+  catalog.manifest.profiles.pop();
+  catalog.manifest.profiles[0].meshcoreHardware.push('Xiao_nrf52_Sense');
+  assert.equal(selectLoader(catalog,sense).item.bootloaderInfo.profile,'xiao_nrf52840_ble');
+});
+
+function dfuPort(replies){
+  let rx;
+  return {writes:[],closed:false,async open({baudRate}){assert.equal(baudRate,115200);},async setSignals(){},
+    readable:new ReadableStream({start(controller){rx=controller;}}),
+    get writable(){return new WritableStream({write:bytes=>{
+      this.writes.push([...bytes]);const reply=replies.shift();rx.enqueue(reply.slice(0,5));rx.enqueue(reply.slice(5));
+    }});},async close(){this.closed=true;}};
+}
+test('USB reader sends only two read-only queries, handles fragmented SLIP and closes the port',async()=>{
+  const pair=heltecReport();pair.profile[8]=3;pair.profile[9]=192;pair.profile[10]=4;
+  const profile=slipEncode([81,205,0,226,...pair.profile]);
+  const info=slipEncode([80,141,1,34,...pair.info,1,...Array(11).fill(0)]);
+  const port=dfuPort([info,profile]);
+  assert.deepEqual((await readUsbLoader(port,()=>{})).info,decodedReport(pair).info);
+  assert.deepEqual(port.writes,[[192,44,13,0,199,192],[192,45,13,0,198,192]]);
+  assert.ok(port.closed);
+  const malformed=dfuPort([slipEncode([81,205,0,226,1,2])]);
+  assert.equal(await readUsbLoader(malformed,()=>{}),null);
+  assert.equal(malformed.writes.length,1);
+  assert.ok(malformed.closed);
+  const changed=dfuPort([info]);
+  await assert.rejects(readUsbLoader(changed,()=>{if(changed.writes.length)throw Error('port changed');}),/port changed/);
+  assert.equal(changed.writes.length,1);
+  assert.ok(changed.closed);
+});

@@ -98,8 +98,12 @@ class SecureDfuLink {
     }
   }
 
-  async open({ diagnosticsOnly = false } = {}) {
+  async open({ diagnosticsOnly = false, discoveredService } = {}) {
     this.device.addEventListener('gattserverdisconnected', this.onDisconnect);
+    if (diagnosticsOnly && discoveredService) {
+      this.opened = true;
+      return this.openControl(discoveredService,true);
+    }
     const server = await this.bounded(async () => {
       const connected = await this.device.gatt.connect();
       if (this.closed) { connected.disconnect(); throw new Error('Bluetooth connection timed out.'); }
@@ -115,6 +119,10 @@ class SecureDfuLink {
       if (error?.name !== 'NotFoundError') throw error;
       throw new Error('Secure DFU service not found. Wait for the bootloader and select it again. For Legacy DFU, use the Nordic DFU app.', { cause: error });
     }
+    return this.openControl(service,diagnosticsOnly);
+  }
+
+  async openControl(service,diagnosticsOnly) {
     this.control = await this.bounded(() => service.getCharacteristic(controlUuid));
     this.writeControl = (this.control.writeValueWithResponse || this.control.writeValue)?.bind(this.control);
     if (!diagnosticsOnly) {
@@ -248,10 +256,10 @@ async function readRecoveryInfo(link) {
   return info;
 }
 
-export async function readDfuRecovery(device) {
+export async function readDfuRecovery(device, discoveredService) {
   const link = new SecureDfuLink(device);
   try {
-    await link.open({ diagnosticsOnly: true });
+    await link.open({ diagnosticsOnly: true, discoveredService });
     const status = await readStatus(link);
     if (!status) return {diagnostics: 'This bootloader does not support Bluetooth diagnostics.'};
     let diagnostics = 'No DFU failure recorded.';

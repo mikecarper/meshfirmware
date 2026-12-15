@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { chooseBluetoothRadio, RadioBluetoothLink } from '../src/radio-bluetooth.js';
 import { detectMeshCoreCompanion, MeshCore, publicFromPrivate, verifyBackup } from '../src/meshcore.js';
 import { detectMeshtasticBluetooth } from '../src/meshtastic.js';
+import {readDfuRecovery} from '../src/secure-ble-dfu.js';
+import {heltecReport,decodedReport} from './fixtures/loader-selection.js';
 
 const meshCore = ['6e400001-b5a3-f393-e0a9-e50e24dcca9e', '6e400002-b5a3-f393-e0a9-e50e24dcca9e', '6e400003-b5a3-f393-e0a9-e50e24dcca9e'];
 const meshtastic = ['6ba1b218-15a8-461f-9fa8-5dcae273eafd', 'f75c76d2-129e-4dad-a1dd-7866124401e7', '2c55e69e-4993-11ed-b878-0242ac120002'];
@@ -119,6 +121,39 @@ test('chooser includes both radio services and grants both for a MeshCore name m
     assert.deepEqual(options.optionalServices,[meshCore[0],meshtastic[0],secureDfuService]);
     return device;
   }}),device);
+});
+
+test('automatic discovery includes Secure DFU but prefers Companion on a running radio',async()=>{
+  await chooseBluetoothRadio({async requestDevice(options){
+    assert.ok(options.filters.some(entry=>entry.services?.includes(secureDfuService)));
+  }},{includeDfu:true});
+  const radio=peripheral(meshCore,{extraServices:[{uuid:secureDfuService}]});
+  const link=new RadioBluetoothLink(radio.device,null,{includeDfu:true});
+  await link.open();assert.equal(link.protocol,'meshcore');assert.deepEqual(radio.writes,[]);link.close();
+});
+
+test('automatic Bluetooth DFU detection reads status before a profile and releases GATT on rejection',async()=>{
+  for(const accept of [true,false]){
+    const report=heltecReport(),writes=[],device=new EventTarget(),control=new EventTarget();
+    control.startNotifications=async()=>{};
+    control.writeValueWithResponse=async bytes=>{
+      writes.push([...bytes]);
+      const body=bytes[0]===0xd0?[1,0,0,0]:bytes[0]===0xd4?report.profile:report.info;
+      control.value=view(Uint8Array.of(0x60,bytes[0],accept?1:3,...body));
+      control.dispatchEvent(new Event('characteristicvaluechanged'));
+    };
+    const service={uuid:secureDfuService,async getCharacteristic(uuid){assert.match(uuid,/^8ec90001-/);return control;}};
+    device.gatt={async connect(){this.connected=true;return this;},async getPrimaryServices(){return [service];},
+      disconnect(){this.connected=false;device.dispatchEvent(new Event('gattserverdisconnected'));}};
+    const link=new RadioBluetoothLink(device,null,{includeDfu:true});
+    await link.open();assert.equal(link.protocol,'dfu');
+    if(accept){
+      const result=await readDfuRecovery(device,link.dfuService);
+      assert.deepEqual(result.info,decodedReport(report).info);
+    }else await assert.rejects(readDfuRecovery(device,link.dfuService),/rejected/);
+    assert.deepEqual(writes,accept?[[0xd0],[0xd2],[0xd4]]:[[0xd0]]);
+    assert.equal(device.gatt.connected,false);
+  }
 });
 
 test('only a supported Secure DFU application characteristic requests the bootloader',async()=>{

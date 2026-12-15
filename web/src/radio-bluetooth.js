@@ -13,9 +13,10 @@ const secureDfuService = '0000fe59-0000-1000-8000-00805f9b34fb';
 const buttonlessDfu = ['8ec90004-f315-4f60-9fb8-838830daea50', '8ec90003-f315-4f60-9fb8-838830daea50'];
 const latestLink = new WeakMap();
 
-export function chooseBluetoothRadio(bluetooth) {
+export function chooseBluetoothRadio(bluetooth,{includeDfu=false}={}) {
+  const allowed=includeDfu?[...services,secureDfuService]:services;
   return bluetooth.requestDevice({
-    filters: [...services.map(service => ({ services: [service] })), { namePrefix: 'MeshCore' }],
+    filters: [...allowed.map(service => ({ services: [service] })), { namePrefix: 'MeshCore' }],
     optionalServices: [...services, secureDfuService],
   });
 }
@@ -41,7 +42,7 @@ async function bounded(promise, milliseconds, message, {signal,hasDisconnected}=
   }
 }
 
-async function applicationServices(server,preferCompanion,assertConnected) {
+async function applicationServices(server,preferCompanion,assertConnected,includeDfu) {
   if(preferCompanion&&server.getPrimaryService){
     const service=await server.getPrimaryService(meshCore.service).catch(()=>null);
     assertConnected();
@@ -55,18 +56,26 @@ async function applicationServices(server,preferCompanion,assertConnected) {
     const uuid = service.uuid?.toLowerCase();
     return services.includes(uuid) ? [{ uuid, service }] : [];
   });
-  if (matches.length || !server.getPrimaryService) return matches;
-  for (const uuid of services) {
+  if (matches.length) return matches;
+  for (const uuid of server.getPrimaryService ? services : []) {
     const service = await server.getPrimaryService(uuid).catch(() => null);
     assertConnected();
     if (service && (!service.uuid || service.uuid.toLowerCase() === uuid)) matches.push({ uuid, service });
+  }
+  // A running Companion may advertise buttonless DFU. Only inspect a DFU
+  // service when neither application protocol is present.
+  if (!matches.length && includeDfu) {
+    for (const service of available || []) {
+      if (service.uuid?.toLowerCase()===secureDfuService) matches.push({uuid:secureDfuService,service});
+    }
   }
   return matches;
 }
 
 export class RadioBluetoothLink {
-  constructor(device, onDisconnect, {preferCompanion=false,onDiscover=()=>{}}={}) {
+  constructor(device, onDisconnect, {preferCompanion=false,onDiscover=()=>{},includeDfu=false}={}) {
     this.device = device;
+    this.includeDfu=includeDfu;
     this.onDisconnect = onDisconnect;
     this.preferCompanion=preferCompanion;
     this.onDiscover=onDiscover;
@@ -113,7 +122,7 @@ export class RadioBluetoothLink {
     this.assertConnected();
     this.gattOpened=true;
     this.onDiscover();
-    const available = await bounded(applicationServices(server,this.preferCompanion,()=>this.assertConnected()),
+    const available = await bounded(applicationServices(server,this.preferCompanion,()=>this.assertConnected(),this.includeDfu),
       9000,'Timed out looking for the radio’s Bluetooth service.',{signal:this.lifecycle.signal});
     this.assertConnected();
     if (available.length !== 1) {
@@ -123,6 +132,11 @@ export class RadioBluetoothLink {
       throw Object.assign(new Error(message), { code: 'BLUETOOTH_APPLICATION_SERVICE' });
     }
     const [{ uuid, service }] = available;
+    if(uuid===secureDfuService){
+      this.protocol='dfu';
+      this.dfuService=service;
+      return;
+    }
     this.protocol = uuid === meshCore.service ? 'meshcore' : 'meshtastic';
     const profile = this.protocol === 'meshcore' ? meshCore : meshtastic;
     this.assertConnected();

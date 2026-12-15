@@ -11,7 +11,7 @@ const stacks = new Map([
   ['7.3.0', {fwid: 0x123, base: 0x27000}],
 ]);
 
-function profileId(name) {
+export function profileId(name) {
   return name === 'wiscore_rak3401' ? 0x3401 : crc32(new TextEncoder().encode(name));
 }
 

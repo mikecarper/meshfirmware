@@ -24,7 +24,7 @@ export function recoveryInfo(view, offset) {
     methods.join(', '), flags & 128 && 'Signed updates only',
     idle && capacity + ' bytes maximum application size',
   ].filter(Boolean).join(' · ');
-  return {available, text, version, idle, low, capacity, serial:Boolean(flags & 32), bootLoop:Boolean(state & 2), signed:Boolean(flags & 128)};
+  return {available, text, version, idle, low, capacity, serial:Boolean(flags & 32), secureBle:Boolean(flags & 16), bootLoop:Boolean(state & 2), signed:Boolean(flags & 128)};
 }
 
 // Compare the installed build, never use a profile as proof of physical identity.

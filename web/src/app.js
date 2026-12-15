@@ -2,7 +2,7 @@ import './style.css';
 import { sameDfuProfile } from './dfu-recovery.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
-import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo } from './serial.js';
+import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo, readUsbLoader } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
@@ -21,6 +21,7 @@ import { addWadameshFiles, wadameshFilesZip, wadameshSettingsImport } from './wa
 import { detectApplication } from './application-detection.js';
 import { detectMeshtasticBoard } from './meshtastic-boards.js';
 import { parseBootloaderInfo, detectBootloaderBoard } from './bootloader-info.js';
+import { fileLoader, reportedLoader, selectLoader, supportsProfileQuery } from './bootloader-selection.js';
 import { chooseBootloaderInfoFile } from './bootloader-info-file.js';
 import { exportNativeBackup } from './backup-native.js';
 import { backupCoverage } from './backup-coverage.js';
@@ -123,6 +124,7 @@ state.rippleBackup=null;
 state.wadameshBackup=null;
 state.bootloaderInfo=null;state.nrfSoftDeviceInfo=null;state.applicationProbeFailed=false;
 state.bootloaderCatalog=null;
+state.loaderDetection=null;
 state.catalogScope='';
 state.transportModePort=null;
 state.selectionLink=null;state.selectionCopyGeneration=0;state.selectionCopyPending=null;state.selectionCopyTimer=null;
@@ -724,6 +726,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(state.verification)message=state.port?'Verify startup on the same radio.':'To verify startup, choose the same radio\'s application USB port.';
   else if(state.plan?.written)message='Transfer finished. Reset the radio to start the new firmware.';
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message='Keep USB connected and choose the same radio\'s new USB port.';
+  else if(!$('detected-loader-action').hidden)message='Check the detected bootloader before choosing an update.';
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
   else if(!state.port&&selectedWifiCompanionItem()&&wifiCompanionReady())message='Your settings backup downloads before Wi-Fi starts.';
   else if(state.wirelessDraft?.component==='bootloader')message='Reconnect to check the bootloader version.';
@@ -1059,7 +1062,8 @@ function controls() {
   $('verify-app').disabled ||= (!state.verification&&!canVerifyWadameshProfile())||!!state.esp||!!state.plan?.written||$('already-bootloader').checked||dfuIds.has(portId(state.port))||!!state.migration||!!state.recovery||!!state.espRecovery;
   $('verify-app').hidden=!state.verification&&!canVerifyWadameshProfile();
   $('fetch-firmware').disabled ||= !$('artifact').value;
-  const board=bootloaderItem(),keyTemplate=board?.bootloaderInfo?.keyTemplate,bootloaderAllowed=showBootloaderTools(board);
+  updateDetectedLoader();
+  const board=bootloaderItem(),keyTemplate=board?.bootloaderInfo?.keyTemplate,bootloaderAllowed=showBootloaderTools(standardBootloaderItem());
   const bootloaderSource=$('bootloader-source'),bootloaderReady=bootloaderAllowed&&!!bootloaderSource.value;
   bootloaderSource.disabled ||= !bootloaderReady;
   $('load-bootloader').disabled ||= !bootloaderReady;
@@ -1926,10 +1930,11 @@ function bluetoothConnectionProgress(message){
   $('bluetooth-status').textContent=message;
   $('bluetooth-radio').hidden=false;
 }
-async function identifyBluetoothRadio(selected){
+async function identifyBluetoothRadio(selected,includeDfu=false){
   for(let attempt=0;attempt<2;attempt++){
     let stage='connecting';
     const link=new RadioBluetoothLink(selected,()=>{if(state.bluetooth?.link===link)bluetoothStatus(state.bluetooth);},{
+      includeDfu,
       preferCompanion:appleMobile&&/^MeshCore\b/i.test(selected.name||''),
       onDiscover:()=>{
         stage='finding the service';
@@ -1938,6 +1943,7 @@ async function identifyBluetoothRadio(selected){
     });
     try{
       await link.open();
+      if(includeDfu && link.protocol==='dfu')return {link};
       stage='reading the radio identity';
       bluetoothConnectionProgress('Reading the radio’s identity and firmware version over Bluetooth…');
       const device=link.protocol==='meshtastic'?await detectMeshtasticBluetooth(link):await detectMeshCoreCompanion(link,{timeoutMs:7000});
@@ -1959,7 +1965,8 @@ async function connectBluetoothRadio({verification=false}={}){
   if(continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)fail('Finish the pending USB operation before connecting a Bluetooth radio.');
   if(!navigator.bluetooth?.requestDevice)fail('Use Bluefy on iPhone or iPad, or a browser with Web Bluetooth on your computer.');
   let selected;
-  try{selected=await chooseBluetoothRadio(navigator.bluetooth);}
+  const includeDfu=!verification&&$('auto-detect-board').checked&&!state.port&&!state.pkg&&!state.bootloaderBackup&&!state.wirelessDraft&&!state.plan;
+  try{selected=await chooseBluetoothRadio(navigator.bluetooth,{includeDfu});}
   catch(error){
     const pickerClosed=error?.name==='NotFoundError'||error?.name==='AbortError';
     // Bluefy can reject with just a numeric code when its picker closes.
@@ -1972,13 +1979,26 @@ async function connectBluetoothRadio({verification=false}={}){
   }
   clearBluetoothRecovery();
   clearDfuPreset();
+  if(state.loaderDetection?.source==='Bluetooth')state.loaderDetection=null;
   if(previous?.link.connected)previous.link.close();
   notice('');
   bluetoothConnectionProgress('Connecting over Bluetooth. Enter the radio PIN if prompted.');
   let link;
   try{
     let device;
-    ({link,device}=await identifyBluetoothRadio(selected));
+    const generation=state.generation;
+    ({link,device}=await identifyBluetoothRadio(selected,includeDfu));
+    if(link.protocol==='dfu'){
+      bluetoothConnectionProgress('Reading the installed Bluetooth bootloader…');
+      const report=await readDfuRecovery(selected,link.dfuService);
+      link.close();
+      if(!includeDfu||state.port||state.generation!==generation)fail('The selected device changed. Connect again.');
+      state.bluetooth=null;
+      rememberLoader('Bluetooth',reportedLoader(report));
+      $('bluetooth-status').textContent='Bluetooth DFU read complete. Disconnected from the radio.';
+      notice('Check the installed bootloader below. No firmware was written.');
+      return;
+    }
     const loader=verification&&state.wirelessDraft?.component==='bootloader'?state.wirelessDraft:null;
     if(loader&&(device.role!=='companion'||loader.publicKey!==device.publicKey||loader.model!==device.model))
       fail('Choose the same radio to verify its bootloader.');
@@ -2010,6 +2030,10 @@ async function connectBluetoothRadio({verification=false}={}){
   }catch(error){
     link?.close();
     if(link&&state.bluetooth?.link===link)state.bluetooth=previous;
+    if(link?.protocol==='dfu'){
+      $('bluetooth-status').textContent='Could not read the Bluetooth bootloader. Choose hardware manually or try USB.';
+      notice($('bluetooth-status').textContent);return;
+    }
     if(previous)bluetoothStatus(previous);
     else $('bluetooth-status').textContent=error.code==='BLUETOOTH_DISCONNECTED'
       ?'The radio disconnected before it could be identified. Reconnect to the running radio and enter its PIN if prompted.'
@@ -2651,6 +2675,7 @@ async function readSelectedBootloaderInfo(){
   }
   let info;try{info=parseBootloaderInfo(file.text);}catch(error){clearBootloaderInfoEvidence();state.device=null;state.detectedHardware=null;state.boardDetected=false;state.applicationProbeFailed=true;delete state.manualSelections.hardware;resetAutomaticBoardSelection('The bootloader file was invalid. No previous automatic board choice was retained.');throw error;}
   const result=detectBootloaderBoard({items:state.items,info,usbInfo:port.getInfo()});
+  const direct=state.loaderDetection?.source==='USB'?state.loaderDetection:null;
   clearBackupJson();state.backup=null;state.backupApproved=null;state.knownApplicationPort=null;state.autoVerifyAttempt=null;invalidateFirmwareSelection();
   delete state.manualSelections.hardware;
   if(info.softDevice&&info.softDevice!=='not found')state.nrfSoftDeviceInfo=Object.freeze({port,softDevice:info.softDevice});else state.nrfSoftDeviceInfo=null;
@@ -2658,6 +2683,14 @@ async function readSelectedBootloaderInfo(){
   state.boardDetected=true;state.applicationProbeFailed=false;
   $('device-name').textContent=state.device.name;$('device-meta').textContent=`Read from INFO_UF2.TXT${info.version?' · bootloader '+info.version:''} · USB device identity and mode are not verified`;
   selectDetectedBoard();notice(result.hardware?`Read INFO_UF2.TXT and selected ${result.hardware}. ${bootloaderInfoWarning}`:result.reason+' '+bootloaderInfoWarning);
+  if($('auto-detect-board').checked&&dfuIds.has(portId(port))){
+    const fileIdentity=fileLoader(info,portId(port));
+    if(direct){
+      const live=direct.installed;
+      const agrees=live&&fileIdentity&&['id','version','fwid'].every(key=>live[key]===fileIdentity[key]);
+      rememberLoader('USB',agrees?live:null);
+    }else if(fileIdentity)rememberLoader('INFO_UF2.TXT',fileIdentity);
+  }
 }
 async function readApplication(link,{verification=null,reportOnly=false,expectedCompanionKey=null}={}) {
   const port=state.port,generation=state.generation,assertCurrent=()=>{
@@ -2865,8 +2898,24 @@ async function detectSelectedBoard() {
   const preserveInstallMode=installModeLocked()||continuingDeviceFlow();
   if(dfuIds.has(portId(state.port))||$('already-bootloader').checked){
     state.applicationProbeFailed=false;
+    state.loaderDetection=null;
     selectDetectedBoard();matchInstalledRecovery($('installed-identity').value.trim());
-    notice(catalogArchitecture()==='nrf52'?'nRF52 DFU mode detected without sending commands. Choose the exact Hardware below; legacy serial DFU does not report a board name, and no mounted drive is needed.':'Bootloader hints checked without sending DFU or application commands. Choose the exact Hardware below; a mounted drive is not required.');return;
+    const usb=portId(state.port);
+    if($('auto-detect-board').checked&&supportsProfileQuery(usb)&&!preserveInstallMode&&!state.pkg&&!state.plan&&!state.backupApplicationRequest&&!state.nrfPrepareResume&&!state.bootloaderBackup){
+      const port=state.port,generation=state.generation;
+      const assertCurrent=()=>{
+        if(port!==state.port||generation!==state.generation||portId(port)!==usb)fail('USB device changed during bootloader detection. Select the device again.');
+      };
+      notice('Checking the installed OTAFIX bootloader over USB…');
+      let report;
+      try{report=await readUsbLoader(port,assertCurrent);}catch{/* An optional query can fail on older loaders. */}
+      assertCurrent();
+      if(report){
+        rememberLoader('USB',reportedLoader(report,usb));
+        notice('USB DFU detected. Choose the physical hardware separately for application firmware.');return;
+      }
+    }
+    notice(catalogArchitecture()==='nrf52'?'nRF52 DFU mode detected. Choose the exact Hardware below or read INFO_UF2.TXT if available. No firmware was written.':'Bootloader hints checked without sending DFU or application commands. Choose the exact Hardware below.');return;
   }
   const port=state.port,generation=state.generation;clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.device=null;state.boardDetected=false;state.backupApproved=null;
   notice('Reading the node’s USB identity. Keep the radio connected. No reset or firmware write is sent.');
@@ -4266,9 +4315,13 @@ function invalidateFirmwareSelection() {
   for(const id of ['expert-fields','archive-picker'])$(id).hidden=true;
   $('erase-source').replaceChildren();
 }
-async function clearFirmwareSelection() {
+async function clearFirmwareSelection({catalogChange=false}={}) {
+  // Browsing builds invalidates a prepared image but does not reconnect
+  // the device. Keep a live report so a different target can veto the ZIP.
+  const loader=catalogChange?currentLoader():null;
   state.dfuPreset = null;
   invalidateFirmwareSelection();
+  if(loader)loader.generation=state.generation;
   await closeEsp();
 }
 function customInstallModeSyncAllowed(){return !installModeLocked()&&!continuingDeviceFlow()&&!state.flashProgress;}
@@ -4802,11 +4855,80 @@ function updateArtifactRelease(){
   $('artifact-release').hidden=!version;
   $('artifact-release-version').textContent=version||'';
 }
-function updateDownload() {
-  const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=bootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
-  updateArtifactRelease();
+function rememberLoader(source,installed){
+  state.loaderDetection={source,installed,port:state.port,generation:state.generation};
+}
+function currentLoader(){
+  const d=state.loaderDetection;
+  if(!d||!$('auto-detect-board').checked||d.port!==state.port||d.generation!==state.generation||
+    continuingDeviceFlow()||state.plan||state.pkg||state.bootloaderBackup)return null;
+  if(d.catalog!==state.bootloaderCatalog){
+    d.catalog=state.bootloaderCatalog;
+    d.selection=selectLoader(d.catalog,d.installed,state.recoveryCatalog);
+  }
+  return d;
+}
+function standardBootloaderItem(){
+  const d=currentLoader(),manual=bootloaderItem();
+  if(!d||d.source==='Bluetooth')return manual;
+  const choice=d.selection;
+  if(!choice||choice.assessment.status==='newer')return null;
+  if(!$('hardware').value&&!$('artifact').value)return choice.item;
+  // A selected application can veto the recommendation, never disambiguate it.
+  return manual?.bootloaderInfo?.url===choice.item.bootloaderInfo.url?manual:null;
+}
+function updateDetectedLoader(){
+  const d=currentLoader(),panel=$('detected-loader'),button=$('detected-loader-action');
+  if(!d&&state.loaderDetection)state.loaderDetection=null;
+  if(d||!panel.hidden)updateBootloaderSource();
+  panel.hidden=!d;
+  button.hidden=true;
+  if(!d)return;
+  const status=$('detected-loader-status'),help=$('detected-loader-help');
+  const ble=d.source==='Bluetooth';
+  help.textContent='Confirm the physical board. Several models can share a bootloader.';
+  if(!d.selection){
+    status.textContent=d.source+' · No matching standard bootloader could be verified.';
+    help.textContent='Check your board. For manual selection, turn off Automatic setup under Connection & automatic setup.';
+    return;
+  }
+  const {item,assessment}=d.selection,info=item.bootloaderInfo;
+  const title=d.source+' · '+info.label+' · OTAFIX '+d.installed.version;
+  const reference=(info.cached?'last verified':'stable')+' '+info.version;
+  if(assessment.status==='newer'){
+    status.textContent=title+' is newer than '+reference+'. No downgrade suggested.';return;
+  }
+  if(($('hardware').value||$('artifact').value)&&bootloaderItem()?.bootloaderInfo?.url!==info.url){
+    status.textContent=title+'. The selected firmware does not confirm this profile. Check the hardware or clear the selection.';return;
+  }
+  if(assessment.status==='current'){
+    status.textContent=title+(info.cached?' matches the last verified release.':' is up to date.');return;
+  }
+  status.textContent=title+' · Update available to '+reference+'.';
+  if(!ble&&!showBootloaderTools(item))return;
+  button.hidden=false;
+  button.textContent=ble?'Download USB bootloader ZIP':'Load bootloader update';
+  help.textContent='Confirm the physical board and back up settings first. After the USB bootloader update, reinstall the application.';
+}
+$('detected-loader-action').onclick=()=>operation(async()=>{
+  const d=currentLoader();
+  if(!d?.selection?.assessment.offerUpdate||$('detected-loader-action').hidden)fail('Detect the installed bootloader again.');
+  if(d.source!=='Bluetooth')return loadBootloaderFirmware();
+  const info=d.selection.item.bootloaderInfo;
+  const bytes=await boundedFetch(info.url,{expectedSha256:info.sha256});
+  if(currentLoader()!==d||d.selection.item.bootloaderInfo!==info||bytes.length!==info.size)fail('Bootloader selection or ZIP changed. Detect again.');
+  download(new URL(info.url).pathname.split('/').pop(),bytes,'application/zip');
+  notice('Verified bootloader ZIP downloaded for USB DFU. No firmware was written.');
+});
+function updateBootloaderSource() {
+  const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=standardBootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
   $('bootloader-source').replaceChildren(...urls.map(url=>new Option(`${info?(info.cached?'Last verified ':'')+'OTAFIX '+info.version+' · ':''}${new URL(url).pathname.split('/').pop()}`,url)));
   $('bootloader-detail').textContent=info?`${info.cached?'Latest release could not be checked; using our last verified stable':'Our stable'} OTAFIX ${info.version} · ${info.profile}. SHA-256 is checked before loading. ${info.profile.startsWith('xiao_nrf52840_ble')?'This matches the installed bootloader, not proof of the physical module. Confirm the board and same device. ':''}${bootloaderReinstallWarning}`:item?.hardware==='Seeed Studio Xiao nRF52 WIO'?'XIAO and Sense share an application; read the running repeater or matching DFU INFO_UF2.TXT to identify the installed loader. Confirm the physical board. Application updates remain available.':item?.bootloaderUnavailable||'Select exact hardware or a firmware artifact for its board-specific bootloader recommendation; conflicting profiles require an explicit artifact.';
+}
+function updateDownload() {
+  updateArtifactRelease();
+  updateBootloaderSource();
+  const item = $('artifact').value?state.items[Number($('artifact').value)]:null;
   if(item){
     $('download-firmware').href=item.url;$('download-firmware').removeAttribute('aria-disabled');
     $('catalog-detail').textContent=[firmwareDowngradeWarning(null,item),item.subtitle,item.notice,item.bootloaderUnavailable].filter(Boolean).join('\n');
@@ -5014,7 +5136,7 @@ $('show-all-esp').onchange=()=>operation(async()=>{
   await clearFirmwareSelection();filterCatalog();updateFirmwareSelectionSummary();
 });
 $('inspect-esp-chip').onclick=()=>operation(inspectSelectedEspChip);
-$('auto-detect-board').onchange=()=>operation(async()=>{state.manualSelections={};if($('auto-detect-board').checked&&state.port)await detectSelectedBoard();else updateFirmwareSelectionSummary();});
+$('auto-detect-board').onchange=()=>operation(async()=>{state.manualSelections={};state.loaderDetection=null;if($('auto-detect-board').checked&&state.port)await detectSelectedBoard();else updateFirmwareSelectionSummary();});
 for (const id of ['expert-offset','migration-package','usb-set','erase-source','erase-file']) $(id).onchange = () => operation(async()=>{await closeEsp();state.generation++;});
 $('expected-sha').onchange = () => operation(async () => { state.automaticSha=null;state.automaticShaName=null;await closeEsp(); state.generation++; if (state.pkg && $('expected-sha').value.trim() && $('expected-sha').value.trim().toLowerCase() !== state.pkg.sha256) fail('SHA-256 mismatch. Flash plan invalidated.'); });
 $('skip-backup').onchange=()=>operation(async()=>{
@@ -5028,7 +5150,7 @@ $('fetch-custom').onclick = () => operation(async () => { const allowModeSync=cu
 $('show-older-builds').onchange=()=>operation(async()=>{
   filterCatalog('version',{preserveArtifact:true});updateFirmwareSelectionSummary();
 });
-$('artifact').onchange = () => operation(async()=>{await clearFirmwareSelection();updateDownload();updateFirmwareSelectionSummary();controls();});
+$('artifact').onchange = () => operation(async()=>{await clearFirmwareSelection({catalogChange:true});updateDownload();updateFirmwareSelectionSummary();controls();});
 $('radio-defaults-load').onclick=()=>operation(inspectSelectedRadioDefaults);
 $('radio-defaults-apply').onclick=()=>operation(applyRadioDefaults);
 $('radio-preset').onchange=chooseRadioPreset;
@@ -5036,7 +5158,7 @@ $('radio-defaults-download').onclick=()=>operation(async()=>{const draft=state.r
 for(const id of ['radio-defaults-enabled',...radioDefaultsFields,'media-mesh-preset','media-mesh-cross',...mediaMeshFields]){const edited=()=>{if(id==='media-mesh-preset')selectMediaMesh('media-mesh-preset','media-mesh-cross');if(radioDefaultsFields.includes(id))$('radio-preset').value='custom';editRadioDefaults();};$(id).onchange=edited;$(id).oninput=edited;}
 $('bootloader-source').onchange=controls;
 async function loadBootloaderFirmware(){
-  const url=$('bootloader-source').value,source=bootloaderItem(),item=source?{...source,bootloader:[...(source.bootloader||[])],...(source.bootloaderInfo?{bootloaderInfo:{...source.bootloaderInfo}}:{})}:null,info=item?.bootloaderInfo;
+  const url=$('bootloader-source').value,source=standardBootloaderItem(),item=source?{...source,bootloader:[...(source.bootloader||[])],...(source.bootloaderInfo?{bootloaderInfo:{...source.bootloaderInfo}}:{})}:null,info=item?.bootloaderInfo;
   if(!showBootloaderTools(item))fail('Choose exact hardware with a verified bootloader for this firmware role.');
   const port=state.port,device=state.device;
   const selection=['provider','hardware','role','artifact'].map(id=>$(id).value);
@@ -5304,7 +5426,7 @@ $('load-recovery').onclick=()=>operation(async()=>{
   notice(`Verified OTAFIX ${catalog.version} R_${id} ZIP loaded for installed identity ${loaded.profile.installedIdentity}. No device commands were sent. ${recoveryWarning}`);
 });
 for (const id of ['project','provider','hardware','role','version']) $(id).onchange = () => operation(async()=>{
-  await clearFirmwareSelection();state.manualSelections[id]=$(id).value;
+  await clearFirmwareSelection({catalogChange:true});state.manualSelections[id]=$(id).value;
   if(id==='hardware'&&currentApplicationEvidence()&&!rememberPagerVariant({storage:localStorage,device:state.device,hardware:$(id).value,items:state.items}))forgetPagerVariant({storage:localStorage,device:state.device});
   if(id==='project'||id==='provider'){for(const next of ['hardware','role','version'])delete state.manualSelections[next];}
   else if(id==='hardware')delete state.manualSelections.role;
@@ -7211,6 +7333,7 @@ getCatalog().then(async catalog => {
   else if(state.recoveryDetectionRequested&&!state.recoveryManual&&!state.migration&&!state.recovery&&!state.espRecovery&&(state.port||$('installed-identity').value.trim()))matchInstalledRecovery($('installed-identity').value.trim());
   await preparedWirelessReady;
   restoreWirelessCatalogSelection();
+  if(state.loaderDetection)controls();
 }).catch(error=>{$('artifact').replaceChildren(new Option('Catalog unavailable · choose local firmware',''));$('catalog-status').textContent=error.message;controls();});
 subscribeIpLocation(location => {
   presetIpLocation = location;

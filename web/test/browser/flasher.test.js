@@ -10,6 +10,7 @@ import {BOOTLOADER_REPOSITORY} from '../../src/bootloader-catalog.js';
 import {nrfPackage} from '../../src/firmware.js';
 import {publicFromPrivate,sealBackup} from '../../src/meshcore.js';
 import {legacyZip,trackerBootloader} from '../fixtures/legacy-dfu.js';
+import {heltecReport, loaderSnapshot} from '../fixtures/loader-selection.js';
 
 const dist = new URL('../../dist/', import.meta.url);
 const site = new URL('http://127.0.0.1:4173/meshfirmware/');
@@ -91,6 +92,46 @@ test('the version picker offers previews alongside the stable default', {timeout
   await versions.selectOption(preview);
   assert.equal(await versions.inputValue(),preview);
   assert.match(await page.locator('#artifact option:checked').textContent(),/preview\.2/);
+  verifyTraffic();
+});
+
+test('built flasher matches a shared USB DFU port and forgets its bootloader on disconnect',async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  await page.route('**/catalog.json',route=>route.fulfill({json:{
+    items:[],warnings:[],generatedAt:new Date().toISOString(),bootloaderCatalog:loaderSnapshot(),
+  }}));
+  const {info,profile}=heltecReport('t114');
+  await page.addInitScript(({info,profile})=>{
+    const serial=new EventTarget(),writes=[];
+    let rx;
+    const port={
+      getInfo:()=>({usbVendorId:0x239a,usbProductId:0x0071}),
+      async open({baudRate}){
+        if(baudRate!==115200)throw Error('Unexpected baud rate');
+        this.readable=new ReadableStream({start(controller){rx=controller;}});
+        this.writable=new WritableStream({write(bytes){
+          writes.push([...bytes]);
+          const reply=bytes[1]===45?[81,205,0,226,...profile]:[80,141,1,34,...info,1,...Array(11).fill(0)];
+          rx.enqueue(Uint8Array.of(192,...reply,192));
+        }});
+      },
+      async setSignals(){},async close(){},
+    };
+    serial.requestPort=async()=>port;
+    Object.defineProperty(navigator,'serial',{value:serial});
+    window.profileWrites=writes;
+    window.unplugLoader=()=>serial.dispatchEvent(Object.assign(new Event('disconnect'),{port}));
+  },{info:[...info],profile:[...profile]});
+  await visit(page);
+  await page.locator('#select-port').click();
+  await page.locator('#detected-loader-status').waitFor({timeout:5000});
+  assert.match(await page.locator('#detected-loader-status').textContent(),/Heltec T114.*up to date/);
+  assert.match(await page.locator('#bootloader-source').inputValue(),/heltec_t114_bootloader/);
+  assert.equal(await page.locator('#hardware').inputValue(),'');
+  assert.deepEqual(await page.evaluate(()=>window.profileWrites),[[192,44,13,0,199,192],[192,45,13,0,198,192]]);
+  await page.evaluate(()=>window.unplugLoader());
+  assert.ok(await page.locator('#detected-loader').isHidden());
+  assert.equal(await page.locator('#bootloader-source').inputValue(),'');
   verifyTraffic();
 });
 
@@ -326,7 +367,9 @@ for (const [mode,title] of [
       async getPrimaryServices(){throw new Error('Use the exact Companion service');},
     };
     Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async ({filters})=>{
-      if(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb'))){
+      // Connect offers running radios and DFU together. In these update
+      // scenarios the user selects the running Companion first.
+      if(!filters.some(filter=>filter.namePrefix==='MeshCore')&&filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb'))){
         // Simulate scan responses with the expected bootloader name and
         // no service list. Diagnostics without a board still use FE59.
         if ((selfUpdate || protectedPage) && !filters.some(filter=>filter.name===radio.name)) {
@@ -1408,17 +1451,19 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
   assert.ok(await menu.isHidden());
   async function connect(mask) {
     await page.evaluate(mask => Object.assign(window.dfuFixture, {mask, writes: [], closed: false}), mask);
+    const automatic=[[0xc0,0x2c,0x0d,0,0xc7,0xc0]];
+    if(mask===7)automatic.push([0xc0,0x2d,0x0d,0,0xc6,0xc0]);
     await page.locator('#select-port').click();
     if (!(await advanced.evaluate(details => details.open))) {
       await page.waitForFunction(() => document.getElementById('port-status').textContent === 'DFU port' && !document.getElementById('select-port').disabled);
-      assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), []);
+      assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), automatic);
       await advanced.locator(':scope > summary').click();
     }
-    await page.waitForFunction(() => window.dfuFixture.closed && !document.getElementById('select-port').disabled);
+    await page.waitForFunction(() => window.dfuFixture.writes.some(frame=>frame[1]===0x2b) && window.dfuFixture.closed && !document.getElementById('select-port').disabled);
     const queries = Array(mask === null ? 2 : 1).fill([0xc0, 0x2b, 0x0d, 0, 0xc8, 0xc0]);
     if (mask) queries.push([0xc0, 0x2c, 0x0d, 0, 0xc7, 0xc0]);
     if (mask === 7) queries.push([0xc0, 0x2d, 0x0d, 0, 0xc6, 0xc0]);
-    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), queries);
+    assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes), [...automatic,...queries]);
   }
   for (const mask of [1, 3, 7]) {
     await connect(mask);
@@ -1438,7 +1483,7 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
   await page.locator('#read-usb-dfu-info').click();
   await page.waitForFunction(() => !document.getElementById('select-port').disabled);
   assert.equal(await page.locator('#hardware').inputValue(), selected);
-  assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes.map(frame=>frame[1])), [0x2b,0x2c,0x2d,0x2c,0x2d]);
+  assert.deepEqual(await page.evaluate(() => window.dfuFixture.writes.map(frame=>frame[1])), [0x2c,0x2d,0x2b,0x2c,0x2d,0x2c,0x2d]);
   await page.locator('#usb-dfu-details > summary').click();
   assert.ok(await page.locator('#dfu-boot-A').isHidden());
   await page.getByRole('button', {name: 'Start saved slot B'}).click();

@@ -802,6 +802,22 @@ selections. The usual backup, device checks and flash confirmation still apply.
    boards available after an explicit nRF52 connection choice. The shared
    **Already in ROM/DFU** checkbox alone never implies nRF52.
 
+   With **Automatic setup** enabled, selecting a supported USB DFU port
+   checks for an OTAFIX profile. Standard OTAFIX 2.4.16 and later can report
+   the installed bootloader over USB or **Connect via Bluetooth** in Secure
+   DFU mode. For Bluetooth detection, start with no USB port or image selected.
+   The page shows the installed version and preselects a matching stable ZIP
+   when the profile, storage and SoftDevice agree with the verified catalog.
+   An available update can be loaded for review over USB or downloaded after
+   Bluetooth detection. Installation uses USB DFU and requires confirmation.
+   Back up settings first and reinstall the application afterward.
+
+   This identifies the installed loader. Check the physical board separately
+   when selecting application firmware. If detection fails, select hardware
+   manually. For OTAFIX 2.4.15 and 2.4.16, **Read INFO_UF2.TXT** also checks
+   the exact model, Board-ID, USB interface and SoftDevice. Signed-only,
+   recovery, busy or conflicting live reports suppress automatic selection.
+
    Legacy Adafruit serial DFU and `adafruit-nrfutil` have no read-only board-name
    query. Identification never sends START/erase or uploads an application to
    discover the board. **Hardware**, not a drive picker, is the next step when
