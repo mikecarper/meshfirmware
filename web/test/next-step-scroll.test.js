@@ -17,6 +17,19 @@ test('initial load and repeated same-action updates never pull the page',()=>{
 test('a transition waits one frame for panels to reveal, then scrolls an out-of-view action once',()=>{
   const f=fixture(),first=f.target(),next=f.target();f.scroller.update(first);assert.equal(f.scroller.update(next),true);assert.deepEqual(f.calls,[]);f.scroller.update(next);assert.equal(f.frames.size,1);f.flush();assert.deepEqual(f.calls,[{block:'center',behavior:'smooth'}]);f.scroller.update(next);f.flush();assert.equal(f.calls.length,1);
 });
+test('page buttons land at the top and dialog buttons stay centered',()=>{
+  const f=fixture(),page=Object.assign(f.target(),{tagName:'BUTTON'});
+  const modal=Object.assign(f.target(),{tagName:'BUTTON',closest:selector=>selector==='dialog'?{}:null});
+  f.scroller.update(null);
+  f.scroller.update(page);
+  assert.equal(f.scroller.pending,true);
+  f.flush();
+  assert.equal(f.scroller.pending,false);
+  f.setDialog({contains:target=>target===modal});
+  f.scroller.update(modal);
+  f.flush();
+  assert.deepEqual(f.calls,[{block:'start',behavior:'smooth'},{block:'center',behavior:'smooth'}]);
+});
 test('busy null cancels old work and permits the same action once when an operation finishes',()=>{
   const f=fixture(),first=f.target(),next=f.target();f.scroller.update(first);f.scroller.update(next);f.scroller.update(null);f.flush();assert.deepEqual(f.calls,[]);f.scroller.update(next);f.flush();assert.equal(f.calls.length,1);f.scroller.update(next);f.flush();assert.equal(f.calls.length,1);
 });

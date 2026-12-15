@@ -866,12 +866,12 @@ async function startNewRadio(){
   }catch(error){notice(error.message||String(error),true);log(`Stopped: ${error.message||error}`);}
   finally{state.busy=false;controls();}
 }
-function setNextAction(element=null){
+function setNextAction(element=null,{scroll=true}={}){
   if(state.nextActionElement){state.nextActionElement.classList.toggle('next-action',false);state.nextActionElement.removeAttribute('aria-current');}
   state.nextActionElement=element&&!element.disabled&&!element.hidden?element:null;
   if(state.nextActionElement){state.nextActionElement.classList.toggle('next-action',true);state.nextActionElement.setAttribute('aria-current','step');}
   // Console operations update the cue without pulling readers away from output.
-  nextStepScroller.update(state.nextActionElement,{initial:!nextStepScrolling});
+  nextStepScroller.update(state.nextActionElement,{initial:!nextStepScrolling||!scroll});
 }
 function nextFlasherControl(){
   if(state.busy)return state.earlyUsbBackup?.reading&&!$('flash').disabled?'flash':null;
@@ -886,6 +886,8 @@ function nextFlasherControl(){
   if(state.verification?.postFlashSettingsSummary&&state.postFlashSettingsApproval&&!state.postFlashSettingsApproval.attempted)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
   if(canStartNewRadio())return 'start-new-radio';
   if(state.verification)return !state.port||dfuIds.has(portId(state.port))||$('already-bootloader').checked?'select-port':'verify-app';
+  if($('advanced-options').open&&$('custom-bootloader-options').open&&
+      $('custom-bootloader-file').files?.length&&!$('custom-bootloader-update').disabled)return 'custom-bootloader-update';
   if(!$('wireless-update').hidden){
     if(!state.port&&bluetoothDfuHandoff())return state.wirelessDfuRequested?'update-firmware':'wireless-dfu-step';
     if(!$('wireless-restore').hidden&&$('wireless-restore').open&&!$('apply-wireless-restore').disabled)return 'apply-wireless-restore';
@@ -931,7 +933,7 @@ function nextFlasherControl(){
   if(state.pkg?.architecture!=='uf2'&&$('transport-mode').value==='auto'&&!state.connection?.mode&&!canTryConnectionFallback()&&!selectedNrfFirmware())return 'transport-mode';
   return 'flash';
 }
-function updateNextAction(){
+function updateNextAction(options){
   if(state.flashProgress){setNextAction(null);return;}
   if(state.nextDialogAction){setNextAction(state.nextDialogAction);return;}
   if(state.flashResult&&$('flash-progress-dialog').open){
@@ -941,7 +943,7 @@ function updateNextAction(){
   }
   let id=nextFlasherControl();
   if(id==='flash'&&$('flash').hidden&&!$('wireless-update').hidden&&useUsbUpdateButton())id='update-firmware';
-  setNextAction(id?$(id):null);
+  setNextAction(id?$(id):null,options);
   if(!state.nextActionElement)return;
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
@@ -1174,6 +1176,7 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
     }
   }
   finally {
+    if(outcome===chooserCancelled)nextStepScrolling=false;
     state.busy=false;controls();nextStepScrolling=previousScrolling;
     if(resumeWorkflow&&outcome!==chooserCancelled){
       const pending=state.approvalResumeRequested;state.approvalResumeRequested=null;
@@ -1851,7 +1854,7 @@ async function updateOverSecureBluetooth() {
     failureAdvice:`If ${target.deviceName} is still available, close this window and select that same bootloader again to resume. If the radio has restarted into the app, use Connect via Bluetooth to check its installed version.`});
   notice('Bluetooth transfer complete. Reconnect to the running radio to check its version.');
 }
-$('flash-secure-bluetooth').onclick = () => operation(updateOverSecureBluetooth,{scrollNextStep:false});
+$('flash-secure-bluetooth').onclick = () => operation(updateOverSecureBluetooth);
 $('save-bluetooth-update-backup').onclick=async()=>{
   const item=selectedSecureBleItem(),session=state.bluetooth;
   const backup=session?.backup;
@@ -2025,8 +2028,8 @@ async function captureBluetoothBackup({downloadFile=true}={}){
   }
   return result;
 }
-$('connect-bluetooth').onclick=()=>operation(connectBluetoothRadio,{scrollNextStep:false});
-$('backup-bluetooth').onclick=()=>operation(captureBluetoothBackup,{scrollNextStep:false});
+$('connect-bluetooth').onclick=()=>operation(connectBluetoothRadio);
+$('backup-bluetooth').onclick=()=>operation(captureBluetoothBackup);
 
 async function downloadBluetoothUpdate(){
   const item=bluetoothUpdateItem(),session=state.bluetooth;
@@ -2582,8 +2585,8 @@ function useUsbUpdateButton(){
     !state.localFirmware&&!state.pkg?.expert&&!state.pkg?.destructive&&!state.pkg?.erase&&
     !currentWifiCompanionUpdate()?.url&&!wirelessResultAvailable()&&!completedFirmwareSelection();
 }
-$('update-firmware').onclick=()=>useUsbUpdateButton()?$('flash').onclick():operation(updateFirmware,{scrollNextStep:false,resumeWorkflow:false});
-$('reconnect-wireless').onclick=()=>operation(verifyWirelessUpdate,{scrollNextStep:false,resumeWorkflow:false});
+$('update-firmware').onclick=()=>useUsbUpdateButton()?$('flash').onclick():operation(updateFirmware,{resumeWorkflow:false});
+$('reconnect-wireless').onclick=()=>operation(verifyWirelessUpdate,{resumeWorkflow:false});
 $('dismiss-wireless').onclick=()=>{
   if(state.busy)return;
   forgetWirelessUpdate();state.wifiCompanionUpdate=null;controls();
@@ -4681,7 +4684,7 @@ async function updateBluetoothBootloader(context,custom=null){
   if(!await confirm('Update the bootloader over Bluetooth?',
       `${board.hardware}\n${custom?customBootloaderLabel(custom):''}OTAFIX ${assessment.installedVersion} → ${info.version}\nOnly the bootloader will be replaced. Your settings backup will download first.`,
       'Keep the radio powered until it restarts. An interrupted installation can require hardware recovery.',
-      'BLUETOOTH BOOTLOADER',{detailLines:true,primaryAction:true}))return;
+      'BLUETOOTH BOOTLOADER',{detailLines:true,primaryAction:true}))return chooserCancelled;
   assertCurrent();
   const backup=await captureBluetoothBackup({downloadFile:false});
   assertCurrent();
@@ -4704,13 +4707,14 @@ async function updateBluetoothBootloader(context,custom=null){
     await sendBluetoothUpdate(device,packet,draft,recordBytes);
   },{completionAdvice:'Bootloader received. Keep power connected through restart, then reconnect to check the installed version.',
     failureAdvice:'Reconnect to the running radio to check its bootloader. Use USB if the bootloader cannot accept this update.'});
+  if(custom)$('custom-bootloader-file').value='';
   notice('Bootloader transfer complete. Reconnect after the radio restarts to check its version.');
 }
 $('quick-bootloader-update').onclick=()=>{
   const context=quickBootloaderContext();
   if(!context||state.busy)return;
   if(!context.session)return $('prepare-bootloader-update').onclick();
-  return operation(()=>updateBluetoothBootloader(context),{scrollNextStep:false,resumeWorkflow:false});
+  return operation(()=>updateBluetoothBootloader(context),{resumeWorkflow:false});
 };
 function updateBootloaderOffer(){
   updateBootloaderBackupPanel();
@@ -5034,9 +5038,18 @@ async function loadLocalBootloader(board,{pkg,bytes,info}){
   clearAutomaticSha();
   await loadFirmware(pkg.name,bytes,{hardware:board.hardware,architecture:'nrf52',name:pkg.name,bootloaderInfo:info},{allowModeSync:false});
   if(state.pkg?.sha256!==pkg.sha256||selectedBootloader(state.pkg)!==info)fail('The selected bootloader changed. Check the ZIP again.');
+  $('custom-bootloader-file').value='';
   notice('Custom OTAFIX '+info.version+' loaded. '+bootloaderReinstallWarning);
 }
-$('custom-bootloader-file').onchange=updateCustomBootloaderControls;
+$('custom-bootloader-file').onchange=()=>{
+  updateCustomBootloaderControls();
+  updateNextAction({scroll:!$('custom-bootloader-update').disabled});
+};
+for(const id of ['custom-bootloader-options','advanced-options']){
+  $(id).addEventListener('toggle',()=>{
+    if(state.nextActionElement===$('custom-bootloader-update')&&!$(id).open)updateNextAction({scroll:false});
+  });
+}
 $('custom-bootloader-update').onclick=()=>operation(async()=>{
   const route=customBootloaderRoute(),file=$('custom-bootloader-file').files?.[0];
   if(!route.transport)fail(route.hint);
@@ -5059,11 +5072,11 @@ $('custom-bootloader-update').onclick=()=>operation(async()=>{
     return updateBluetoothBootloader(context,custom);
   }
   if(!await confirm('Use custom OTAFIX '+version+' over USB?',board.hardware+'\n'+customBootloaderLabel(custom),
-    'Only use a ZIP from a source you trust. '+bootloaderReinstallWarning,'USE CUSTOM BOOTLOADER',{detailLines:true,primaryAction:true}))return;
+    'Only use a ZIP from a source you trust. '+bootloaderReinstallWarning,'USE CUSTOM BOOTLOADER',{detailLines:true,primaryAction:true}))return chooserCancelled;
   assertCurrent();
   if(route.backup)return prepareUsbBootloaderUpdate(custom);
   await loadLocalBootloader(board,custom);
-},{scrollNextStep:false});
+});
 async function updateDfuKeyStatus() {
   const record = await savedDfuKey();
   $('dfu-key-status').textContent = record
@@ -6154,7 +6167,8 @@ function updateDualBootControls() {
   }
   if (idle && !state.busy && !probe && $('advanced-options').open) {
     // Render first. Serial access shares the lock used for flashing and verification.
-    Promise.resolve().then(() => operation(discoverDfuBootOptions, {scrollNextStep:false, resumeWorkflow:false}));
+    // A background probe must not start a scroll, or cancel one queued by the user’s last step.
+    Promise.resolve().then(() => operation(discoverDfuBootOptions, {scrollNextStep:nextStepScroller.pending, resumeWorkflow:false}));
   }
   const device = dualBootDevice();
   $('dual-boot').hidden = !device;
@@ -6974,7 +6988,7 @@ $('flash-progress-reconnect').onclick=()=>{
   if(reconnect)return chooseActivationApplicationPort(reconnect);
   if((flashResult?.bootloader||flashResult?.wireless)&&canVerifyWireless()){
     closeFlashResult();
-    return operation(verifyWirelessUpdate,{scrollNextStep:false,resumeWorkflow:false});
+    return operation(verifyWirelessUpdate,{resumeWorkflow:false});
   }
   if(flashResult?.reconnect&&state.verification)return operation(()=>selectUsbPort({flashResult}),{reportStage:'Startup verification'});
 };

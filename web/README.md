@@ -579,11 +579,12 @@ clear and return to hidden after an attempt. A blank Wi-Fi password keeps the sa
 can reconnect services or require a reboot, and logging on can move a Companion
 USB port from binary to text mode. These controls do not automatically reboot.
 
-The next-step hint follows the current stage. The next required control has an
-amber outline, and the next button also shows **Next**, including USB selection
-after a DFU reconnect. Newly required controls are revealed and scrolled into
-view when needed, including connection controls lower on the page. Repeated
-updates do not keep moving the page; reduced-motion preferences are respected.
+The next control has an amber outline. If the button is off screen, the
+flasher scrolls it into view near the top of the page. After you load a
+custom bootloader ZIP over USB, look for **Choose USB port** or
+**Review & flash**, depending on the radio's current mode. The page respects
+reduced motion and stays in place when the button is already visible or you
+cancel the bootloader confirmation.
 Serial console commands keep the page in place after success or failure and
 return focus to the command box without scrolling.
 This is guidance only; highlighting never focuses, clicks or runs an action.

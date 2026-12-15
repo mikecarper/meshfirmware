@@ -109,6 +109,16 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
+// Check the viewport before a Playwright click can scroll the button itself.
+async function expectActionNearTop(page,id){
+  await page.waitForFunction(id=>{
+    const target=document.querySelector('button.next-action');
+    if(target?.id!==id)return false;
+    const rect=target.getBoundingClientRect();
+    return rect.top>=0 && rect.top<60 && rect.bottom<=innerHeight;
+  },id,{timeout:4000});
+}
+
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
@@ -411,9 +421,14 @@ for (const [mode,title] of [
   assert.equal(await page.locator('#flash-secure-bluetooth').isVisible(),false);
   const bootloader=page.locator('#quick-bootloader-update');
   assert.equal(await bootloader.isVisible(),selfUpdate||mode==='legacy');
+  if(selfUpdate)assert.ok((await bootloader.boundingBox()).y>(await update.boundingBox()).y);
   if(customBootloader||mode==='legacy'){
     await page.locator('#advanced-options > summary').click();
     await page.locator('#custom-bootloader-options > summary').click();
+    if(customBootloader){
+      // Leave the file picker near the bottom of the screen with its action below the fold.
+      await page.locator('#custom-bootloader-file').evaluate(input=>window.scrollBy(0,input.getBoundingClientRect().bottom-innerHeight+16));
+    }
     await page.locator('#custom-bootloader-file').setInputFiles({name:'local-tracker.zip',mimeType:'application/zip',buffer:bl.zip});
     assert.equal(await page.locator('#custom-bootloader-update').isEnabled(),customBootloader);
     if(!customBootloader){
@@ -427,9 +442,11 @@ for (const [mode,title] of [
     assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
   }
   if(selfUpdate){
-    assert.ok((await bootloader.boundingBox()).y>(await update.boundingBox()).y);
     assert.equal(await page.locator('#quick-bootloader-version').textContent(),'2.4.16 → OTAFIX 2.4.17');
-    if(customBootloader)await page.locator('#custom-bootloader-update').click();
+    if(customBootloader){
+      await expectActionNearTop(page,'custom-bootloader-update');
+      await page.locator('#custom-bootloader-update').click();
+    }
     else await bootloader.click();
     await page.locator('#confirm-submit').waitFor({timeout:4000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
     assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
@@ -471,6 +488,7 @@ for (const [mode,title] of [
     }else await verifyBootloader.click();
     await page.locator('#notice').getByText(/Bootloader verified · OTAFIX 2\.4\.17/).waitFor({timeout:4000});
     assert.equal(await bootloader.isVisible(),false);
+    if(customBootloader)await expectActionNearTop(page,'update-firmware');
     verifyTraffic();
     return;
   }

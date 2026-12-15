@@ -119,7 +119,7 @@ button, .button { display: inline-flex; justify-content: flex-start; align-items
 .danger { background: #ae4435; color: white; }
 .confirm-detail-lines { white-space: pre-line; }
 .next-action:not(:disabled) { border-color: #a96708; box-shadow: 0 0 0 3px #f3bf61, 0 4px 14px #9c5c1929; }
-button.next-action:not(:disabled) { flex-wrap: wrap; row-gap: 6px; min-width: 0; }
+button.next-action:not(:disabled) { scroll-margin-top: 24px; flex-wrap: wrap; row-gap: 6px; min-width: 0; }
 button.next-action:not(:disabled)::after { content: "Next"; display: inline-flex; align-items: center; flex: 0 0 auto; max-width: 100%; padding: 3px 8px; border: 1px solid #cf922d; border-radius: 999px; background: #ffdc91; color: #503409; font-size: 11px; font-weight: 800; line-height: 1.2; }
 label { display: block; font-size: 11px; font-weight: 650; color: #526576; margin: 14px 0 6px; }
 select, input:not([type=checkbox]):not([type=radio]):not([type=file]) { width: 100%; padding: 10px 11px; border: 1px solid #d5dfe5; background: #fcfdfe; color: #2d4256; font-size: 12px; min-height: 42px; min-width: 0; }

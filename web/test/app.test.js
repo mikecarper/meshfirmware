@@ -6109,8 +6109,15 @@ test('the bootloader shortcut switches text Companion, backs it up on the same l
   }
 });
 
-test('a custom USB bootloader keeps the Companion backup and reinstall flow even when the catalog is current',async()=>{
-  const ui=await retainedBootloaderWorkbench(),key='meshfirmware.bootloaderBackup';
+async function customUsbWorkbench(nextButton){
+  const ui=await retainedBootloaderWorkbench();
+  let frame;
+  const scroll=[];
+  Object.assign(ui.context.window,{innerHeight:640,innerWidth:390,requestAnimationFrame:callback=>{frame=callback;return 1;},cancelAnimationFrame:()=>{frame=null;}});
+  const target=ui.elements.get(nextButton);
+  target.tagName='BUTTON';
+  target.getBoundingClientRect=()=>({top:-1200,bottom:-1140,left:24,right:284});
+  target.scrollIntoView=options=>scroll.push(options);
   const file=new File([new Uint8Array(96)],'tracker-candidate.zip');
   Object.assign(ui.info,{profile:'t1000_e',deviceName:'T1KE_DFU'});
   ui.evaluate('state.device.bootloaderVersion="OTAFIX2.4.12";controls();');
@@ -6125,12 +6132,50 @@ test('a custom USB bootloader keeps the Companion backup and reinstall flow even
     return true;
   };
   const input=ui.elements.get('custom-bootloader-file'),button=ui.elements.get('custom-bootloader-update');
+  ui.elements.get('advanced-options').open=ui.elements.get('custom-bootloader-options').open=true;
   input.files=[file];input.onchange();
   assert.equal(button.disabled,false,ui.elements.get('custom-bootloader-status').textContent);
+  assert.deepEqual(nextHighlight(ui),['custom-bootloader-update']);
+  return {ui,pkg,button,expectScroll(){
+    assert.deepEqual(nextHighlight(ui),[nextButton]);
+    assert.ok(frame,'Expected a scroll to '+nextButton);
+    frame();
+    assert.deepEqual(scroll,[{block:'start',behavior:'smooth'}]);
+  }};
+}
+
+test('canceling a custom bootloader confirmation keeps the file and page position',async()=>{
+  const {ui,button}=await customUsbWorkbench('custom-bootloader-update');
+  ui.context.confirm=async()=>false;
+  await button.onclick();
+  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(nextHighlight(ui),['custom-bootloader-update']);
+  assert.equal(ui.elements.get('custom-bootloader-file').files[0].name,'tracker-candidate.zip');
+  assert.equal(ui.evaluate('nextStepScroller.pending'),false);
+  const panel=ui.elements.get('custom-bootloader-options');
+  panel.open=false;
+  panel.emit('toggle');
+  assert.ok(!nextHighlight(ui).includes('custom-bootloader-update'));
+  assert.equal(ui.evaluate('nextStepScroller.pending'),false);
+});
+
+test('a custom USB bootloader already in DFU scrolls to review even after the background capability check',async()=>{
+  const {ui,button,expectScroll}=await customUsbWorkbench('flash');
+  ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0057});
+  ui.context.SerialLink=class{async open(){ui.calls.push('probe');throw Error('Unavailable');}};
+  await button.onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(ui.calls,['probe'],ui.elements.get('notice').textContent);
+  expectScroll();
+});
+
+test('a custom USB bootloader keeps the Companion backup and reinstall flow even when the catalog is current',async()=>{
+  const {ui,pkg,button,expectScroll}=await customUsbWorkbench('select-port'),key='meshfirmware.bootloaderBackup';
   ui.elements.get('skip-backup').checked=true;
   await button.onclick();
   assert.deepEqual(ui.calls,['capture-backup','download-backup','enter-dfu'],ui.elements.get('notice').textContent);
   assert.equal(JSON.parse(ui.tabStorage.get(key)).bootloaderSha,pkg.sha256);
+  expectScroll();
   assert.equal(ui.info.version,'2.4.12');
   assert.notEqual(ui.info.sha256,pkg.sha256);
   ui.context.navigator.serial.requestPort=async()=>({getInfo:()=>({usbVendorId:0x2886,usbProductId:0x0057})});

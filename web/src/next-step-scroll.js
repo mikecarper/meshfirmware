@@ -19,6 +19,7 @@ export function createNextStepScroller({window:win=globalThis.window,document:do
     return !!hit&&hit!==target&&!target.contains?.(hit);
   }
   return {
+    get pending(){return pending!==null;},
     update(element,{initial=false}={}){
       if(disposed)return false;
       const target=element||null;
@@ -32,7 +33,10 @@ export function createNextStepScroller({window:win=globalThis.window,document:do
         try{
           if(!shouldScroll(target))return;
           const reduced=win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true;
-          target.scrollIntoView({block:'center',behavior:reduced?'auto':'smooth'});
+          // Leave room below a page action for its instructions. Keep dialog
+          // controls and fields centered within their own reading context.
+          const pageButton=target.tagName==='BUTTON'&&!target.closest?.('dialog');
+          target.scrollIntoView({block:pageButton?'start':'center',behavior:reduced?'auto':'smooth'});
         }catch{/* Guidance failures must not affect a firmware operation. */}
       });
       return true;
