@@ -321,6 +321,11 @@ for (const [mode,title] of [
     };
     Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async ({filters})=>{
       if(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb'))){
+        // Simulate scan responses with the expected bootloader name and
+        // no service list. Diagnostics without a board still use FE59.
+        if ((selfUpdate || protectedPage) && !filters.some(filter=>filter.name===radio.name)) {
+          throw new DOMException('No matching scan result', 'NotFoundError');
+        }
         result.chooser++;app.gatt.disconnect();return radio;
       }
       companion.chooser++;

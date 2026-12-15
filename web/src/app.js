@@ -1824,7 +1824,7 @@ async function updateOverSecureBluetooth() {
   }
   // iOS requires the Bluetooth chooser to open directly from the button click.
   let device;
-  try { device = await chooseSecureDfuDevice(navigator.bluetooth); }
+  try { device = await chooseSecureDfuDevice(navigator.bluetooth, target.deviceName); }
   catch (error) {
     if (error.name !== 'NotFoundError') throw error;
     notice(`No bootloader selected. Disconnect other apps, put the radio in Bluetooth DFU mode and choose ${target.deviceName}. A Legacy-only bootloader requires the Nordic DFU app.`);
@@ -4645,7 +4645,7 @@ async function selectBootloaderForUpdate(info,requested){
   for(;;){
     let picker;
     const select=()=>{
-      picker=chooseSecureDfuDevice(navigator.bluetooth).then(device=>({device}),error=>({error}));
+      picker=chooseSecureDfuDevice(navigator.bluetooth,info.deviceName).then(device=>({device}),error=>({error}));
     };
     const answer=await choose('Install OTAFIX '+info.version+' on the same radio?',message,
       [['cancel','Cancel'],['continue','Select '+info.deviceName,select]]);

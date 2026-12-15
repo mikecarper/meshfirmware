@@ -174,6 +174,27 @@ test('chooser filters on Secure DFU and leaves the radio untouched', async () =>
   await assert.rejects(chooseSecureDfuDevice({requestDevice:async()=>{throw new DOMException('Cancelled','AbortError');}}),{name:'NotFoundError'});
 });
 
+test('a scan missing the service can match the exact DFU name, then must pass live service discovery', async () => {
+  const radio = new Radio({ name: '3401_DFU' });
+  const selected = await chooseSecureDfuDevice({ requestDevice: async ({filters}) => {
+    assert.deepEqual(filters, [{services:[service]}, {name:'3401_DFU'}]);
+    return filters.some(filter => filter.name === radio.name) ? radio : null;
+  } }, radio.name);
+  assert.equal(selected, radio);
+  await uploadSecureDfu(selected, {command, image});
+  assert.deepEqual(radio.data[2], Array.from(image));
+
+  const legacy = new Radio({ name: radio.name });
+  legacy.gatt.getPrimaryService = async uuid => {
+    assert.equal(uuid, service);
+    throw new DOMException('Missing service', 'NotFoundError');
+  };
+  await assert.rejects(uploadSecureDfu(legacy, {command, image}), /Secure DFU service not found.*Legacy DFU/);
+  assert.deepEqual(legacy.operations, []);
+  assert.deepEqual(legacy.packetWrites, []);
+  assert.equal(legacy.gatt.connected, false);
+});
+
 test('OTAFIX checks staging space before the first object and reports the previous failure', async () => {
   const radio = new Radio({ reason:8, space:0 }), log = [];
   await assert.rejects(uploadSecureDfu(radio, { command, image, component:'bootloader',

@@ -15,12 +15,17 @@ const fastPacketError = cause => Object.assign(
   new Error('This Bluetooth connection needs smaller firmware packets.', { cause }), { code: fastPacketCode },
 );
 
-export async function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth) {
+export async function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth, expectedName) {
   if (!bluetooth?.requestDevice) throw new Error('Open the flasher in Chrome or Edge on Windows or macOS, or in Bluefy on iPhone.');
   // Bluefy can dismiss a picker with numeric code 2 or no device. Normalize
   // only chooser outcomes here so later GATT errors still reach the caller.
   try {
-    const selected = await bluetooth.requestDevice({ filters: [{ services: [serviceUuid] }] });
+    // The scan response can supply the DFU name before the service list.
+    // Match only the expected board name as an alternative. open() always
+    // verifies the live Secure DFU service before sending any commands.
+    const filters = [{ services: [serviceUuid] }];
+    if (expectedName) filters.push({ name: expectedName });
+    const selected = await bluetooth.requestDevice({ filters });
     if (selected) return selected;
   } catch (error) {
     if (!['NotFoundError','AbortError'].includes(error?.name) && String(error?.message ?? error).trim() !== '2') throw error;
@@ -103,7 +108,13 @@ class SecureDfuLink {
     // A pending connect can still complete late and disconnect a newer link.
     // Only retry timeouts after this connection was actually established.
     this.opened = true;
-    const service = await this.bounded(() => server.getPrimaryService(serviceUuid));
+    let service;
+    try {
+      service = await this.bounded(() => server.getPrimaryService(serviceUuid));
+    } catch (error) {
+      if (error?.name !== 'NotFoundError') throw error;
+      throw new Error('Secure DFU service not found. Wait for the bootloader and select it again. For Legacy DFU, use the Nordic DFU app.', { cause: error });
+    }
     this.control = await this.bounded(() => service.getCharacteristic(controlUuid));
     this.writeControl = (this.control.writeValueWithResponse || this.control.writeValue)?.bind(this.control);
     if (!diagnosticsOnly) {

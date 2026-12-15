@@ -3752,6 +3752,7 @@ async function wirelessUpdateWorkbench({name='T096_DFU',cancelChooser=false,appr
   const bluetooth={requestDevice:async({filters})=>{
     events.push('chooser');
     assert.ok(filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb')));
+    assert.ok(filters.some(filter=>filter.name==='T096_DFU'));
     if(cancelChooser==='empty')return null;
     if(cancelChooser===2)throw 2;
     if(cancelChooser)throw Object.assign(new Error('No device selected'),{name:'NotFoundError'});
