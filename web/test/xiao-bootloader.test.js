@@ -35,3 +35,18 @@ test('only matching verified stable release profile is suggested',()=>{
   const missing=structuredClone(snapshot);missing.manifest.profiles=missing.manifest.profiles.filter(p=>p.id!=='xiao_nrf52840_ble_sense');
   assert.equal(xiaoBootloaderItem({item,snapshot:missing,profile:'xiao_nrf52840_ble_sense'}),null);
 });
+test('a shared XIAO ZIP requires a verified mapping for both installed identities',()=>{
+  const shared=xiaoBootloaderSnapshot({shared:true});
+  const select=board=>xiaoBootloaderItem({item,snapshot:shared,profile:xiaoInstalledStatus(status(board))});
+  const normal=select('28860044'),sense=select('28860045');
+  assert.equal(sense.bootloaderInfo.profile,'xiao_nrf52840_ble');
+  assert.equal(sense.bootloaderInfo.hardwareId,'Xiao_nrf52_Sense');
+  assert.equal(sense.bootloaderInfo.url,normal.bootloaderInfo.url);
+  assert.equal(sense.bootloaderInfo.sha256,normal.bootloaderInfo.sha256);
+  const [profile]=shared.manifest.profiles;
+  profile.meshcoreHardware=['Xiao_nrf52_Sense'];
+  assert.equal(select('28860045'),null);
+  profile.meshcoreHardware=['Xiao_nrf52','Xiao_nrf52_Sense'];
+  profile.files.zip.sha256='0'.repeat(64);
+  assert.equal(select('28860045'),null);
+});

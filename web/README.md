@@ -1155,7 +1155,9 @@ old upstream bootloader links are not silently substituted.
 The shared XIAO nRF52840 WIO application can run on standard or Sense modules.
 For a connected repeater with CommonCLI, the page reads `ota bootloader status`
 and selects the matching XIAO or Sense normal ZIP from the verified release
-manifest only when the board ID, target ID and device name agree. A validated
+manifest only when the board ID, target ID and device name agree. When a
+release lists both modules under the standard XIAO profile, the flasher offers
+one shared ZIP. Older releases keep their separate downloads. A validated
 `INFO_UF2.TXT` with a matching selected DFU USB ID can also identify the
 installed loader. Recovery/test loaders, conflicts, missing identity or missing
 release assets leave the normal recommendation empty. Older firmware may not

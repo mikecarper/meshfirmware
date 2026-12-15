@@ -5731,8 +5731,11 @@ test('a disabled bootloader shortcut identifies the actual prerequisite',async()
 });
 
 test('XIAO bootloader recommendation follows the connected repeater status, not the shared application image',async()=>{
-  const snapshot=xiaoBootloaderSnapshot();
-  for(const [board,profile] of [['28860044','xiao_nrf52840_ble'],['28860045','xiao_nrf52840_ble_sense']]){
+  for(const [board,profile,shared] of [
+    ['28860044','xiao_nrf52840_ble',false],['28860045','xiao_nrf52840_ble_sense',false],
+    ['28860044','xiao_nrf52840_ble',true],['28860045','xiao_nrf52840_ble',true],
+  ]){
+    const snapshot=xiaoBootloaderSnapshot({shared});
     const ui=workbench();await Promise.resolve();ui.context.snapshot=snapshot;ui.context.selectedPort=ui.port;
     ui.context.inventory=[xiaoRepeaterItem({bootloaderInfo:{profile:'xiao_nrf52840_ble',url:'https://example.test/base.zip'},bootloader:['https://example.test/base.zip']})];
     ui.evaluate('state.items=inventory;state.port=selectedPort;state.bootloaderCatalog=snapshot;filterCatalog();');ui.elements.get('hardware').value='Seeed Studio Xiao nRF52 WIO';ui.elements.get('artifact').value='0';

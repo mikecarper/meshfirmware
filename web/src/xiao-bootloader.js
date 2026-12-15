@@ -30,8 +30,15 @@ export function xiaoInfoProfile(info,usbInfo) {
 export function xiaoBootloaderItem({item,snapshot,profile}) {
   if(item?.hardware!==xiaoHardware||item.architecture!=='nrf52'||!Object.values(ids).includes(profile)||!snapshot)return null;
   let verified;try{verified=validateBootloaderSnapshot(snapshot);}catch{return null;}
-  const manifest=verified.manifest,p=manifest.profiles.find(entry=>entry.id===profile);
-  if(!p||p.deviceName!=='XIAO_DFU'||p.storage!=='qspi'||!p.files?.zip)return null;
-  const file=p.files.zip,info={version:manifest.version,tag:manifest.tag,profile:p.id,hardwareId:profile.endsWith('_sense')?'Xiao_nrf52_Sense':'Xiao_nrf52',label:p.label,deviceName:p.deviceName,storage:p.storage,url:file.url,sha256:file.sha256,size:file.size,...(p.files.keyTemplate?{keyTemplate:p.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached};
+  const {manifest}=verified;
+  const hardwareId=profile===ids['28860045']?'Xiao_nrf52_Sense':'Xiao_nrf52';
+  let p=manifest.profiles.find(entry=>entry.id===profile);
+  // A missing Sense ZIP alone is insufficient. Only use a shared download
+  // when the release explicitly maps both modules to the standard image.
+  if(!p&&profile===ids['28860045']){
+    p=manifest.profiles.find(entry=>entry.id===ids['28860044']&&entry.meshcoreHardware.includes('Xiao_nrf52'));
+  }
+  if(!p?.meshcoreHardware.includes(hardwareId)||p.deviceName!=='XIAO_DFU'||p.storage!=='qspi'||!p.files?.zip)return null;
+  const file=p.files.zip,info={version:manifest.version,tag:manifest.tag,profile:p.id,hardwareId,label:p.label,deviceName:p.deviceName,storage:p.storage,url:file.url,sha256:file.sha256,size:file.size,...(p.files.keyTemplate?{keyTemplate:p.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached};
   return {...item,bootloader:[file.url],bootloaderInfo:info};
 }
