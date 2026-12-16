@@ -8172,7 +8172,9 @@ test('a cycling 2.4.16 USB port leaves its last failure available to copy only u
   const report=get('radio-report-text').value;
   assert.match(report,/Connection: USB DFU snapshot/);
   assert.match(report,/Radio state: Disconnected/);
-  assert.match(report,/OTAFIX 2.4.16.*USB insufficient space/);
+  assert.match(report,/OTAFIX 2.4.16.*Profile 0x54177DC5/);
+  assert.match(report,/^Last DFU error · USB insufficient space$/m);
+  assert.doesNotMatch(report,/None recorded/);
   assert.equal(ui.evaluate('canRequestDfuBoot()'),false);
   ui.evaluate('state.port={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x002a})};state.generation++;syncRadioCheck()');
   assert.equal(get('copy-radio-report').disabled,true);

@@ -2995,7 +2995,8 @@ function cacheDfuSummary(report,source){
   const {info}=report;
   state.dfuSummary={port:state.port,generation:state.generation,source,
     blockStart:info.image && (!info.image.valid || info.image.kind!=='application'),
-    text:[info.text,info.profile?.text,info.image?.text,report.failure&&report.diagnostics].filter(Boolean).join(' · ')};
+    text:[info.text,info.profile?.text,info.image?.text].filter(Boolean).join(' · ')+
+      (report.failure&&report.diagnostics?'\nLast DFU error · '+report.diagnostics:'')};
 }
 function radioCheckTarget(){
   const {port,generation,radioFailure}=state;
@@ -3076,7 +3077,7 @@ async function checkRadio({fileOnly=false}={}){
         `Firmware: ${family?`${family} ${version||'(version unavailable)'}`:'Unknown'}`,
         `Bootloader${info?' (INFO_UF2.TXT)':''}: ${radioReportVersion(info?.version||device?.bootloaderVersion)||'Unknown'}`
       ]:[]),
-      `Last failed step: ${failedStep||'None recorded'}`,
+      ...(!target.dfu||failedStep?[`Last failed step: ${failedStep||'None recorded'}`]:[]),
     ]),
     ...(target.dfu?[target.dfu.source+' DFU · '+target.dfu.text]:[]),
     ...(target.uf2?[
