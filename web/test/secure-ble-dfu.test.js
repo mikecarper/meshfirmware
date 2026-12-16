@@ -189,6 +189,50 @@ test('Bluetooth reads the current image only after a newer idle loader returns i
   }
 });
 
+test('RAK3401 OEM handoff to 2.4.16 preserves the rejected update when the failure byte is zero', async () => {
+  // The measured USB profile following the Legacy BLE install also travels
+  // over D4. The transport in that record is USB, regardless of the install.
+  const target = {hardwareVersion:0x54177dc5,fwid:0xb6};
+  const options = {reason:0,info:[0x00017801,712704,0x020410ff],profile:[0x00b6ab01,target.hardwareVersion,0x00040303]};
+  const radio = new Radio({...options,diagnosticsOnly:true});
+  const report = await readDfuRecovery(radio);
+  assert.equal(report.failure,0);
+  assert.equal(report.info.idle,true);
+  assert.equal(report.info.bootLoop,false);
+  assert.deepEqual(report.info.available,[]);
+  assert.equal(report.info.profile.imageRejected,true);
+  assert.equal(report.info.profile.lastUpdate,'Last update failed · USB · image rejected');
+  assert.equal(report.diagnostics,report.info.profile.lastUpdate);
+  assert.deepEqual(radio.operations.map(([op])=>op),[0xd0,0xd2,0xd4]);
+  await assert.rejects(bootBluetoothApplication(radio,'current',report.info),/unavailable/);
+  assert.equal(radio.bootRequest,undefined);
+  const retry = new Radio(options), log = [];
+  await uploadSecureDfu(retry,{command,image,target,onDiagnostic:line=>log.push(line)});
+  assert.deepEqual(log,[report.info.profile.lastUpdate]);
+  assert.deepEqual(Uint8Array.from(retry.data[2]),image);
+});
+
+test('RAK3401 2.4.17-preview.1 distinguishes an installed loader from a recovered application', async () => {
+  const radio = new Radio({diagnosticsOnly:true,info:[0x00017801,712704,0x02041101],
+    profile:[0x00b6ab01,0x54177dc5,0x00040001],imageReport:[1,0,0]});
+  const {info} = await readDfuRecovery(radio);
+  assert.match(info.profile.lastUpdate,/transfer saved/);
+  assert.equal(info.profile.imageRejected,false);
+  assert.equal(info.image.kind,'unknown');
+  assert.equal(info.image.valid,false);
+  assert.deepEqual(info.available,[]);
+  await assert.rejects(bootBluetoothApplication(radio,'current',info),/unavailable/);
+  assert.equal(radio.bootRequest,undefined);
+  // Independent image read after installing the application on the bench.
+  radio.info = [0x00017901,712704,0x02041101];
+  radio.imageReport = [0x0901,710296,0xd2f998f5];
+  const recovered = await readDfuRecovery(radio);
+  assert.deepEqual(recovered.info.available,['current']);
+  assert.equal(recovered.info.image.kind,'application');
+  assert.match(recovered.info.image.text,/Startup unverified.*710296 bytes.*D2F998F5/);
+  assert.equal(radio.packetWrites.length,0);
+});
+
 test('missing, invalid or disconnected Bluetooth image reports preserve the previous failure details', async () => {
   const info = [0x00017901,712704,0x02041101], profile = [0x00b6ab01,0x54177dc5,0];
   for (const options of [{}, {imageBusy:true}, {imageReport:[1]}, {imageReport:[0x10001,0,0]}, {dropImageReport:true}]) {
@@ -299,6 +343,119 @@ test('Bluetooth checks power and idle application space without blocking an inte
   const result=await uploadSecureDfu(active,{command,image,target,diagnostics:true});
   assert.equal(result.resumedFrom,180);
   assert.deepEqual(Uint8Array.from(active.data[2]),image);
+});
+
+test('direct Bluetooth DFU checks the RAK3401 before sending any part of an oversized application', async () => {
+  const target = {hardwareVersion:0x54177dc5, fwid:0xb6};
+  const radio = new Radio({info:[0x00017901,712704,0x020410ff], profile:[0x00b6ab01,target.hardwareVersion,0]});
+  await assert.rejects(uploadSecureDfu(radio, {command, image:new Uint8Array(743280), target, diagnostics:false}),
+    /743280 bytes.*712704 bytes/);
+  assert.deepEqual(radio.operations.map(([op]) => op), [0xd0,0xd2,0xd4]);
+  assert.equal(radio.packetWrites.length, 0);
+});
+
+test('direct Bluetooth DFU rejects incomplete or incompatible OTAFIX reports before object selection', async () => {
+  const target = {hardwareVersion:0x54177dc5, fwid:0xb6};
+  const info = [0x00017901,712704,0x020410ff], profile = [0x00b6ab01,target.hardwareVersion,0];
+  for (const [override, reason] of [
+    [{schema:9}, /status version/], [{info:undefined}, /match the bootloader/],
+    [{profile:undefined}, /match the bootloader/], [{profile:[profile[0],1,0]}, /match the bootloader/],
+    [{info:[0x00016901,712704,info[2]]}, /match the bootloader/],
+    [{info:[0x00057901,712704,info[2]]}, /low voltage/],
+    [{info:[0x0001f901,712704,info[2]]}, /signed updates/],
+  ]) {
+    const radio = new Radio({info,profile,...override});
+    await assert.rejects(uploadSecureDfu(radio, {command,image,target}), reason);
+    assert.ok(radio.operations.every(([op]) => [0xd0,0xd2,0xd4].includes(op)));
+    assert.equal(radio.packetWrites.length, 0);
+  }
+});
+
+test('direct Bluetooth DFU accepts legacy receivers and resumes matching transfers with no free space', async () => {
+  const target = {hardwareVersion:0x54177dc5, fwid:0xb6};
+  for (const options of [{unsupported:true}, {info:[0x00017501,655360,0x02040fff]}]) {
+    const radio = new Radio(options);
+    await uploadSecureDfu(radio, {command,image,target});
+    assert.equal(radio.operations[0][0], 0xd0);
+    assert.ok(!radio.operations.some(([op]) => op === 0xd4));
+    assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+  }
+  const limited = new Radio({info:[0x00017501,image.length - 4,0x02040fff]});
+  await assert.rejects(uploadSecureDfu(limited, {command,image,target}), /smaller build/);
+  assert.deepEqual(limited.operations.map(([op]) => op), [0xd0,0xd2]);
+  const radio = new Radio({info:[0x00007901,0,0x020410ff], profile:[0x00b6ab01,target.hardwareVersion,0],
+    commandOffset:command.length, dataOffset:180});
+  const result = await uploadSecureDfu(radio, {command,image,target});
+  assert.equal(result.resumedFrom, 180);
+  assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+});
+
+test('direct Bluetooth reconnect cannot downgrade a confirmed OTAFIX receiver to a legacy one', async () => {
+  const target = {hardwareVersion:0x54177dc5, fwid:0xb6};
+  for (const change of [{unsupported:true}, {info:[0x00017501,655360,0x02040fff]}]) {
+    const radio = new Radio({info:[0x00017901,712704,0x020410ff], profile:[0x00b6ab01,target.hardwareVersion,0],
+      interruption:'disconnect'});
+    radio.addEventListener('gattserverdisconnected', () => Object.assign(radio,change));
+    await assert.rejects(uploadSecureDfu(radio, {command,image,target}), /expected OTAFIX profile|match the bootloader/);
+    assert.equal(radio.connections, 2);
+    assert.equal(radio.data[2].length, 180);
+    assert.ok(radio.packetWrites.every(write => write.connection === 1));
+  }
+});
+
+test('a rejected 14-byte Legacy command on Secure DFU cannot be overwritten until the receiver clears it', async () => {
+  const target = {hardwareVersion:0x54177dc5,fwid:0xb6};
+  const radio = new Radio({info:[0x00007801,0,0x020410ff],profile:[0x00b6ab01,target.hardwareVersion,0],commandOffset:14});
+  radio.data[1][0] ^= 1;
+  const retained = radio.data[1].slice();
+  await assert.rejects(uploadSecureDfu(radio,{command,image,target}),/checksum/);
+  assert.deepEqual(radio.operations.map(([op])=>op),[0xd0,0xd2,0xd4,6]);
+  assert.deepEqual(radio.data[1],retained);
+  assert.equal(radio.packetWrites.length,0);
+  // The patched loader clears the fully rejected command before reconnect.
+  const cleared = new Radio({info:[0x00017801,712704,0x02041101],profile:radio.profile});
+  await uploadSecureDfu(cleared,{command,image,target});
+  assert.deepEqual(Uint8Array.from(cleared.data[2]),image);
+});
+
+test('RAK3401 preview rechecks power, profile and command after a disconnect one packet before activation', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const target = {hardwareVersion:0x54177dc5,fwid:0xb6};
+  for (const [change,reason] of [
+    [radio => {radio.info[0] |= 0x40000;},/low voltage/],
+    [radio => {radio.profile = undefined;},/match the bootloader/],
+    [radio => {radio.profile[1]++;},/match the bootloader/],
+    [radio => {radio.data[1][0] ^= 1;},/checksum/],
+    [() => {},null],
+  ]) {
+    const radio = new Radio({info:[0x00007801,0,0x02041101],profile:[0x00b6ab01,target.hardwareVersion,0x00020303],
+      commandOffset:command.length,dataOffset:1240,committed:1200});
+    const write = radio.packet.writeValueWithoutResponse;
+    radio.packet.writeValueWithoutResponse = async bytes => {
+      await write(bytes);
+      if (radio.connections === 1 && radio.data[2].length === 1280) radio.gatt.disconnect();
+    };
+    let activations = 0;
+    const result = uploadSecureDfu(radio,{command,image,target,beforeActivate:()=>activations++});
+    const done = reason ? assert.rejects(result,reason) : result;
+    await settle();
+    assert.equal(radio.data[2].length,1280);
+    const start = radio.operations.length;
+    change(radio);
+    t.mock.timers.tick(400);
+    const resumed = await done;
+    assert.equal(radio.connections,2);
+    assert.deepEqual(radio.operations.slice(start,start+3).map(([op])=>op),[0xd0,0xd2,0xd4]);
+    assert.equal(activations,reason ? 0 : 1);
+    assert.equal(radio.packetWrites.filter(p=>p.connection===2).length,reason ? 0 : 1);
+    if (reason) {
+      assert.ok(radio.operations.slice(start).every(([op])=>[0xd0,0xd2,0xd4,6].includes(op)));
+      assert.equal(radio.data[2].length,1280);
+    } else {
+      assert.equal(resumed.resumedFrom,1280);
+      assert.deepEqual(Uint8Array.from(radio.data[2]),image);
+    }
+  }
 });
 
 test('status is optional for applications and older bootloaders, invalid status stops a bootloader write', async () => {

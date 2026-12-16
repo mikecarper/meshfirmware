@@ -15,7 +15,7 @@ import {nrfBoardCandidates} from '../src/nrf-board-candidates.js';
 import {espBoardCandidates} from '../src/esp-board-candidates.js';
 import {parseBootloaderInfo,detectBootloaderBoard} from '../src/bootloader-info.js';
 import {fileLoader,reportedLoader,selectLoader,supportsProfileQuery} from '../src/bootloader-selection.js';
-import {readUsbLoader,checkNrfApplicationCapacity} from '../src/serial.js';
+import {readUsbLoader,checkNrfApplicationCapacity,checkNrfApplicationTarget} from '../src/serial.js';
 import {heltecReport,loaderSnapshot,decodedReport} from './fixtures/loader-selection.js';
 import {xiaoInstalledStatus,xiaoInfoProfile,xiaoBootloaderItem} from '../src/xiao-bootloader.js';
 import {chooseFirmware,defaultFirmwareProvider,firmwareVersionWarning,matchesInstallMode,matchesCatalogInstallMode,isRunningWadameshTak} from '../src/automatic.js';
@@ -31,6 +31,7 @@ import {firmwareChoices,firmwareChoiceLabel,isRecommendedBuild,recommendedBuild}
 import {rakCatalogItems,rakHardware,rakVersion,rakLegacy} from './fixtures/rak-catalog.js';
 import {hash as firmwareHash,md5hex,partitionTable as parsePartitionTable,crc32,inspectFirmware as inspectFirmwareBytes,nrfSoftDeviceWarning} from '../src/firmware.js';
 import {assessFirmwareBoard} from '../src/firmware-board.js';
+import {assessBoard} from '../src/board-safety.js';
 import {espSlotChoices,selectEspWriteSlots} from '../src/esp-slots.js';
 import {isWadamesh,wadameshDisplayAssessment,WADAMESH_STARTUP_NOTICE} from '../src/wadamesh.js';
 import {isWadameshProtocolProfile,isWadameshTakTouchProfile} from '../src/wadamesh-profile.js';
@@ -63,7 +64,7 @@ import {unzipSync,zipSync} from 'fflate';
 import {crc16} from '../src/firmware.js';
 import {readCurrentUf2} from '../src/current-uf2.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
-import {sameDfuProfile} from '../src/dfu-recovery.js';
+import {sameDfuProfile,dfuProfileVersion} from '../src/dfu-recovery.js';
 import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile} from '../src/secure-ble-package.js';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const source=(await readFile(new URL('../src/app.js',import.meta.url),'utf8')).replace(/^import .*;\r?$/gm,'');
@@ -109,7 +110,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.isSharedPagerModel=isSharedPagerModel;
   Object.assign(context,{performance,setInterval,clearInterval});
   Object.assign(context,{crc32,readCurrentUf2});
-  Object.assign(context,{fileLoader,reportedLoader,selectLoader,supportsProfileQuery,readUsbLoader,checkNrfApplicationCapacity});
+  Object.assign(context,{fileLoader,reportedLoader,selectLoader,supportsProfileQuery,readUsbLoader,checkNrfApplicationCapacity,checkNrfApplicationTarget,dfuProfileVersion});
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   Object.assign(context,{sameWirelessTarget,loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
@@ -1270,7 +1271,9 @@ async function eraseCompletionWorkbench(){
 async function rakRecoveryWorkbench(){
   const ui=await eraseCompletionWorkbench(),id='wiscore_rak3401_auto',name=id+'_bootloader_s140_6.1.1.zip';
   ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x002a});
-  ui.context.pkg=fakePackage({name:'RAK_3401_repeater.zip',mode:4,sdSize:0,blSize:0,appSize:64});
+  ui.elements.get('transport-mode').value='nrf52';
+  ui.elements.get('already-bootloader').checked=true;
+  ui.context.pkg=fakePackage({name:'RAK_3401_repeater.zip',mode:4,sdSize:0,blSize:0,appSize:64,init:Uint8Array.of(0x52,0,0,0,0,0,0,0,1,0,0xb6,0,0,0)});
   ui.context.rak=t114MeshtasticItem({hardware:rak3401Hardware,role:'repeater',name:ui.context.pkg.name,bootloaderInfo:{profile:id,url:name}});
   ui.context.manifest={profiles:[{id,storage:'adaptive',files:{zip:{name}}}]};
   ui.info={version:0x020410ff,serial:true,idle:true,available:['current'],capacity:712704,signed:false,
@@ -1281,11 +1284,11 @@ async function rakRecoveryWorkbench(){
 }
 
 test('RAK3401 factory erase continues directly to the approved application only on the returning port',async()=>{
-  for(const scenario of ['same','late','other','no-disconnect','changed-profile','silent','replaced-build']){
+  for(const scenario of ['same','late','other','no-disconnect','changed-profile','replaced-build']){
     const ui=await rakRecoveryWorkbench(),sent=[];
-    if(scenario==='silent')ui.context.readNrfDfuInfo=async()=>null;
     ui.context.flashNrf=async(link,pkg,progress,options)=>{
       if(pkg.erase){
+        options.beforeErase(ui.info);
         sent.push('erase');
         if(scenario!=='no-disconnect')ui.serialEvents.disconnect({port:ui.port});
         if(scenario==='late')setImmediate(()=>ui.serialEvents.connect({port:ui.port}));
@@ -1323,7 +1326,8 @@ test('RAK3401 bundled repeater must fit before factory erase, even though the ZI
 });
 
 test('factory erase preflight does not create a pending erase or write on refusal',async()=>{
-  for(const change of [{low:true},{idle:false},{signed:true},{capacity:1}]){
+  for(const change of [{low:true},{idle:false},{signed:true},{capacity:1},{serial:false},{profile:null},
+    {profile:null,low:true},{profile:{hardwareVersion:1,fwid:0xb6,flags:0xab}}]){
     const ui=await rakRecoveryWorkbench(),sent=[];
     Object.assign(ui.info,change);
     ui.context.flashNrf=async(_,image)=>sent.push(image.name);
@@ -1331,6 +1335,128 @@ test('factory erase preflight does not create a pending erase or write on refusa
     assert.match(ui.elements.get('notice').textContent,/Nothing was erased/);
     assert.deepEqual(sent,[]);
     assert.equal(ui.evaluate('!!state.recovery'),false);
+  }
+});
+
+test('RAK3401 never sends the eraser on a timeout or incompatible application SoftDevice',async()=>{
+  for(const scenario of ['timeout','known-16-timeout','wrong-softdevice','no-softdevice']){
+    const ui=await rakRecoveryWorkbench(),sent=[];
+    if(scenario==='known-16-timeout')ui.evaluate("cacheDfuSummary({info:{version:dfuProfileVersion}},'USB');state.device={bootloaderVersion:'v0.11.0-OTAFIX2.4.12'};");
+    if(scenario.includes('timeout'))ui.context.readNrfDfuInfo=async()=>null;
+    if(scenario==='wrong-softdevice')ui.context.pkg.init[10]=0xba;
+    if(scenario==='no-softdevice')ui.context.pkg.init[8]=0;
+    ui.context.flashNrf=async(_,pkg)=>sent.push(pkg.name);
+    await ui.elements.get('flash').onclick();
+    assert.match(ui.elements.get('notice').textContent,/(?:capacity|SoftDevice).*Nothing was erased/i,scenario);
+    assert.deepEqual(sent,[],scenario);
+    assert.ok(!ui.context.localStorage.getItem('meshfirmware.nrfRecovery'));
+  }
+});
+
+test('a lost profile, lower capacity or changed port at erase START invalidates approval',async()=>{
+  for(const scenario of ['silent','profile','capacity','port']){
+    const ui=await rakRecoveryWorkbench(),sent=[];
+    ui.context.flashNrf=async(_,pkg,_progress,{beforeErase})=>{
+      const latest={...ui.info};
+      if(scenario==='profile')latest.profile=null;
+      if(scenario==='capacity')latest.capacity=32;
+      if(scenario==='port')ui.evaluate('state.generation++');
+      beforeErase(scenario==='silent'?null:latest);
+      sent.push(pkg.name);
+    };
+    await ui.elements.get('flash').onclick();
+    assert.deepEqual(sent,[],scenario);
+    assert.equal(ui.evaluate('state.recovery'),null,scenario);
+    assert.ok(!ui.context.localStorage.getItem('meshfirmware.nrfRecovery'));
+  }
+});
+
+test('a non-reporting older USB loader needs separate erase consent and cannot mask a newer loader',async()=>{
+  for(const scenario of ['decline','newer','legacy','wrong-softdevice']){
+    const ui=await rakRecoveryWorkbench(),tokens=[],sent=[];
+    ui.context.readNrfDfuInfo=async()=>null;
+    ui.evaluate("state.nrfSoftDeviceInfo={version:'0.9.2',softDevice:'S140 6.1.1',port:state.port}");
+    ui.context.nrfSoftDeviceWarning=nrfSoftDeviceWarning;
+    if(scenario==='wrong-softdevice')ui.context.pkg.init[10]=0xba;
+    ui.context.confirm=async(_title,_detail,_warning,token)=>{tokens.push(token);return scenario!=='decline'||token!=='LEGACY ERASE';};
+    ui.context.flashNrf=async(_,pkg,_progress,{beforeErase})=>{
+      beforeErase(scenario==='newer'?ui.info:null);
+      sent.push(pkg.name);
+    };
+    await ui.elements.get('flash').onclick();
+    assert.deepEqual(tokens,scenario==='wrong-softdevice'?['WIPE WITHOUT BACKUP']:['WIPE WITHOUT BACKUP','LEGACY ERASE']);
+    assert.deepEqual(sent,scenario==='legacy'?[ui.context.erase.name]:[],scenario);
+    assert.equal(ui.evaluate('!!state.recovery'),scenario==='legacy');
+  }
+});
+
+test('a rejected RAK3401 final build can be replaced after explicit review without another erase',async()=>{
+  const ui=await rakRecoveryWorkbench(),sent=[];
+  ui.context.flashNrf=async(_,pkg,_progress,options)=>{
+    if(pkg.erase){
+      options.beforeErase(ui.info);
+      sent.push('erase');
+      ui.serialEvents.disconnect({port:ui.port});
+      ui.serialEvents.connect({port:ui.port});
+    }else throw Error('Rejected final application');
+  };
+  await ui.elements.get('flash').onclick();
+  assert.equal(ui.evaluate('state.recovery.eraseComplete'),true);
+  assert.equal(ui.evaluate('state.recovery.phase'),'final');
+  const original=ui.context.pkg.sha256;
+  await ui.evaluate("clearFirmwareSelection({catalogChange:true})");
+  ui.context.assessBoard=assessBoard;
+  ui.context.assessFirmwareBoard=assessFirmwareBoard;
+  const payload=new Uint8Array(64);
+  payload.set(new TextEncoder().encode('WisCore RAK3401 Board'));
+  ui.context.replacement={...ui.context.pkg,name:'RAK_3401_smaller.zip',payload,payloadHash:firmwareHash(payload),sha256:'c'.repeat(64)};
+  ui.evaluate("state.pkg=replacement;state.item={...rak,name:state.pkg.name};state.items=[state.item];controls()");
+  const tokens=[];
+  ui.context.confirm=async(_title,_detail,_warning,token)=>{tokens.push(token);return true;};
+  ui.context.flashNrf=async(_,pkg,_progress,options)=>{
+    assert.equal(options.requireProfile,true);options.checkProfile(ui.info.profile,ui.info);
+    assert.equal(ui.evaluate('state.recovery.sha256'),original);
+    sent.push(pkg.name);
+  };
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(sent,['erase','RAK_3401_smaller.zip'],ui.elements.get('notice').textContent);
+  assert.deepEqual(tokens,['APPLICATION ONLY','unknown-to-rak3401','FLASH']);
+  assert.equal(ui.evaluate('state.verification.sha256'),'c'.repeat(64));
+  assert.equal(ui.evaluate('state.recovery'),null);
+});
+
+test('application-only recovery cannot substitute a different radio, unsafe image, or stale consent',async()=>{
+  for(const scenario of ['changed-port','changed-profile','different-hardware','wrong-softdevice','too-large','silent','declined','eraser','bundle','timeout-then-recover']){
+    const ui=await rakRecoveryWorkbench(),sent=[],tokens=[];
+    ui.evaluate("state.plan=null;state.recovery={name:'previous.zip',sha256:'d'.repeat(64),hardware:rak.hardware,phase:'final',eraseComplete:false};controls()");
+    if(scenario==='different-hardware')ui.context.rak.hardware=rak4631Hardware;
+    if(scenario==='wrong-softdevice')ui.context.pkg.init[10]=0xba;
+    if(scenario==='too-large')ui.info.capacity=1;
+    if(scenario==='silent')ui.context.readNrfDfuInfo=async()=>null;
+    if(scenario==='eraser')ui.context.pkg.erase=true;
+    if(scenario==='bundle')ui.context.pkg.name=ui.context.rak.name='repeater-with-bootloader.zip';
+    ui.context.confirm=async(_title,_detail,warning,token)=>{
+      tokens.push(token);
+      if(token==='APPLICATION ONLY'){
+        assert.match(warning,/erase was not confirmed/);
+        if(scenario==='changed-port')ui.evaluate('state.generation++');
+      }
+      return scenario!=='declined';
+    };
+    ui.context.flashNrf=async(_,pkg,_progress,options)=>{
+      const info=scenario==='changed-profile'?{...ui.info,profile:{...ui.info.profile,fwid:0x100}}:ui.info;
+      options.checkProfile(info.profile,info);
+      sent.push(pkg.name);
+    };
+    await ui.elements.get('flash').onclick();
+    const complete=scenario==='timeout-then-recover';
+    assert.deepEqual(sent,complete?['RAK_3401_repeater.zip']:[],scenario+' '+ui.elements.get('notice').textContent);
+    assert.ok(!tokens.includes('WIPE WITHOUT BACKUP'));
+    if(!complete){
+      assert.equal(ui.evaluate('state.recovery.eraseComplete'),false);
+      assert.equal(ui.evaluate('state.recovery.sha256'),'d'.repeat(64));
+      assert.equal(ui.evaluate('state.verification'),null);
+    }
   }
 });
 
@@ -2979,6 +3105,22 @@ test('an older INFO file selects the matching update but cannot override a live 
     assert.equal(get('detected-loader-action').hidden,live);
   }
 });
+test('direct Bluetooth connection shows recovery for a 2.4.16 rejection without an image query',async()=>{
+  const ui=await loaderWorkbench('2.4.17'),get=id=>ui.elements.get(id);
+  ui.context.navigator.bluetooth={requestDevice(){}};
+  ui.context.chooseBluetoothRadio=async()=>({});
+  ui.context.RadioBluetoothLink=class{async open(){this.protocol='dfu';}close(){}};
+  const raw=heltecReport('t114');
+  raw.profile.set([3,3,4,0],8);
+  ui.context.readDfuRecovery=async()=>({...decodedReport(raw),failure:0});
+  await get('connect-bluetooth').onclick();
+  assert.match(get('notice').textContent,/Image rejected.*application-only/);
+  assert.equal(ui.evaluate('state.bluetooth'),null);
+  assert.equal(ui.evaluate('state.port'),null);
+  assert.equal(ui.evaluate('state.dfuSummary.source'),'Bluetooth');
+  assert.deepEqual(ui.calls,[]);
+});
+
 test('Bluetooth DFU offers a verified download without selecting a USB target or authorizing an upload',async()=>{
   const ui=await loaderWorkbench('2.4.17'),get=id=>ui.elements.get(id);
   ui.context.navigator.bluetooth={requestDevice(){}};
@@ -3686,10 +3828,10 @@ test('a disconnect or newly protected flow during same-device confirmation stops
 
 test('queued Install preparation validates erase files but preserves separate erase consent and final-image reselection',async()=>{
   const ui=await queuedNrfPreparationWorkbench({wipe:true});ui.context.erase=fakePackage({name:'erase.zip',erase:true,destructive:true});ui.context.erasePackage=async()=>{ui.calls.push('validate-erase');return ui.context.erase;};
-  ui.context.readNrfDfuInfo=async()=>null; // Older loader without live capacity or automatic resume.
+  ui.context.readNrfDfuInfo=async()=>({info:{version:0x02040fff,idle:true,serial:true,capacity:712704}}); // Older loader without profile support.
   const before=[...ui.calls];await ui.elements.get('select-port').onclick();assert.deepEqual(ui.calls,[...before,'chooser','confirm:SAME DEVICE','validate-erase']);assert.equal(ui.evaluate('state.plan.erasePkg'),ui.context.erase);assert.equal(ui.evaluate('state.plan.installMode'),'install');assert.deepEqual(nextHighlight(ui),['flash']);
   ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'WIPE WITHOUT BACKUP');ui.calls.push('confirm:'+token);return false;};await ui.elements.get('flash').onclick();assert.ok(ui.evaluate('state.plan'));assert.ok(!ui.calls.some(call=>call.startsWith('write-')));
-  ui.context.confirm=async()=>true;ui.context.flashNrf=async(_link,pkg)=>{assert.equal(pkg,ui.context.erase);ui.calls.push('write-erase');};await ui.elements.get('flash').onclick();
+  ui.context.confirm=async()=>true;ui.context.flashNrf=async(_link,pkg,_progress,options)=>{assert.equal(pkg,ui.context.erase);options.beforeErase();ui.calls.push('write-erase');};await ui.elements.get('flash').onclick();
   assert.equal(ui.evaluate('state.recovery.phase'),'reselect-dfu');assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.port'),null);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.deepEqual(ui.calls.filter(call=>call.startsWith('write-')),['write-erase']);assert.equal(ui.calls.filter(call=>call==='enter-dfu').length,1);
 });
 
@@ -4780,8 +4922,33 @@ test('choosing application backup from DFU completes normal backup before any re
 
 test('DFU application-backup request without an available application stops preparation before reset',async()=>{
   const ui=await dfuBackupApplicationWorkbench({known:false});ui.context.choose=async(_title,_detail,buttons)=>{assert.ok(buttons.some(([value])=>value==='application'));ui.calls.push('offer-application');return 'application';};
+  ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'START IMAGE');return false;};
   await ui.elements.get('prepare').onclick();
   assert.ok(ui.evaluate('state.backupApplicationRequest'));assert.equal(ui.evaluate('state.plan'),null);assert.equal(ui.evaluate('state.backupApproved'),null);assert.equal(ui.evaluate('state.port'),ui.dfuPort);assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.deepEqual(ui.calls,['offer-application']);
+});
+
+test('DFU backup cannot start an eraser after the firmware choice changes',async()=>{
+  for(const source of ['CURRENT.UF2','USB']){
+    const ui=await dfuBackupApplicationWorkbench({known:false});
+    if(source==='CURRENT.UF2'){
+      const file=ui.elements.get('current-uf2-file');
+      file.files=[{name:'CURRENT.UF2'}];
+      ui.context.readCurrentUf2=async()=>({kind:'erase',text:'Factory erase utility found.'});
+      await file.onchange();
+    }else ui.evaluate("cacheDfuSummary({info:{version:dfuProfileVersion+256,image:{kind:'erase',valid:true}}},'USB')");
+    await ui.evaluate('clearFirmwareSelection({catalogChange:true});');
+    ui.evaluate("state.pkg={...pkg};syncRadioCheck();");
+    assert.equal(ui.evaluate('currentImageBlocked()'),true);
+    ui.context.choose=async(_title,details,actions)=>{
+      assert.match(details,/Do not restart an erase utility/);
+      assert.ok(!actions.some(([action])=>action==='application'));
+      return 'application'; // A stale button should still fail closed.
+    };
+    await assert.rejects(ui.evaluate('ensureBackup()'),/Do not restart an erase utility/);
+    assert.deepEqual(ui.calls,[]);
+    ui.serialEvents.disconnect({port:ui.dfuPort});
+    assert.equal(ui.evaluate('currentImageBlocked()'),false);
+  }
 });
 
 test('DFU backup skip remains an explicit choice and cancel never creates backup approval',async()=>{
@@ -4844,12 +5011,13 @@ test('reselection automatically verifies the running application and rejects cha
   await ui.elements.get('select-port').onclick();assert.match(ui.elements.get('notice').textContent,/identity differs/);assert.ok(ui.evaluate('state.verification'));assert.deepEqual(ui.calls,['chooser','open','close']);
   ui.calls.length=0;ui.context.detectMeshCore=async()=>({role:'companion',publicKey:'11'.repeat(32),model:'test',name:'test'});await ui.elements.get('select-port').onclick();assert.equal(ui.evaluate('state.verification'),null);assert.match(ui.elements.get('notice').textContent,/startup verified/);assert.deepEqual(ui.calls,['chooser','open','close']);
 });
-test('crash during erase forces a new same-device confirmation and retries uncertain erase despite update default',async()=>{
+test('crash during erase forces a new same-device confirmation and never retries uncertain erase by default',async()=>{
   const pkg=fakePackage(),ui=workbench({recovery:{sha256:pkg.sha256,name:pkg.name,phase:'erasing',eraseComplete:false}});ui.context.pkg=pkg;ui.context.selectedPort=ui.port;ui.evaluate('state.pkg=pkg;state.port=selectedPort;');ui.elements.get('transport-mode').value='nrf52';ui.elements.get('flash-action').value='update';
   assert.equal(ui.evaluate('state.recovery.phase'),'reselect-dfu');await ui.elements.get('prepare').onclick();assert.match(ui.elements.get('notice').textContent,/explicit selection/);
   ui.context.confirm=async(_t,_d,_w,token)=>{ui.calls.push(token);return true;};ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0044});await ui.elements.get('select-port').onclick();await ui.elements.get('select-port').onclick();assert.equal(ui.calls.filter(c=>c==='SAME DEVICE').length,2);
   ui.context.inspectFirmware=()=>fakePackage({name:'erase.zip',erase:true,destructive:true,eraseEvidence:'official SoftDevice v7 erase payload'});ui.elements.get('erase-file').files=[{name:'erase.zip',size:64,arrayBuffer:async()=>new ArrayBuffer(64)}];
-  await ui.elements.get('prepare').onclick();assert.equal(ui.evaluate('state.plan.erasePkg.name'),'erase.zip');
+  await ui.elements.get('prepare').onclick();assert.equal(ui.evaluate('state.plan'),null);
+  assert.match(ui.elements.get('notice').textContent,/No erase will be repeated/);
 });
 test('guided erase refuses bootloader components even if named FLASH_ERASE',async()=>{
   const ui=workbench();ui.context.pkg=fakePackage();ui.context.selectedPort=ui.port;ui.evaluate("state.installMode='install';state.pkg=pkg;state.port=selectedPort;");ui.elements.get('transport-mode').value='nrf52';ui.elements.get('already-bootloader').checked=true;ui.context.choose=async()=> 'skip';
@@ -5284,11 +5452,20 @@ test('revealing a required nested input opens every details ancestor without a h
 });
 
 test('pending recovery and reset controls reveal themselves but never reset, retry or write automatically',async()=>{
-  for(const [state,panel]of [['migration','migration-options'],['needed','migration-options'],['espRecovery','esp-retry-options'],['recovery','nrf-actions'],['written','verification-options']]){
+  for(const [state,panel]of [['migration','migration-options'],['needed','migration-options'],['espRecovery','esp-retry-options'],['written','verification-options']]){
     const ui=workbench();await Promise.resolve();const advanced=collapsedPanels(ui);ui.elements.get(panel).hidden=true;
     ui.context.pendingPanelState=state;ui.evaluate("if(['written','needed'].includes(pendingPanelState))state.plan={[pendingPanelState]:true};else state[pendingPanelState]={};controls();");
     assert.equal(ui.elements.get(panel).open,true,state);assert.equal(ui.elements.get(panel).hidden,false,state);assert.equal(advanced.open,true,state);assert.deepEqual(ui.calls,[],state);
   }
+});
+
+test('nRF52 recovery keeps erase controls out of the application-only step',async()=>{
+  const ui=await rakRecoveryWorkbench();
+  ui.evaluate("state.plan=null;state.recovery={phase:'final',sha256:pkg.sha256,eraseComplete:true};controls();");
+  assert.equal(ui.elements.get('nrf-actions').hidden,true);
+  assert.equal(ui.elements.get('flash-label').textContent,'Review application only');
+  assert.match(ui.elements.get('install-mode-hint').textContent,/without repeating the erase/);
+  assert.deepEqual(ui.calls,[]);
 });
 
 test('tool navigation opens known collapsed sections and ignores unrelated fragments without USB activity',async()=>{
@@ -8090,6 +8267,7 @@ async function quitBackupDfuWorkbench(){
     constructor(port){if(port===ui.dfuPort)return {port,async open(baudRate,options){assert.equal(baudRate,115200);assert.equal(options,undefined);ui.calls.push('dfu-open');},async close(){ui.calls.push('dfu-close');}};super(port);}
   };
   ui.context.bootNrfApplication=async link=>{assert.equal(link.port,ui.dfuPort);ui.calls.push('quit-dfu');};
+  ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'START IMAGE');return true;};
   return ui;
 }
 
@@ -8249,6 +8427,23 @@ test('Quit DFU requests only existing application startup and captures a fresh b
   assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);assert.equal(ui.evaluate('state.backupApplicationRequest'),null);
 });
 
+test('a 2.4.16 current image flag cannot silently authorize a backup reboot',async()=>{
+  for(const change of ['cancel','port','image']){
+    const ui=await quitBackupDfuWorkbench(),tokens=[];
+    ui.evaluate("cacheDfuSummary({info:{version:dfuProfileVersion,available:['current']}},'USB')");
+    ui.context.confirm=async(_title,_details,warning,token)=>{
+      assert.match(warning,/eraser again/);
+      tokens.push(token);
+      if(change==='port')ui.evaluate('state.generation++');
+      if(change==='image')ui.evaluate("cacheDfuSummary({info:{image:{kind:'erase'}}},'USB')");
+      return change!=='cancel';
+    };
+    await ui.elements.get('quit-backup-dfu').onclick();
+    assert.deepEqual(tokens,['START IMAGE']);
+    assert.deepEqual(ui.calls,[]);
+  }
+});
+
 test('unsupported Quit DFU stays pending without retries, firmware writes or a fabricated backup',async()=>{
   const ui=await quitBackupDfuWorkbench();
   await ui.elements.get('quit-backup-dfu').onclick();
@@ -8293,6 +8488,22 @@ test('DFU summary gives a next step for saved-only and crash-loop recovery',asyn
   assert.match(ui.evaluate("recoverySummary({idle:true,available:['B']})"),/Choose a saved slot/);
   assert.match(ui.evaluate("recoverySummary({idle:true,bootLoop:true,available:['current']})"),/Repeated startup failures/);
   assert.match(ui.evaluate("recoverySummary({idle:true,available:['current']})"),/Starting the current image may run the eraser again/);
+});
+
+test('RAK3401 OEM handoff gives recovery guidance even when the separate failure counter is clear',()=>{
+  const ui=workbench({productionDefaults:true});
+  const raw={
+    info:Uint8Array.of(1,120,1,0,0,0xe0,10,0,0xff,16,4,2),
+    profile:Uint8Array.of(1,0xab,0xb6,0,0xc5,0x7d,0x17,0x54,3,3,4,0),
+  };
+  ui.context.info=decodedReport(raw).info;
+  assert.match(ui.evaluate('recoverySummary(info)'),/Image rejected.*No bootable application.*Update.*application-only.*Skip factory erase/);
+  // After the USB recovery the profile records success, but the application
+  // is still missing until the separate MeshCore ZIP has been installed.
+  raw.info.set([1,17,4,2],8);
+  raw.profile.set([1,0,4,0],8);
+  ui.context.info=decodedReport(raw).info;
+  assert.match(ui.evaluate('recoverySummary(info)'),/^No bootable application.*application-only/);
 });
 
 test('USB size rejection gives the application limit both before and after a factory erase',()=>{

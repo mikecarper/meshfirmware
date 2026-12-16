@@ -244,12 +244,13 @@ async function readStatus(link) {
 
 // Standalone diagnostics only subscribe to the control point. Never select,
 // create or execute an object on a radio that may have a resumable update.
-async function readRecoveryInfo(link) {
+async function readRecoveryInfo(link, checks) {
   const reply = await link.request([otafixInfo], 15);
   if (!reply) return null;
   const info = recoveryInfo(reply, 3);
   // Older receivers can treat an unknown control as a transfer attempt.
   if (info.version >= dfuProfileVersion) {
+    if (checks) checks.requireProfile = true;
     const profile = await link.request([otafixProfile], 15);
     if (profile) info.profile = dfuProfile(profile, 3, {bluetooth:true, idle:info.idle});
   }
@@ -270,6 +271,9 @@ export async function readDfuRecovery(device, discoveredService) {
       if (!detail) return {diagnostics};
     }
     const info = await readRecoveryInfo(link);
+    // A failed OEM handoff can leave D0 clear while D4 records the rejection.
+    // Keep the original failure byte separate from the last update result.
+    if (!status.reason && info?.profile?.lastUpdateIssue) diagnostics = info.profile.lastUpdateIssue;
     // Only probe a newer idle loader at the end of standalone diagnostics.
     // A missing image report must not invalidate the existing DFU report.
     if (info?.profile && info.idle && info.version > dfuProfileVersion) {
@@ -306,15 +310,16 @@ export async function bootBluetoothApplication(device, slot, expected) {
   }
 }
 
-async function readBootloaderStatus(link, component, size, target, log) {
+async function readBootloaderStatus(link, component, size, target, log, checks) {
   const status = await readStatus(link);
   if (!status) {
     if (component === 'bootloader') throw new Error('This radio did not confirm Bluetooth bootloader updates. Use USB to update the bootloader.');
-    // A known OTAFIX target must identify itself on every connection. An
-    // unsupported response here can mean a different radio was selected.
-    if (target) throw new Error('This bootloader did not report the expected OTAFIX profile. Check the selected radio or use USB.');
+    // Only an explicit unsupported reply from an unknown receiver permits
+    // legacy application DFU. Never downgrade the checks on reconnect.
+    if (target && checks.requireStatus) throw new Error('This bootloader did not report the expected OTAFIX profile. Check the selected radio or use USB.');
     return;
   }
+  checks.requireStatus = true;
   const { reason, capacity } = status;
   if (reason) log(`Previous DFU issue: ${lastFailure[reason] || 'code ' + reason}.`);
   if (component === 'bootloader') {
@@ -324,11 +329,13 @@ async function readBootloaderStatus(link, component, size, target, log) {
   // Recheck the actual DFU connection, including on resume. The original
   // Companion and the bootloader come from separate Bluetooth choosers.
   if (target || component === 'bootloader') {
-    const info = await readRecoveryInfo(link);
-    if (!info?.profile || !target || info.profile.hardwareVersion !== target.hardwareVersion ||
-        info.profile.fwid !== target.fwid || info.profile.recovery) {
+    const info = await readRecoveryInfo(link, checks);
+    const profile = info?.profile;
+    if (!info?.secureBle || !info.version || !target || (checks.requireProfile && !profile) ||
+        (profile && (profile.hardwareVersion !== target.hardwareVersion || profile.fwid !== target.fwid || profile.recovery))) {
       throw new Error('Could not match the bootloader and Bluetooth stack to this update. Check the selected radio or use USB.');
     }
+    if (!reason && profile?.lastUpdateIssue) log(profile.lastUpdateIssue);
     if (info.signed) throw new Error('This radio requires signed updates. Choose a signed package for its installed key.');
     if (info.low) throw new Error('The radio reports low voltage. Connect power before continuing.');
     // A retained transfer already owns its space and reports zero free bytes.
@@ -407,12 +414,16 @@ export async function uploadSecureDfu(device, { command, image, target, componen
     report(`Sending ${component} over Bluetooth`);
   };
   let profile = { interval: receiptInterval, tryFast: true };
+  // Direct DFU may have no Companion version. Probe the selected receiver
+  // before any object operation and remember its capabilities across retries.
+  const strict = diagnostics || component === 'bootloader';
+  const checks = { requireStatus: strict, requireProfile: strict };
   while (true) {
     const link = new SecureDfuLink(device);
     try {
       await link.open();
-      if (diagnostics || component === 'bootloader') {
-        await readBootloaderStatus(link, component, image.length, target, onDiagnostic);
+      if (target || strict) {
+        await readBootloaderStatus(link, component, image.length, target, onDiagnostic, checks);
       }
       const resumedFrom = await transferImage(link, command, image, profile, onReceipt, report, beforeActivate);
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');

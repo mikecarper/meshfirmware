@@ -1,9 +1,9 @@
 import './style.css';
-import { sameDfuProfile } from './dfu-recovery.js';
+import { sameDfuProfile, dfuProfileVersion } from './dfu-recovery.js';
 import { readCurrentUf2 } from './current-uf2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { inspectFirmware, checkedZip, crc32, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
-import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo, readUsbLoader, checkNrfApplicationCapacity } from './serial.js';
+import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo, readUsbLoader, checkNrfApplicationCapacity, checkNrfApplicationTarget } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
@@ -639,7 +639,7 @@ function syncInstallMode(){
   const modeLabel=state.installMode==='install'?'install':'update';
   const dfuLabel=state.pkg?.architecture==='nrf52'||catalogArchitecture()==='nrf52'?' (DFU)':'';
   $('prepare-label').textContent=`Prepare ${modeLabel} only${dfuLabel}`;
-  $('flash-label').textContent=state.installMode==='install'?'Review erase & install':state.pkg&&selectedBootloader(state.pkg)?'Review & flash bootloader':'Review & flash';
+  $('flash-label').textContent=state.recovery?'Review application only':state.installMode==='install'?'Review erase & install':state.pkg&&selectedBootloader(state.pkg)?'Review & flash bootloader':'Review & flash';
   const locked=installModeLocked();for(const id of ['install-mode-update','install-mode-install'])$(id).disabled=state.busy||locked;
   const component=state.pkg&&(state.pkg.expert||(state.pkg.architecture==='nrf52'&&(state.pkg.kind!=='application'||state.pkg.erase)));
   $('install-mode-hint').textContent=locked?(canStartNewRadio()?'Use Flash a new device to begin another update, or optionally verify the previous device.':'Finish the pending USB handoff, reset, recovery or migration before changing the installation mode. The original image and recovery checks are retained.'):component?'Advanced component/recovery file loaded. Its own board, offset and destructive-write checks still apply; this switch filters application builds.':state.installMode==='install'?'Erase & new install deletes node identity and settings. ESP32 uses a merged image; nRF52 validates an erase ZIP first, then writes the application after you reselect the same radio.':'Update writes the application without a whole-chip erase. Required partition migration is checked separately.';
@@ -1089,7 +1089,9 @@ function controls() {
   // recovery/migration step or a deliberately selected destructive action.
   if(state.espRecovery)revealPanel('esp-retry-options');
   if(state.migration||state.plan?.needed)revealPanel('migration-options');
-  if(state.recovery||(state.pkg?.architecture==='nrf52'&&$('flash-action').value==='wipe'))revealPanel('nrf-actions');
+  $('nrf-actions').hidden=!!state.recovery;
+  if(state.recovery)$('install-mode-hint').textContent='Recovery installs the matching application without repeating the erase.';
+  else if(state.pkg?.architecture==='nrf52'&&$('flash-action').value==='wipe')revealPanel('nrf-actions');
   if(state.plan?.written)revealPanel('verification-options');
   if(state.migrationApproval){
     document.querySelectorAll('[data-lock]').forEach(el=>{el.disabled=true;});
@@ -1205,6 +1207,8 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
 }
 let openingApplication=null;
 function disconnectSelectedPort(){
+  state.blockedDfuPort=null;
+  state.profileDfuPort=null;
   // A cycling DFU port can disappear before the user can copy its report.
   // Preserve only the last completed read, never permission or boot actions.
   const snapshot=!state.flashProgress&&state.dfuSummary?.source==='USB'&&sameUsbSelection(state.dfuSummary)
@@ -2012,7 +2016,7 @@ async function connectBluetoothRadio({verification=false}={}){
       state.bluetooth=null;
       rememberLoader('Bluetooth',reportedLoader(report));
       $('bluetooth-status').textContent='Bluetooth DFU read complete. Disconnected from the radio.';
-      if(report.info?.image){
+      if(report.info?.image||report.info?.profile){
         cacheDfuSummary(report,'Bluetooth');
         log('Bluetooth DFU · '+state.dfuSummary.text);
         notice(recoverySummary(report.info));
@@ -2689,8 +2693,8 @@ async function readSelectedBootloaderInfo(){
   if(state.port!==port||state.generation!==generation||state.pkg!==pkg||state.plan!==plan||!available())fail('Selected radio or workflow changed while the file chooser was open. No file evidence was retained; choose the same radio and try again.');
   if(layoutOnly){
     state.nrfSoftDeviceInfo=null;
-    const {softDevice}=parseBootloaderInfo(file.text);
-    if(softDevice&&softDevice!=='not found')state.nrfSoftDeviceInfo=Object.freeze({port,softDevice});
+    const {softDevice,version}=parseBootloaderInfo(file.text);
+    if(softDevice&&softDevice!=='not found')state.nrfSoftDeviceInfo=Object.freeze({port,softDevice,version});
     notice(nrfSoftDeviceWarning(pkg,selectedNrfSoftDevice())||(state.nrfSoftDeviceInfo?'SoftDevice information read for flash review.':'This INFO_UF2.TXT does not report an installed SoftDevice. You can still continue.'));return;
   }
   let info;try{info=parseBootloaderInfo(file.text);}catch(error){clearBootloaderInfoEvidence();state.device=null;state.detectedHardware=null;state.boardDetected=false;state.applicationProbeFailed=true;delete state.manualSelections.hardware;resetAutomaticBoardSelection('The bootloader file was invalid. No previous automatic board choice was retained.');throw error;}
@@ -2988,11 +2992,19 @@ function currentUf2Check(){
   return sameUsbSelection(check)&&check.bluetooth===state.bluetooth&&check.pkg===state.pkg ? check : null;
 }
 function currentImageBlocked(){
-  return ['erase','staged','invalid'].includes(currentUf2Check()?.result?.kind) ||
+  return !!(state.port&&state.blockedDfuPort===state.port) ||
+    ['erase','staged','invalid'].includes(currentUf2Check()?.result?.kind) ||
     !!(state.port&&sameUsbSelection(state.dfuSummary)&&state.dfuSummary.blockStart);
 }
 function cacheDfuSummary(report,source){
   const {info}=report;
+  if(source==='USB'&&state.port){
+    if(info.version>=dfuProfileVersion)state.profileDfuPort=state.port;
+    // 2.4.16 can rule out an application even though it cannot identify
+    // an eraser. Never ask to quit DFU for a backup it cannot provide.
+    if((info.idle&&Array.isArray(info.available)&&!info.available.includes('current'))||
+       (info.image&&(!info.image.valid||info.image.kind!=='application')))state.blockedDfuPort=state.port;
+  }
   state.dfuSummary={port:state.port,generation:state.generation,source,
     blockStart:info.image && (!info.image.valid || info.image.kind!=='application'),
     text:[info.text,info.profile?.text,info.image?.text].filter(Boolean).join(' · ')+
@@ -3159,7 +3171,12 @@ function recoverySummary(info) {
   if (info.image?.kind==='erase') return 'Factory erase utility found. Choose Update with an application-only build. Do not erase again.';
   if (info.image?.kind==='staged') return 'The previous bootloader update is still pending. Check the DFU diagnostics before retrying.';
   if (info.image && !info.image.valid && info.image.size) return info.image.text;
-  if (!info.available.length) return 'No startup image available. Install firmware for this board.';
+  if (!info.available.length) {
+    // A legacy handoff can leave a rejected profile result with a zero
+    // failure counter. Neither proves the loader itself needs reinstalling.
+    const reason = info.profile?.imageRejected ? 'Image rejected. ' : '';
+    return reason+'No bootable application. Choose Update with a matching application-only build. Skip factory erase.';
+  }
   if (!info.available.includes('current')) return 'Choose a saved slot to restore firmware.';
   if (info.bootLoop) return 'Repeated startup failures. Choose working firmware for this board.';
   if (info.image?.valid) return info.image.text;
@@ -3254,6 +3271,9 @@ $('current-uf2-file').onchange=async()=>{
   catch(error){ check.error=error.message; }
   if(currentUf2Check()!==check)return;
   if(check.result){
+    // A different firmware choice clears the byte comparison. It does not
+    // make it safe to start an eraser on the still-connected USB radio.
+    if(check.port&&currentImageBlocked())state.blockedDfuPort=check.port;
     await checkRadio({fileOnly:true});
     if(currentUf2Check()!==check)return;
   }
@@ -3292,7 +3312,8 @@ for(const prefix of ['backup','question-backup']){
   $(`copy-${prefix}-json`).onclick=()=>copyBackupJson(prefix);
 }
 $('clear-backup-json').onclick=()=>{clearBackupJson();notice('Backup JSON boxes cleared. Existing downloaded files and your clipboard were not changed.');};
-const backupApplicationRebootAdvice='Use Quit DFU & back up to start the existing application with a compatible OTAFIX bootloader. Older bootloaders may need RESET pressed once without holding a button, or USB unplugged and reconnected once. The flasher will reconnect and take a fresh backup if its previously identified application port returns. Otherwise, choose the same radio’s application USB port below. A working application must be installed before settings can be backed up.';
+const backupApplicationRebootAdvice='Use Quit DFU & back up only if a working application is installed. If you ran a factory erase, choose Update and install the matching application instead. The flasher will reconnect to the previously identified application port or ask you to choose it.';
+const blockedBackupAdvice='The installed image cannot be used for backup. Do not restart an erase utility. Choose Update and install the matching application.';
 function requireBackupReconnectAllowed(){
   if(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.verification||state.plan?.written||state.esp||state.flashProgress)throw Object.assign(new Error('Finish the pending write, recovery, migration or verification before returning to the application for backup. Do not reboot an active operation.'),{backupReconnectBlocked:true});
 }
@@ -3302,13 +3323,13 @@ function showBackupApplicationHelp(reason){
   const key=state.backupApplicationRequest?.expectedPublicKey||state.knownApplicationPort?.publicKey;
   const expectedPublicKey=/^[a-f0-9]{64}$/i.test(key||'')?key:null;
   state.backupApplicationRequest=previous?.expectedPublicKey===expectedPublicKey?previous:{expectedPublicKey};
-  $('backup-application-status').textContent=backupApplicationRebootAdvice;
+  $('backup-application-status').textContent=currentImageBlocked()?blockedBackupAdvice:backupApplicationRebootAdvice;
   $('backup-application-help').hidden=false;
   log(`Application backup connection: ${reason}`);
-  notice('Backup needs the running application. Use Quit DFU & back up, or restart the radio and choose its application port.');
+  notice(currentImageBlocked()?blockedBackupAdvice:'Backup needs the running application. Choose its application port.');
 }
 function backupApplicationRequired(){
-  const detail=state.backupApplicationRequest?.quitAttempted?'Application startup requested. Waiting for the same radio’s application port; older bootloaders may need a normal reset.':'Backup is unavailable in DFU/ROM. Use Quit DFU & back up, or restart the radio and choose its application USB port.';
+  const detail=currentImageBlocked()?blockedBackupAdvice:state.backupApplicationRequest?.quitAttempted?'Application startup requested. Waiting for the same radio’s application port.':'Backup is unavailable in DFU/ROM. Choose the radio’s running application USB port.';
   return Object.assign(new Error(detail+' No firmware was written by this attempt.'),{backupApplicationRequired:true});
 }
 async function readBackupApplicationPort(port,{expectedPublicKey=null}={}){
@@ -3380,6 +3401,9 @@ async function quitDfuForBackup(){
     if((!selected&&!disconnected)||state.pkg!==pkg||state.backupApplicationRequest!==request)throw Object.assign(new Error('The radio or firmware changed while requesting application startup. No second request was sent.'),{backupReconnectStale:true});
     requireBackupReconnectAllowed();
   };
+  if(!await confirmDfuImageStart())return;
+  assertCurrent();
+  if(!canQuitDfuForBackup())fail('Application startup is no longer available. No command was sent.');
   request.quitAttempted=true;request.quitPort=port;
   state.backupApproved=null;state.plan=null;state.nrfPrepareResume=null;
   const link=new SerialLink(port);let opened=false,writeAttempted=false;
@@ -3392,7 +3416,7 @@ async function quitDfuForBackup(){
     log('Application-start request may have reached the bootloader before USB disconnected. No second request was sent.');
   }finally{if(opened)await link.close();}
   assertCurrent();
-  $('backup-application-status').textContent='Application startup requested. Keep the radio powered. The flasher will check its previously identified application port and take a fresh backup when it returns. If a new interface needs permission, choose its application USB port. If it stays in DFU, use a normal reset; older bootloaders may not support this command.';
+  $('backup-application-status').textContent='Application startup requested. Keep the radio powered. The flasher will check its previously identified application port and take a fresh backup when it returns. If a new interface needs permission, choose its application USB port. Older bootloaders may not support this command.';
   notice('Quit DFU requested; application startup and backup are still pending. No firmware was written.');
 }
 function requestAutomaticBackupReconnect(){
@@ -3669,9 +3693,11 @@ async function ensureBackup() {
   }
   if(bootloader) {
     const port=state.port,generation=state.generation,pkg=state.pkg;
-    const answer=await choose('Backup needs application mode','Settings cannot be read from DFU/ROM. Return to the running application to take a fresh backup, or continue without backup. If the application is not available, the flasher will guide a normal reset and reconnect. No firmware is written to attempt a backup.',[['cancel','Stop'],['application','Return to application & back up'],['skip','Continue without backup']]);
+    const blocked=currentImageBlocked();
+    const answer=await choose('Backup needs application mode',blocked?blockedBackupAdvice:'Settings cannot be read from DFU/ROM. Return to the running application to take a fresh backup, or continue without backup.',[['cancel','Stop'],...(blocked?[]:[['application','Return to application & back up']]),['skip','Continue without backup']]);
     if(state.port!==port||state.generation!==generation||state.pkg!==pkg)fail('The selected radio or firmware changed while the DFU backup question was open. Prepare again; no backup approval was retained.');
     if(answer==='application'){
+      if(blocked||currentImageBlocked())fail(blockedBackupAdvice);
       if(!await tryBackupApplication({restartDfu:true}))throw backupApplicationRequired();
       return ensureBackup();
     }
@@ -3938,7 +3964,9 @@ function completeNrfTransfer(pkg){
     notice(reinstall?'Application transfer completed. Reconnect the same radio’s application USB port to verify and restore settings.':'DFU transfer completed. Flash a new device, or optionally reconnect this radio’s application port to verify startup.');
   }
   else{clearVerification();if(state.device)state.device.bootloaderVersion=null;notice('DFU component transfer completed. Installed bootloader/SoftDevice startup remains unverified; the completed recovery is released so you can select the application ZIP next.');}
+  const recoveredApp=state.recovery&&pkg.kind==='application';
   state.recovery=null;persistFlow('recovery','meshfirmware.nrfRecovery');state.handoff=false;state.backupApproved=null;
+  if(recoveredApp){state.installMode='update';installModeSource=null;syncInstallMode();}
   if(returnToApplication){
     const backup=state.bootloaderBackup;
     if(backedUpBootloader&&backup?.phase==='prepared'&&backup.bootloaderSha===pkg.sha256&&
@@ -5183,7 +5211,7 @@ async function selectUsbPort({flashResult=null}={}){
     if(ready){
       notice('Preparing the retained application. The erase will not be repeated.');
       await reviewAndFlashSelectedFirmware();
-    }else notice(state.recovery.eraseComplete?'Load the original application ZIP to finish the installation.':'Erase completion is uncertain. Inspect to retry the validated erase step before the final image; it will not be silently skipped.');
+    }else notice(state.recovery.eraseComplete?'Load the original application or choose a matching application-only build.':'Erase completion is uncertain. Check the radio and select a matching application to continue without repeating the erase.');
     return;
   }
   if(state.espRecovery){
@@ -5663,14 +5691,70 @@ async function resolveNrfPortMode(pkg){
   assertCurrent();if(!accepted)fail('DFU port confirmation cancelled. No reset or firmware write was sent.');
   state.nrfManualDfu=Object.freeze({port,generation,pkg,sha256:pkg.sha256,installMode,hardware});updateConnectionChoice();
 }
+// The factory eraser is itself a bootable application. Confirm the final
+// application can be accepted before authorizing that first destructive step.
+function checkUsbApplication(pkg,info,hardware){
+  if(!info?.serial||!info.idle||info.low||info.signed)fail('Cannot confirm USB DFU readiness. Check power, connection and the bootloader signing mode.');
+  checkNrfApplicationCapacity(pkg,info);
+  if(!info.profile||info.profile.recovery)fail('Cannot confirm the installed DFU profile. Reconnect the radio and try again.');
+  checkNrfApplicationTarget(pkg,info.profile);
+  const match=resolveDfuProfile(info.profile,state.bootloaderCatalog?.manifest,state.recoveryCatalog,state.items);
+  if(!match?.compatible||!hardware||
+    (match.hardware?canonicalHardware(match.hardware)!==canonicalHardware(hardware):match.id!==state.item?.bootloaderInfo?.profile)){
+    fail('The USB bootloader does not match the selected hardware. Check the radio and application build.');
+  }
+  return match;
+}
+async function prepareRecoveryApplication(pkg,recovery){
+  const {port,generation,item,installMode}=state;
+  const replacing=recovery.sha256!==pkg.sha256;
+  // A RAK in DFU often has no running model. Its payload and selected board
+  // must still agree, and the normal physical-board confirmation still runs.
+  const board=boardAssessment(pkg);
+  const missingDevice=board.deviceFamily==='unknown'&&['rak3401','rak4631'].includes(board.payloadFamily)&&
+    board.payloadFamily===board.selectionFamily;
+  if(!ordinaryNrfApplication(pkg)||!dfuIds.has(portId(port))||!recovery.hardware||
+    !item||!state.items.includes(item)||item.project!=='MeshCore'||item.action!=='flash'||
+    item.name!==pkg.name||item.local||state.localFirmware||!item.bootloaderInfo?.profile||
+    (item.sha256&&item.sha256!==pkg.sha256)||
+    canonicalHardware(item.hardware)!==canonicalHardware(recovery.hardware)||
+    firmwareBoardAssessment(pkg).status==='mismatch'||(board.requiresOverride&&!missingDevice)){
+    fail('Select the original final firmware or a matching MeshCore application-only build for the same radio. No erase will be repeated.');
+  }
+  const assertCurrent=()=>{
+    if(state.port!==port||port.connected===false||generation!==state.generation||state.pkg!==pkg||
+      state.item!==item||state.recovery!==recovery||state.installMode!==installMode||recovery.phase!=='final'){
+      fail('Recovery selection changed. No firmware was sent.');
+    }
+  };
+  const link=new SerialLink(port);
+  let info;
+  await link.open();
+  try{
+    assertCurrent();
+    info=(await readNrfDfuInfo(link,{image:false,assertCurrent}))?.info;
+  }finally{await link.close();}
+  assertCurrent();
+  const match=checkUsbApplication(pkg,info,recovery.hardware);
+  if(!match.hardware||match.id!==item.bootloaderInfo.profile)fail('Cannot confirm a unique matching DFU profile. No application was sent.');
+  const warning=(recovery.eraseComplete?'':'The previous erase was not confirmed. Stored data may remain. ')+
+    'Confirm this is the same physical radio. Only the selected application will be sent. The erase will not be repeated.';
+  if(!await confirm(replacing?'Replace the pending application?':'Continue without another erase?',
+    recovery.hardware+'\n'+(replacing?recovery.name+' → ':'')+pkg.name+'\nSHA-256 '+pkg.sha256,warning,'APPLICATION ONLY'))return;
+  assertCurrent();
+  // Keep the original pending digest until the final transfer succeeds.
+  // Cancellation or another disconnect must not authorize a replacement.
+  state.plan={installMode,generation,port,sha256:pkg.sha256,erasePkg:null,returnProfile:info};
+  notice('Application ready for review. No further erase.');
+}
 async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=false}={}) {
   assertRadioDefaultsReady();
   assertFirmwareNotCompleted();
   if (missingCatalogErase()) fail('This build has no published serial erase ZIP. Choose a recovery option under Installation.');
   if(!state.pkg&&$('artifact').value)await fetchSelectedFirmware();
   const pkg = state.pkg; if (!pkg) fail('Select an exact firmware build first.'); await closeEsp();
-  if(state.recovery&&state.recovery.sha256!==pkg.sha256)fail('nRF52 recovery is pending. Select its original final firmware; another image will not be substituted.');
   if(state.recovery&&state.recovery.phase!=='final')fail('Erase requires an explicit selection of the same radio’s newly enumerated DFU port.');
+  if(state.recovery&&pkg.architecture!=='nrf52')fail('nRF52 recovery is pending. Select its original final firmware.');
   if(state.migration && (pkg.architecture!=='esp32' || state.migration.sha256!==pkg.sha256)) fail('Select the original ESP32 firmware for the pending migration. No reset is permitted for another image.');
   if(state.espRecovery&&(pkg.architecture!=='esp32'||state.espRecovery.sha256!==pkg.sha256))fail('Select the original exact ESP32 firmware for this pending write retry.');
   assertInstallModePackage(pkg);
@@ -5697,7 +5781,8 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
       if(reviewAfterReconnect&&ordinaryUpdate&&await tryUsbSlotUpdate(pkg))return;
       await requestNrf52Handoff({resumePreparation:true,reviewAfterReconnect:reviewAfterReconnect&&(ordinaryUpdate||bootloaderShortcut)});return;
     }
-    const wipe=!pkg.erase&&(state.recovery?!state.recovery.eraseComplete:pkg.kind==='application'&&$('flash-action').value==='wipe'),erasePkg=wipe?await erasePackage():null;
+    if(state.recovery&&(!state.recovery.eraseComplete||state.recovery.sha256!==pkg.sha256))return prepareRecoveryApplication(pkg,state.recovery);
+    const wipe=!state.recovery&&!pkg.erase&&pkg.kind==='application'&&$('flash-action').value==='wipe',erasePkg=wipe?await erasePackage():null;
     state.plan = { installMode:state.installMode,generation:state.generation,port:state.port,sha256:pkg.sha256,erasePkg };
     progress(0,erasePkg?'DFU ready. Review & flash will erase first, then install the selected firmware after reconnecting.':'DFU ready. Review & flash the selected firmware.');
     notice(erasePkg?'Both final firmware and destructive erase ZIP validated. Review & flash runs erase first, retains the final image, and requires reselecting the same DFU radio before final write.':'DFU ZIP validated. Board identity and any directional override will be checked immediately before this write.'); return;
@@ -5936,7 +6021,7 @@ async function inspectDfuReturn(port,expected){
     'Application startup is unverified. The installed image may be an erase utility.';
   const detail='The radio returned to DFU. '+reason+(comparable?
     (matches?' Size and checksum match the intended application.':' The installed bytes differ from the intended application.'):'');
-  log('After '+expected.name+' · '+detail+' '+[info?.text,info?.profile?.text,info?.image?.text,report?.diagnostics].filter(Boolean).join(' · '));
+  log('After '+expected.name+' · '+detail+' '+[info?.text,info?.profile?.text,info?.image?.text,report?.failure&&report.diagnostics].filter(Boolean).join(' · '));
   closeFlashResult();
   if(matches){
     notice(detail+' Copy the support report before retrying. No erase or write was sent.',true);
@@ -6065,29 +6150,60 @@ async function flashPreparedFirmware() {
     const recovery={sha256:pkg.sha256,name:pkg.name,hardware:selectedHardware(),deviceModel:isBootloaderInfo()?null:state.device?.model||null,eraseUrls:state.item?.erase||state.recovery?.eraseUrls||[],phase:'erasing',eraseComplete:false,...(isMeshtasticMigration()?{sourceFirmware:'meshtastic'}:{})};
     const port=state.port,link=new SerialLink(port);
     const watch=watchDfuReturn(port,pkg);
-    let before,continueInstall=false;
+    const checkBeforeErase=pkg.kind==='application'&&pkg.mode===4;
+    let before,continueInstall=false,autoResume=false;
+    const assertEraseSelection=()=>{
+      if(state.port!==port||port.connected===false||state.generation!==watch.generation||state.pkg!==pkg||state.plan!==plan||state.item!==watch.item||selectedHardware()!==recovery.hardware)fail('USB selection changed. Nothing was erased.');
+    };
+    const beginErase=()=>{
+      assertEraseSelection();
+      state.recovery=recovery;persistFlow('recovery','meshfirmware.nrfRecovery');
+    };
     try{
       await link.open();
       // Check the final BIN before sending even the erase utility. A ZIP
       // containing a bootloader updater can itself be an oversized app.
-      if(pkg.kind==='application'&&pkg.mode===4&&dfuIds.has(watch.usb)){
-        before=(await readNrfDfuInfo(link,{image:false}))?.info;
-        try{checkNrfApplicationCapacity(pkg,before);}
-        catch(error){fail(error.message+' Nothing was erased.');}
-        if(before?.profile){
-          const match=resolveDfuProfile(before.profile,state.bootloaderCatalog?.manifest,state.recoveryCatalog,state.items);
-          if(match?.compatible&&match.hardware&&canonicalHardware(match.hardware)!==canonicalHardware(recovery.hardware))fail('The USB bootloader does not match the selected hardware. Nothing was erased.');
-          if(!before.idle||before.low||before.profile.recovery||before.signed)fail('The bootloader cannot accept this erase and application pair. Nothing was erased.');
-          if(!ordinaryNrfApplication(pkg)||settingsPlan||!match?.compatible||!match.hardware)before=null;
+      if(checkBeforeErase){
+        assertEraseSelection();
+        before=(await readNrfDfuInfo(link,{image:false,assertCurrent:assertEraseSelection}))?.info;
+        assertEraseSelection();
+        if(before?.version>=dfuProfileVersion)state.profileDfuPort=port;
+        const installed=[state.device?.bootloaderVersion,state.bootloaderInfo?.port===port&&state.bootloaderInfo.info.version,
+          state.nrfSoftDeviceInfo?.port===port&&state.nrfSoftDeviceInfo.version].filter(Boolean);
+        if(before?.version>=dfuProfileVersion){
+          try{
+            const match=checkUsbApplication(pkg,before,recovery.hardware);
+            autoResume=dfuIds.has(watch.usb)&&ordinaryNrfApplication(pkg)&&!settingsPlan&&!!match.hardware;
+          }catch(error){fail(error.message+' Nothing was erased.');}
+        }else{
+          // A lost capabilities reply is not evidence of an older loader.
+          const legacy=installed.some(v=>['older','non-otafix'].includes(assessBootloaderVersion(v,'2.4.16').status));
+          if(state.profileDfuPort===port||(!before?.version&&!legacy)||installed.some(v=>assessBootloaderVersion(v,'2.4.15').status==='newer')){
+            fail('Cannot confirm USB DFU capacity. Nothing was erased. Reconnect and try again, or use Update with a matching application-only ZIP. For older loaders, read INFO_UF2.TXT first.');
+          }
+          if(before&&(!before.idle||before.low||!before.serial||before.signed))fail('The bootloader cannot accept this erase. Nothing was erased.');
+          checkNrfApplicationCapacity(pkg,before);
+          if(softDeviceWarnings.length)fail('The selected application or erase ZIP does not match the reported SoftDevice. Nothing was erased.');
+          if(!await confirm('Older bootloader',pkg.name,'Application compatibility cannot be verified before erasing. Use Update to keep settings. Continue only with the exact matching application.','LEGACY ERASE'))return;
         }
       }
-      if(state.port!==port||state.generation!==watch.generation||state.pkg!==pkg||state.plan!==plan||state.item!==watch.item||selectedHardware()!==recovery.hardware)fail('USB selection changed. Nothing was erased.');
-      state.recovery=recovery;persistFlow('recovery','meshfirmware.nrfRecovery');
-      await withFlashProgress(plan.erasePkg.name,'Preparing erase DFU…',()=>flashNrf(link,plan.erasePkg,progress),{sha256:plan.erasePkg.sha256,completionPhase:'erase',nextFirmwareName:pkg.name});
+      assertEraseSelection();
+      const beforeErase=checkBeforeErase?info=>{
+        if(before?.profile){
+          if(!sameDfuProfile(before,info))fail('The USB DFU profile changed or timed out. Nothing was erased.');
+          checkUsbApplication(pkg,info,recovery.hardware);
+        }else if(info){
+          if(info.version>=dfuProfileVersion||!info.idle||info.low||!info.serial||info.signed)fail('The bootloader state changed. Check the radio again. Nothing was erased.');
+          checkNrfApplicationCapacity(pkg,info);
+        }
+        beginErase();
+      }:null;
+      if(!beforeErase)beginErase();
+      await withFlashProgress(plan.erasePkg.name,'Preparing erase DFU…',()=>flashNrf(link,plan.erasePkg,progress,{beforeErase}),{sha256:plan.erasePkg.sha256,completionPhase:'erase',nextFirmwareName:pkg.name});
       recovery.eraseComplete=true;
       persistFlow('recovery','meshfirmware.nrfRecovery');
-      if(before?.profile)await waitForErasedPort(watch);
-      continueInstall=!!before?.profile&&sameDfuReturn(watch)&&state.recovery===recovery&&state.installMode===plan.installMode&&
+      if(autoResume)await waitForErasedPort(watch);
+      continueInstall=autoResume&&sameDfuReturn(watch)&&state.recovery===recovery&&state.installMode===plan.installMode&&
         selectedHardware()===recovery.hardware&&!state.radioDefaults?.postFlashPlan;
     }finally{
       await link.close();
@@ -7443,7 +7559,7 @@ window.addEventListener('click',event=>{
   if(['firmware-choices','backups','console','capabilities','advanced-options','reader-books','pet-tracking','check-uf2'].includes(id))revealPanel(id);
 });
 if(state.migration) notice('A partition migration is pending in this browser. Keep power connected, select its original firmware and the same device. Application commands are blocked until final verification.');
-if(state.recovery)notice('An nRF52 erase/recovery is pending. Select its original final ZIP and explicitly choose the same radio’s DFU port.');
+if(state.recovery)notice('nRF52 recovery is pending. Choose the same radio’s DFU port and the matching application. No further erase is needed.');
 if(state.espRecovery)notice('An interrupted ESP32 write is pending. Select its original exact image and the same radio’s waiting ROM port without resetting it.');
 $('iphone-bluetooth-help').hidden=!appleMobile;
 const androidMobile=/Android/i.test(navigator.userAgent);

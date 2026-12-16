@@ -227,6 +227,8 @@ export async function readNrfDfuInfo(link, {preflight = false, assertCurrent, im
       if (!view.getUint32(8, true)) return null;
       return dfuProfile(view, 4);
     }, preflight, assertCurrent);
+    // The last update can fail even when the separate DFU error byte is clear.
+    if (!report.failure && report.info.profile?.lastUpdateIssue) report.diagnostics = report.info.profile.lastUpdateIssue;
     // The loader checks the entire application. Allow a slow response on
     // diagnostics only, never delay transfer preflight or startup requests.
     if (image && !preflight && report.info.profile && report.info.idle && report.info.version > dfuProfileVersion) {
@@ -302,7 +304,16 @@ export function checkNrfApplicationCapacity(pkg,info) {
   fail('The application needs '+pkg.appSize+' bytes. The bootloader allows '+info.capacity+' bytes. '+advice);
 }
 
-export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null, checkProfile, requireProfile = false} = {}) {
+// Check the same init packet before a factory erase as before sending the
+// application itself. A ZIP that fits can still target a different SoftDevice.
+export function checkNrfApplicationTarget(pkg,profile) {
+  const init=new DataView(pkg.init.buffer,pkg.init.byteOffset,pkg.init.byteLength);
+  const required=Array.from({length:init.getUint16(8,true)},(_,i)=>init.getUint16(10+2*i,true));
+  if(init.getUint16(0,true)!==0x52||!required.length)fail('OTAFIX requires an nRF52 ZIP with a SoftDevice list.');
+  if(!required.includes(0xfffe)&&!required.includes(profile.fwid))fail('The application is incompatible with the installed SoftDevice (0x'+profile.fwid.toString(16)+'). Choose a matching ZIP.');
+}
+
+export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null, checkProfile, requireProfile = false, beforeErase} = {}) {
   if(!Number.isInteger(ackTimeoutMs)||ackTimeoutMs<1||ackTimeoutMs>60000)fail('DFU acknowledgement timeout must be 1–60000 ms.');
   if(activationCheck!==null&&typeof activationCheck!=='function')fail('DFU activation check must be a function or null.');
   if (hash(pkg.payload) !== pkg.payloadHash || hash(pkg.init) !== pkg.initHash || nrfMetadataHash(pkg)!==pkg.metadataHash) fail('DFU bytes or component metadata changed after validation.');
@@ -411,21 +422,19 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   // OTAFIX 2.4.16 reports capabilities and profile instead of the older
   // readiness states. Its USB ACK follows synchronous processing of each
   // packet, including any page erase. Never infer this from the USB ID.
-  let pacedByAck=false;
+  let pacedByAck=false,info;
   if(!bootloaderStatus&&applicationPayload){
-    const report=await readNrfDfuInfo(link,{preflight:!requireProfile,image:false});
-    const info=report?.info;
+    const report=await readNrfDfuInfo(link,{preflight:!requireProfile&&!beforeErase,image:false});
+    info=report?.info;
     if(info?.version>=dfuProfileVersion&&info.serial){
       if(!info.idle)fail('The bootloader is busy. Wait for the current update to finish.');
       if(info.low)fail('The bootloader reports low voltage. Connect power and restart the radio.');
-      checkNrfApplicationCapacity(pkg,info);
+      try{checkNrfApplicationCapacity(pkg,info);}
+      catch(error){onProgress(0,'Application not sent. Choose a smaller build.');throw error;}
       if(info.signed&&pkg.dfuVersion!==0.8)fail('This bootloader requires a signed application ZIP.');
       const profile=info.profile;
       if(applicationOnly&&profile&&!profile.recovery){
-        const init=new DataView(pkg.init.buffer,pkg.init.byteOffset,pkg.init.byteLength);
-        const required=Array.from({length:init.getUint16(8,true)},(_,i)=>init.getUint16(10+2*i,true));
-        if(init.getUint16(0,true)!==0x52||!required.length)fail('OTAFIX requires an nRF52 ZIP with a SoftDevice list.');
-        if(!required.includes(0xfffe)&&!required.includes(profile.fwid))fail('The application is incompatible with the installed SoftDevice (0x'+profile.fwid.toString(16)+'). Choose a matching ZIP.');
+        checkNrfApplicationTarget(pkg,profile);
         checkProfile?.(profile,info);
         pacedByAck=true;
         onProgress(0,'OTAFIX ready. Starting the transfer…',{preparing:true});
@@ -433,6 +442,9 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
     }
   }
   if(requireProfile&&(!pacedByAck||!checkProfile))fail('Cannot confirm the returning DFU radio. Select the same port again. No firmware was sent.');
+  // The erase helper also has its own preflight. Recheck the pending final
+  // application against that live response immediately before START.
+  beforeErase?.(info);
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
     // START may have been accepted and triggered an erase even if the host

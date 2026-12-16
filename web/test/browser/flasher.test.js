@@ -8,6 +8,7 @@ import {after, before, test} from 'node:test';
 import {chromium} from 'playwright';
 import {BOOTLOADER_REPOSITORY} from '../../src/bootloader-catalog.js';
 import {nrfPackage} from '../../src/firmware.js';
+import {slipDecode} from '../../src/serial.js';
 import {publicFromPrivate,sealBackup} from '../../src/meshcore.js';
 import {legacyZip,trackerBootloader} from '../fixtures/legacy-dfu.js';
 import {heltecReport, loaderSnapshot} from '../fixtures/loader-selection.js';
@@ -1440,6 +1441,113 @@ test('CURRENT.UF2 link works offline without a selected port and shares only dia
   await page.waitForFunction(()=>document.getElementById('copy-radio-report').disabled);
   assert.equal(await page.locator('#radio-report-result').isHidden(),true);
   verifyTraffic(['private-radio-marker']);
+});
+
+test('built RAK3401 flasher handles a rejected 2.4.16 update, eraser and application-only recovery', {timeout: 35000},async t=>{
+  const {page,context,verifyTraffic}=await openSite(t);
+  page.setDefaultTimeout(5000);
+  const profile='wiscore_rak3401_auto',bootloaderCatalog=loaderSnapshot('2.4.15');
+  const model=bootloaderCatalog.manifest.profiles[0],zip=model.files.zip;
+  const source=model.id;
+  Object.assign(model,{id:profile,label:'RAK3401',meshcoreHardware:['RAK_3401'],deviceName:'3401_DFU',storage:'adaptive'});
+  zip.name=zip.name.replace(source,profile);
+  zip.url=zip.url.replace(source,profile);
+  Object.assign(bootloaderCatalog.release.assets[1],{name:zip.name,browser_download_url:zip.url});
+  const template={project:'MeshCore',provider:'Keymind Cascade',architecture:'nrf52',action:'flash',role:'repeater',
+    hardware:'RAK WisMesh 1W Booster (3401 + 13302)',version:'v1.19.0.1',bootloaderInfo:{profile,url:zip.url}};
+  const files=['large','small'].map((variant,i)=>{
+    const payload=Buffer.alloc(i?1024:743280);
+    payload.write('WisCore RAK3401 Board');
+    const body=Buffer.from(legacyZip(payload,'application'));
+    const name='RAK_3401_repeater_'+variant+'-'+template.version+'.zip';
+    const url='https://example.test/'+name;
+    return {body,item:{...template,name,url,sha256:createHash('sha256').update(body).digest('hex')}};
+  });
+  await context.route('**/catalog.json',route=>route.fulfill({json:{generatedAt:new Date().toISOString(),warnings:[],bootloaderCatalog,items:files.map(f=>f.item)}}));
+  await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
+  for(const {item,body} of files)await context.route(item.url,route=>route.fulfill({body,headers:{'access-control-allow-origin':'*'}}));
+  await page.addInitScript(()=>{
+    const serial=new EventTarget(),radio=window.rak={version:16,current:0,writes:[]};
+    const port={
+      getInfo:()=>({usbVendorId:0x239a,usbProductId:0x002a}),
+      async open(){
+        let rx;
+        this.readable=new ReadableStream({start(controller){rx=controller;}});
+        this.writable=new WritableStream({write(bytes){
+          const query=bytes[1],send=reply=>rx.enqueue(Uint8Array.of(0xc0,...reply,0xc0));
+          if(bytes.length===6){
+            if(query===0x2b)send([0x41,0x0d,0,0xb2]);
+            // The 2.4.16 rejection appears only in the profile. The failure byte is zero.
+            if(query===0x2c)send([0x50,0x8d,1,0x22,1,0x78|radio.current,1,0,0,0xe0,10,0,0xff,radio.version,4,2,1,...Array(11).fill(0)]);
+            if(query===0x2d)send([0x51,0xcd,0,0xe2,1,0xab,0xb6,0,0xc5,0x7d,0x17,0x54,...(radio.current?[1,0]:[3,3]),4,0]);
+            if(query===0x2e)send([0x52,0xcd,0,0xe1,1,10,0x84,64,0x60,0xe9,0,0,0x32,0x3c,0x5a,0x83]);
+            return;
+          }
+          radio.writes.push([...bytes]);
+          const ack=(((bytes[1]&7)+1)&7)<<3;
+          send([ack,0,0,(-ack)&255]);
+        }});
+      },async setSignals(){},async close(){}
+    };
+    serial.requestPort=async()=>port;
+    Object.defineProperty(navigator,'serial',{value:serial});
+  });
+  const click=async id=>page.locator('#'+id).click();
+  const approve=async title=>{
+    await page.locator('#confirm-title').getByText(title).waitFor();
+    await click('confirm-submit');
+  };
+  await visit(page);
+  await click('select-port');
+  await page.locator('#notice').getByText(/Image rejected.*No bootable application.*Skip factory erase/).waitFor();
+  await page.locator('#artifact').selectOption('0');
+  for(let attempt=0;attempt<2;attempt++){
+    await click('flash');
+    if(!attempt){
+      await page.locator('#question-dialog').waitFor();
+      assert.equal(await page.locator('#question-actions button[value=application]').count(),0);
+      await click('question-actions button[value=skip]');
+    }
+    await approve(/Board compatibility/);
+    await approve(/Write this firmware/);
+    await page.locator('#notice').getByText(/743280.*712704/).waitFor();
+    await page.locator('#flash:enabled').waitFor();
+    assert.doesNotMatch(await page.locator('#progress-label').textContent(),/Waiting for DFU start/);
+    assert.deepEqual(await page.evaluate(()=>window.rak.writes),[]);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('meshfirmware.nrfRecovery')),null);
+  }
+  // After a separate erase, .16 sees a current image. Newer loaders can identify the utility.
+  await page.evaluate(()=>window.rak.current=1);
+  await click('select-port');
+  await page.locator('#notice').getByText(/eraser again/).waitFor();
+  await page.evaluate(()=>window.rak.version=17);
+  await click('select-port');
+  await page.locator('#notice').getByText(/Factory erase utility.*Do not erase again/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.rak.writes),[]);
+  // Reload a pre-fix interrupted installation. The original ZIP cannot fit.
+  await page.evaluate(({name,sha256,hardware})=>localStorage.setItem('meshfirmware.nrfRecovery',
+    JSON.stringify({name,sha256,hardware,phase:'reselect-dfu',eraseComplete:true})),files[0].item);
+  await visit(page);
+  await page.evaluate(()=>Object.assign(window.rak,{current:1,version:17}));
+  await click('select-port');
+  await approve(/Re-select the erased radio/);
+  await page.locator('#notice').getByText(/matching application-only/).waitFor();
+  assert.ok(await page.locator('#nrf-actions').isHidden());
+  await page.locator('#artifact').selectOption('1');
+  await click('flash');
+  await approve(/Replace the pending application/);
+  await approve(/Board compatibility/);
+  await approve(/Write this firmware/);
+  await page.locator('#notice').getByText(/DFU transfer completed/).waitFor();
+  assert.equal(await page.locator('#install-mode-update').isChecked(),true);
+  assert.doesNotMatch(await page.locator('#flash-label').textContent(),/erase/i);
+  const frames=(await page.evaluate(()=>window.rak.writes)).map(bytes=>slipDecode(bytes.slice(1,-1)));
+  assert.deepEqual(frames.map(frame=>frame[4]),[3,1,4,4,5]);
+  const data=Buffer.concat(frames.filter(frame=>frame[4]===4).map(frame=>frame.slice(8,-2)));
+  assert.deepEqual(data,Buffer.from(nrfPackage(files[1].item.name,files[1].body).payload));
+  assert.equal(await page.evaluate(()=>localStorage.getItem('meshfirmware.nrfRecovery')),null);
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('meshfirmware.verifyApplication')).sha256),files[1].item.sha256);
+  verifyTraffic();
 });
 
 test('idle RAK3401 reports an eraser even when the previous transfer showed no failure', {timeout:15000},async t=>{

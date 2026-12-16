@@ -31,6 +31,16 @@ test('USB image query reports installed bytes, reset flags and startup faults ev
   }
 });
 
+test('USB preserves an interrupted or rejected update when the independent DFU error byte is clear',async()=>{
+  for(const [result,reason,transport,description] of [[3,3,0,'failed · image rejected'],[3,6,0,'failed · insufficient space'],[2,0,3,'interrupted · Legacy BLE']]){
+    const info=slipEncode([0x50,0x8d,1,0x22,1,0x78,1,0,0,0xe0,10,0,0xff,16,4,2,1,...Array(11).fill(0)]);
+    const profile=slipEncode([0x51,0xcd,0,0xe2,1,0xab,0xb6,0,0xc5,0x7d,0x17,0x54,result,reason,transport,0]);
+    const report=await readNrfDfuInfo(probeLink([info,profile]));
+    assert.equal(report.failure,0);
+    assert.equal(report.diagnostics,'Last update '+description);
+  }
+});
+
 test('image diagnostics distinguish eraser, pending, invalid and unknown images without granting boot permission',()=>{
   const decode=(flags,size=0,crc=0)=>{
     const view=new DataView(new ArrayBuffer(12));
@@ -157,6 +167,34 @@ test('capability discovery caps total bytes and fails closed when USB disconnect
   disconnected.read = async () => { throw new Error('Disconnected'); };
   assert.equal(await readNrfBootCapabilities(disconnected), null);
   assert.equal(disconnected.packets.length, 1);
+});
+
+test('USB rechecks live DFU capacity and profile before the first erase START packet',async()=>{
+  const bin=new Uint8Array(256),dat=new Uint8Array(14),view=new DataView(dat.buffer);
+  view.setUint16(0,0x52,true);view.setUint16(8,1,true);view.setUint16(10,0xb6,true);view.setUint16(12,crc16(bin),true);
+  const manifest={manifest:{dfu_version:0.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}};
+  const pkg=nrfPackage('FLASH_ERASE.zip',zipSync({
+    'manifest.json':new TextEncoder().encode(JSON.stringify(manifest)),'app.bin':bin,'app.dat':dat
+  }));
+  assert.ok(pkg.erase);
+  const info=slipEncode([0x50,0x8d,1,0x22,1,0x79,1,0,0,0xe0,10,0,0xff,16,4,2,1,0,0,0,0,0,0,0,0,0,0,0]);
+  for(const silent of [true,false]){
+    const chunks=[],link=probeLink(chunks),commands=[];
+    link.write=async packet=>{
+      const frame=slipDecode(packet.subarray(1,-1));
+      if(frame[1]!==0x0d)commands.push(frame[4]);
+      if(frame[0]===0x2c&&!silent)chunks.push(info);
+    };
+    await assert.rejects(flashNrf(link,pkg,()=>{},{delay:async()=>{},beforeErase(report){
+      if(silent)assert.equal(report,undefined);
+      else{
+        assert.equal(report.capacity,712704);
+        assert.equal(report.profile,null);
+      }
+      throw Error('Refuse erase');
+    }}),/Refuse erase/);
+    assert.deepEqual(commands,[]);
+  }
 });
 
 test('a late capability response ahead of a transfer ACK does not interrupt flashing', async () => {
