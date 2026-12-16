@@ -571,18 +571,23 @@ test('disconnect without final EXECUTE receipt is unconfirmed, queued final rece
 });
 
 test('only a rejection for the actual final EXECUTE rules out verification', async () => {
-  for (const [operation, words, status] of [[3, [], 8], [4, [0], 1], [4, [], 8]]) {
+  for (const [reply, rejected = false] of [
+    [[3, 8]], [[4, 1, 0]], [[4, 8, 0, 0, 0, 0]], [[4, 0]], [[4, 0xff]], [[4, 11]], [[4, 11, 0]],
+    [[4, 8], true], [[4, 11, 5], true],
+  ]) {
     const radio = new Radio({silentFinal:true});
     const request = radio.request.bind(radio);
     radio.request = bytes => {
       const result = request(bytes);
-      if (bytes[0] === 4 && radio.committed === image.length) radio.notification(operation,words,status);
+      if (bytes[0] === 4 && radio.committed === image.length) {
+        radio.control.value = new DataView(Uint8Array.of(0x60, ...reply).buffer);
+        radio.control.dispatchEvent(new Event('characteristicvaluechanged'));
+      }
       return result;
     };
-    const rejected = operation === 4 && status === 8;
     await assert.rejects(uploadSecureDfu(radio,{command,image}), error => {
       assert.equal(!!error.dfuUnconfirmed,!rejected);
-      assert.match(error.message,rejected ? /status 8/ : /check the installed version/);
+      assert.match(error.message,rejected ? /rejected DFU operation 4/ : /check the installed version/);
       return true;
     });
     assert.equal(radio.connections,1);
@@ -610,6 +615,77 @@ test('a failed final Bluetooth write waits briefly for a queued receipt and neve
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a write error just before disconnect resumes only after rechecking the radio and committed prefix', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const target = {hardwareVersion:0x54177dc5, fwid:0xb6};
+  for (const [change, reason] of [
+    [() => {}, null],
+    [radio => { radio.data[2][0] ^= 1; }, /checksum/],
+    [radio => { radio.profile[1]++; }, /match the bootloader/],
+  ]) {
+    const radio = new Radio({info:[0x00007801,0,0x02041101],profile:[0x00b6ab01,target.hardwareVersion,0x00020303]});
+    const request = radio.request.bind(radio);
+    radio.request = bytes => {
+      if (radio.connections === 1 && bytes[0] === 4 && radio.kind === 2) {
+        radio.committed = radio.data[2].length;
+        setTimeout(() => radio.gatt.disconnect(), 20);
+        throw new DOMException('GATT link closing', 'NetworkError');
+      }
+      return request(bytes);
+    };
+    const upload = uploadSecureDfu(radio, {command,image,target});
+    const done = reason ? assert.rejects(upload, reason) : upload;
+    await settle();
+    assert.equal(radio.committed, 400);
+    assert.equal(radio.gatt.connected, true);
+    const start = radio.operations.length;
+    t.mock.timers.tick(300);
+    await settle();
+    change(radio);
+    t.mock.timers.tick(400);
+    const result = await done;
+    assert.equal(radio.connections, 2);
+    assert.deepEqual(radio.operations.slice(start,start+3).map(([op])=>op), [0xd0,0xd2,0xd4]);
+    if (reason) {
+      assert.ok(radio.operations.slice(start).every(([op]) => [0xd0,0xd2,0xd4,6].includes(op)));
+      assert.ok(radio.packetWrites.every(p => p.connection === 1));
+    } else {
+      assert.equal(result.resumedFrom, 400);
+      assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+    }
+  }
+});
+
+test('an open failure, permission error, live network error or protocol rejection never counts as link loss', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  for (const mode of ['connect', 'notifications', 'permission', 'network', 'rejection']) {
+    const radio = new Radio();
+    const failed = () => { throw new DOMException('GATT failure','NetworkError'); };
+    if (mode === 'connect') radio.gatt.connect = () => { radio.connections = (radio.connections || 0) + 1; failed(); };
+    if (mode === 'notifications') radio.control.startNotifications = () => radio.gatt.disconnect();
+    if (mode === 'permission') {
+      const write = radio.packet.writeValueWithoutResponse;
+      radio.packet.writeValueWithoutResponse = bytes => {
+        if (bytes.length > 20) throw new DOMException('Permission denied', 'NotAllowedError');
+        return write(bytes);
+      };
+    }
+    if (mode === 'network') radio.request = failed;
+    if (mode === 'rejection') radio.request = bytes => {
+      radio.notification(bytes[0], [], 8);
+      radio.gatt.disconnect();
+    };
+    const done = assert.rejects(uploadSecureDfu(radio,{command,image}),
+      /GATT failure|Bluetooth disconnected|Permission denied|rejected DFU operation/);
+    await settle();
+    t.mock.timers.tick(300);
+    await settle();
+    t.mock.timers.tick(400);
+    await done;
+    assert.equal(radio.connections, 1, mode);
+  }
+});
 
 test('a silent bootloader resumes once from its checked offset without replaying a write', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

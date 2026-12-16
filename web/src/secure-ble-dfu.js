@@ -8,6 +8,7 @@ const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
 const otafixStatus = 0xd0, otafixDetail = 0xd1, otafixInfo = 0xd2, otafixBoot = 0xd3, otafixProfile = 0xd4, otafixCancel = 0xd5, otafixImage = 0xd6;
 const standardPacketSize = 20, fastPacketSize = 180, receiptInterval = 8, timeoutMs = 30000;
+const disconnectGraceMs = 300;
 const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
 const timeoutCode = 'BLE_DFU_TIMEOUT', fastPacketCode = 'BLE_DFU_FAST_PACKET_UNAVAILABLE';
 const receiptMismatch = 'The offset or checksum on the radio does not match the selected firmware.';
@@ -47,7 +48,7 @@ class SecureDfuLink {
       const disconnected = () => this.fail(Object.assign(new Error('Bluetooth disconnected before the transfer was confirmed.'), { code: disconnectCode }));
       // On iOS a queued final notification can reach JavaScript just after the
       // disconnect event. Only that notification can confirm the transfer.
-      if (this.pending?.final) this.disconnectTimer ??= setTimeout(disconnected, 300);
+      if (this.pending?.final) this.disconnectTimer ??= setTimeout(disconnected, disconnectGraceMs);
       else disconnected();
     };
     this.onNotify = event => {
@@ -65,7 +66,12 @@ class SecureDfuLink {
       }
       const alreadyExecuted = status === 8 && this.pending?.allowCommittedBoundary;
       if (status !== 1 && !alreadyExecuted) {
-        if (this.pending?.final && op === execute) this.finalExecuteRejected = true;
+        // A malformed final reply must leave the installed-version check available.
+        // Nordic extended errors carry one extra byte. Reserved codes prove nothing.
+        const rejection = status === 0x0b
+          ? value.byteLength === 4 && value.getUint8(3) !== 0
+          : value.byteLength === 3 && [2, 3, 4, 5, 7, 8, 10].includes(status);
+        if (this.pending?.final && op === execute && rejection) this.finalExecuteRejected = true;
         return this.fail(new Error(`The bootloader rejected DFU operation ${op} (status ${status}).`));
       }
       if (this.pending?.op !== op || value.byteLength !== this.pending.length) {
@@ -79,6 +85,18 @@ class SecureDfuLink {
   fail(error) {
     this.error ??= error;
     this.interrupt?.(this.error);
+  }
+
+  async lostConnection(error) {
+    if (!this.opened) return false;
+    if (error.code === disconnectCode) return true;
+    if (error.name !== 'NetworkError') return false;
+    // A write can reject before the browser posts gattserverdisconnected.
+    // Observe the original link before close() could cause a disconnect itself.
+    if (this.device.gatt.connected && !this.error) {
+      await new Promise(resolve => setTimeout(resolve, disconnectGraceMs));
+    }
+    return this.error ? this.error.code === disconnectCode : !this.device.gatt.connected;
   }
 
   async bounded(action, waitMs = timeoutMs) {
@@ -100,18 +118,12 @@ class SecureDfuLink {
 
   async open({ diagnosticsOnly = false, discoveredService } = {}) {
     this.device.addEventListener('gattserverdisconnected', this.onDisconnect);
-    if (diagnosticsOnly && discoveredService) {
-      this.opened = true;
-      return this.openControl(discoveredService,true);
-    }
+    if (diagnosticsOnly && discoveredService) return this.openControl(discoveredService,true);
     const server = await this.bounded(async () => {
       const connected = await this.device.gatt.connect();
       if (this.closed) { connected.disconnect(); throw new Error('Bluetooth connection timed out.'); }
       return connected;
     });
-    // A pending connect can still complete late and disconnect a newer link.
-    // Only retry timeouts after this connection was actually established.
-    this.opened = true;
     let service;
     try {
       service = await this.bounded(() => server.getPrimaryService(serviceUuid));
@@ -132,6 +144,9 @@ class SecureDfuLink {
     if (!this.writeControl || (!diagnosticsOnly && !this.writePacket)) throw new Error('The browser cannot write to this Secure DFU service.');
     this.control.addEventListener('characteristicvaluechanged', this.onNotify);
     await this.bounded(() => this.control.startNotifications());
+    // A pending connect can still complete late and disconnect a newer link.
+    // Retry only after the full DFU channel was established.
+    this.opened = true;
   }
 
   // Register the listener before the write. Bluefy can deliver the notification
@@ -189,7 +204,10 @@ class SecureDfuLink {
     try {
       response = await this.exchange(checksum, 11, async () => {
         try { await this.writePacket(chunk); }
-        catch (error) { throw fastPacketError(error); }
+        catch (error) {
+          if (error.name === 'SecurityError' || error.name === 'NotAllowedError') throw error;
+          throw fastPacketError(error);
+        }
       }, { waitMs: 2500 });
     } catch (error) {
       if ([timeoutCode, disconnectCode, packetRejectedCode].includes(error.code)) throw fastPacketError(error);
@@ -429,7 +447,6 @@ export async function uploadSecureDfu(device, { command, image, target, componen
       onProgress(1, 'Bluetooth transfer confirmed by the bootloader');
       return { bytes: image.length, resumedFrom };
     } catch (error) {
-      const dropped = error.code === disconnectCode || (error.name === 'NetworkError' && !device.gatt.connected);
       if (link.finalExecuteSent) {
         // An unrelated or malformed notification cannot prove that the radio
         // rejected activation. Keep the check available in that case, too.
@@ -441,6 +458,7 @@ export async function uploadSecureDfu(device, { command, image, target, componen
         }
         throw error;
       }
+      const dropped = await link.lostConnection(error);
       const stalled = link.opened && error.code === timeoutCode;
       if (profile.tryFast && error.code === fastPacketCode) {
         profile = { interval: receiptInterval, tryFast: false };

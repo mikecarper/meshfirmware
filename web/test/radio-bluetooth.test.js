@@ -132,6 +132,28 @@ test('automatic discovery includes Secure DFU but prefers Companion on a running
   await link.open();assert.equal(link.protocol,'meshcore');assert.deepEqual(radio.writes,[]);link.close();
 });
 
+test('a phone bridge that omits DFU from discovery can still look up its exact service',async()=>{
+  for (const includeDfu of [true,false]) {
+    const {device}=peripheral(meshCore), queries=[];
+    const dfu={uuid:secureDfuService.toUpperCase()};
+    device.gatt.getPrimaryServices=async()=>[];
+    device.gatt.getPrimaryService=async uuid=>{
+      queries.push(uuid);
+      if(uuid===secureDfuService)return dfu;
+      throw new Error('Missing service');
+    };
+    const link=new RadioBluetoothLink(device,null,{includeDfu});
+    try {
+      if(includeDfu){
+        await link.open();
+        assert.equal(link.protocol,'dfu');
+        assert.equal(link.dfuService,dfu);
+      }else await assert.rejects(link.open(),{code:'BLUETOOTH_APPLICATION_SERVICE'});
+      assert.deepEqual(queries,includeDfu?[meshCore[0],meshtastic[0],secureDfuService]:[meshCore[0],meshtastic[0]]);
+    }finally{link.close();}
+  }
+});
+
 test('automatic Bluetooth DFU detection reads status before a profile and releases GATT on rejection',async()=>{
   for(const accept of [true,false]){
     const report=heltecReport(),writes=[],device=new EventTarget(),control=new EventTarget();
@@ -177,6 +199,59 @@ test('only a supported Secure DFU application characteristic requests the bootlo
   assert.equal(await link.enterSecureDfu(),true);
   assert.deepEqual(writes,[[1]]);
   link.close();
+});
+
+test('buttonless DFU waits for the reboot when the ATT write fails before disconnect', {timeout:3000}, async()=>{
+  for(const outcome of ['event','silent','accepted','rejected','cancel','beforeWrite']){
+    const {device}=peripheral(meshCore),link=new RadioBluetoothLink(device);
+    const writes=[];
+    await link.open();
+    const control=Object.assign(new EventTarget(),{
+      properties:{write:true,indicate:true},
+      async startNotifications(){
+        if(outcome==='beforeWrite')device.gatt.disconnect();
+      },
+      async writeValueWithResponse(bytes){
+        writes.push([...bytes]);
+        setTimeout(()=>{
+          if(outcome==='event')device.gatt.disconnect();
+          else if(outcome==='silent')device.gatt.connected=false;
+          else if(outcome==='cancel')link.close();
+          else {
+            control.value=view(Uint8Array.of(0x20,1,outcome==='accepted'?1:2));
+            control.dispatchEvent(new Event('characteristicvaluechanged'));
+          }
+        },10);
+        throw new Error('ATT error 14');
+      },
+    });
+    device.gatt.getPrimaryService=async()=>({async getCharacteristic(){return control;}});
+    try {
+      assert.equal(await link.enterSecureDfu(),['event','silent','accepted'].includes(outcome),outcome);
+      assert.deepEqual(writes,outcome==='beforeWrite'?[]:[[1]]);
+    }finally{link.close();}
+  }
+});
+
+test('an ATT write error with no reboot or indication offers manual DFU after one deadline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {device}=peripheral(meshCore),link=new RadioBluetoothLink(device);
+  let signal;
+  const sent=new Promise(resolve=>{signal=resolve;});
+  const control=Object.assign(new EventTarget(),{
+    properties:{write:true,indicate:true},
+    async startNotifications(){},
+    async writeValueWithResponse(){signal();throw new Error('ATT error 14');},
+  });
+  await link.open();
+  device.gatt.getPrimaryService=async()=>({async getCharacteristic(){return control;}});
+  try {
+    const handoff=link.enterSecureDfu();
+    await sent;
+    t.mock.timers.tick(4000);
+    assert.equal(await handoff,false);
+    assert.equal(link.connected,true);
+  }finally{link.close();}
 });
 
 test('BLE-only Companion identifies and creates a verified web backup without USB framing or draining messages',async()=>{

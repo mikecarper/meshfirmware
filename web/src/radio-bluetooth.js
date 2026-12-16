@@ -68,6 +68,13 @@ async function applicationServices(server,preferCompanion,assertConnected,includ
     for (const service of available || []) {
       if (service.uuid?.toLowerCase()===secureDfuService) matches.push({uuid:secureDfuService,service});
     }
+    if (!matches.length && server.getPrimaryService) {
+      const service = await server.getPrimaryService(secureDfuService).catch(() => null);
+      assertConnected();
+      if (service && (!service.uuid || service.uuid.toLowerCase() === secureDfuService)) {
+        matches.push({uuid:secureDfuService,service});
+      }
+    }
   }
   return matches;
 }
@@ -178,7 +185,7 @@ export class RadioBluetoothLink {
       catch { continue; }
       const write = characteristic.writeValueWithResponse || characteristic.writeValue;
       if (!write || !characteristic.properties?.write || !characteristic.properties?.indicate) continue;
-      let notified, disconnected;
+      let notified, requested = false;
       try {
         await deadline(characteristic.startNotifications());
         this.assertConnected();
@@ -187,16 +194,21 @@ export class RadioBluetoothLink {
             const value = target.value;
             if (value?.byteLength === 3 && value.getUint8(0) === 0x20 && value.getUint8(1) === 1) resolve(value.getUint8(2) === 1);
           };
-          disconnected = () => resolve(true); // The DFU chooser independently checks the new service.
           characteristic.addEventListener('characteristicvaluechanged', notified);
-          this.device.addEventListener('gattserverdisconnected', disconnected);
         });
-        await deadline(Promise.race([write.call(characteristic, Uint8Array.of(1)), reply]));
-        return await deadline(reply);
-      } catch { return !this.connected; }
+        // Some radios reboot before the ATT write completes (error 14).
+        // Only the indication or a subsequent disconnect signals handoff.
+        // The chooser independently verifies the bootloader before any DFU.
+        const pending = write.call(characteristic, Uint8Array.of(1));
+        requested = true;
+        Promise.resolve(pending).catch(() => {});
+        return await this.wait(reply, 4000, 'Bluetooth update mode did not answer.');
+      } catch (error) {
+        return requested && error?.code === 'BLUETOOTH_DISCONNECTED' &&
+          (!this.closed || this.error?.code === 'BLUETOOTH_DISCONNECTED');
+      }
       finally {
         if (notified) characteristic.removeEventListener('characteristicvaluechanged', notified);
-        if (disconnected) this.device.removeEventListener('gattserverdisconnected', disconnected);
       }
     }
     return false;
