@@ -1477,6 +1477,11 @@ test('DFU boot controls follow the capabilities of each selected radio sharing t
     assert.equal(await page.locator('#dfu-boot-button-hint').isVisible(), Boolean(mask & 4));
   }
   assert.match(await page.locator('#usb-dfu-status').textContent(), /rolled back.*startup was not confirmed/);
+  await page.locator('#dfu-boot-current').click();
+  await page.locator('#confirm-dialog').waitFor({state:'visible'});
+  assert.match(await page.locator('#confirm-warning').textContent(), /eraser/);
+  await page.locator('#confirm-dialog button[value=cancel]').click();
+  assert.equal(await page.evaluate(() => window.dfuFixture.writes.some(packet => packet.length > 6)), false);
   assert.match(await page.locator('#usb-dfu-info').textContent(), /Secure BLE · receiving firmware · 4096 of 655360/);
   const selected = await page.locator('#hardware').inputValue();
   assert.match(selected,/T096/);

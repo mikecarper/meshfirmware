@@ -20,7 +20,7 @@ export function recoveryInfo(view, offset) {
   const text = [
     version && 'OTAFIX ' + [version >>> 24, (version >>> 16) & 255, (version >>> 8) & 255].join('.'),
     state & 2 && 'Repeated startup failures', low && 'Low supply voltage. Connect power and restart',
-    !idle ? 'Update in progress' : flags & 1 ? 'Current firmware bootable' : 'No bootable application',
+    !idle ? 'Update in progress' : flags & 1 ? 'Image present, application startup unverified' : 'No bootable application',
     methods.join(', '), flags & 128 && 'Signed updates only',
     idle && capacity + ' bytes maximum application size',
   ].filter(Boolean).join(' · ');

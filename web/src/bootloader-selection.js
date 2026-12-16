@@ -34,7 +34,10 @@ const identities = [
   ['xiao_nrf52840_ble_sense', '2886:0045', 'Seeed XIAO nRF52840', 'nRF52840-SeeedXiaoSense-v1', null],
 ].map(([id,usb,model,boardId,flags]) => ({id,usb,model,boardId,flags,hardware:profileId(id)}));
 
-export const supportsProfileQuery = usb => identities.some(row => row.flags !== null && row.usb === usb);
+// USB serial-only DFU uses PID 002a on the 0029 RAK, WisMesh and GAT562
+// profiles. It has no UF2 drive. Still require a unique live profile reply.
+const profileUsb = usb => usb === '239a:002a' ? '239a:0029' : usb;
+export const supportsProfileQuery = usb => identities.some(row => row.flags !== null && row.usb === profileUsb(usb));
 const unique = rows => rows.length === 1 ? rows[0] : null;
 const versionText = packed => [packed >>> 24, packed >>> 16 & 255, packed >>> 8 & 255].join('.');
 
@@ -45,7 +48,7 @@ export function reportedLoader(report, usb = null) {
   if (!profile || !info.idle || info.signed || info.low || info.bootLoop || profile.recovery || profile.cancel ||
       !(usb===null ? info.secureBle : info.serial) || info.version < dfuProfileVersion || (info.version & 255) !== 255) return null;
   const row = unique(identities.filter(r => r.hardware === profile.hardwareVersion));
-  if (!row || row.flags !== profile.flags || (usb !== null && usb !== row.usb)) return null;
+  if (!row || row.flags !== profile.flags || (usb !== null && profileUsb(usb) !== row.usb)) return null;
   return {id:row.id, version:versionText(info.version), fwid:profile.fwid};
 }
 

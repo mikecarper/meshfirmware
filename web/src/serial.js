@@ -274,7 +274,7 @@ export async function bootNrfApplication(link, slot = 'current') {
   const command=Uint8Array.from([...words(6),...new TextEncoder().encode(slot === 'current' ? 'OTAFIX-EXIT1' : 'OTAFIX-SLOT' + slot)]);
   await link.write(hciPacket(command,0));
 }
-export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null, checkProfile} = {}) {
+export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null, checkProfile, requireProfile = false} = {}) {
   if(!Number.isInteger(ackTimeoutMs)||ackTimeoutMs<1||ackTimeoutMs>60000)fail('DFU acknowledgement timeout must be 1–60000 ms.');
   if(activationCheck!==null&&typeof activationCheck!=='function')fail('DFU activation check must be a function or null.');
   if (hash(pkg.payload) !== pkg.payloadHash || hash(pkg.init) !== pkg.initHash || nrfMetadataHash(pkg)!==pkg.metadataHash) fail('DFU bytes or component metadata changed after validation.');
@@ -384,7 +384,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   // packet, including any page erase. Never infer this from the USB ID.
   let pacedByAck=false;
   if(!bootloaderStatus&&applicationOnly){
-    const report=await readNrfDfuInfo(link,{preflight:true});
+    const report=await readNrfDfuInfo(link,{preflight:!requireProfile});
     const info=report?.info;
     if(info?.version>=dfuProfileVersion&&info.serial){
       if(!info.idle)fail('The bootloader is busy. Wait for the current update to finish.');
@@ -397,12 +397,13 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
         const required=Array.from({length:init.getUint16(8,true)},(_,i)=>init.getUint16(10+2*i,true));
         if(init.getUint16(0,true)!==0x52||!required.length)fail('OTAFIX requires an nRF52 ZIP with a SoftDevice list.');
         if(!required.includes(0xfffe)&&!required.includes(profile.fwid))fail('The application is incompatible with the installed SoftDevice (0x'+profile.fwid.toString(16)+'). Choose a matching ZIP.');
-        checkProfile?.(profile);
+        checkProfile?.(profile,info);
         pacedByAck=true;
         onProgress(0,'OTAFIX ready. Starting the transfer…',{preparing:true});
       }
     }
   }
+  if(requireProfile&&(!pacedByAck||!checkProfile))fail('Cannot confirm the returning DFU radio. Select the same port again. No firmware was sent.');
   try{await send(words(3,pkg.mode,pkg.sdSize,pkg.blSize,pkg.appSize),'start');}
   catch(error){
     // START may have been accepted and triggered an erase even if the host

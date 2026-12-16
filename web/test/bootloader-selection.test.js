@@ -26,6 +26,16 @@ test('shared USB identity needs an exact hardware ID, storage, S140 and unique v
   }
 });
 
+test('RAK3401 serial-only DFU identifies the same profile as the UF2 interface',()=>{
+  const report=decodedReport(heltecReport());
+  Object.assign(report.info.profile,{hardwareVersion:0x54177dc5,flags:0xab,fwid:0xb6});
+  assert.ok(supportsProfileQuery('239a:002a'));
+  assert.equal(reportedLoader(report,'239a:002a').id,'wiscore_rak3401_auto');
+  assert.deepEqual(reportedLoader(report,'239a:002a'),reportedLoader(report,'239a:0029'));
+  assert.equal(reportedLoader(report,'239a:0071'),null);
+  assert.equal(reportedLoader(decodedReport(heltecReport()),'239a:002a'),null);
+});
+
 test('unsigned normal recommendation is withheld on incomplete, conflicting or non-standard reports',()=>{
   for(const [key,index,value] of [['info',0,2],['info',1,248],['info',1,32],['info',2,0],['info',2,3],['info',2,5],
     ['info',3,1],['info',8,3],['info',9,15],['profile',0,2],['profile',1,34],

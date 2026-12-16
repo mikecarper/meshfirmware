@@ -1265,6 +1265,94 @@ async function eraseCompletionWorkbench(){
   return ui;
 }
 
+async function rakRecoveryWorkbench(){
+  const ui=await eraseCompletionWorkbench(),id='wiscore_rak3401_auto',name=id+'_bootloader_s140_6.1.1.zip';
+  ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x002a});
+  ui.context.pkg=fakePackage({name:'RAK_3401_repeater.zip',mode:4,sdSize:0,blSize:0,appSize:64});
+  ui.context.rak=t114MeshtasticItem({hardware:rak3401Hardware,role:'repeater',name:ui.context.pkg.name,bootloaderInfo:{profile:id,url:name}});
+  ui.context.manifest={profiles:[{id,storage:'adaptive',files:{zip:{name}}}]};
+  ui.info={version:0x020410ff,serial:true,idle:true,available:['current'],capacity:712704,signed:false,
+    profile:{hardwareVersion:0x54177dc5,fwid:0xb6,flags:0xab,recovery:false}};
+  ui.context.readNrfDfuInfo=async()=>({info:ui.info});
+  ui.evaluate("state.items=[rak];state.item=rak;state.pkg=pkg;state.bootloaderCatalog={manifest};state.installMode='install';syncInstallMode();state.plan.installMode='install';");
+  return ui;
+}
+
+test('RAK3401 factory erase continues directly to the approved application only on the returning port',async()=>{
+  for(const scenario of ['same','late','other','no-disconnect','changed-profile','silent','replaced-build']){
+    const ui=await rakRecoveryWorkbench(),sent=[];
+    if(scenario==='silent')ui.context.readNrfDfuInfo=async()=>null;
+    ui.context.flashNrf=async(link,pkg,progress,options)=>{
+      if(pkg.erase){
+        sent.push('erase');
+        if(scenario!=='no-disconnect')ui.serialEvents.disconnect({port:ui.port});
+        if(scenario==='late')setImmediate(()=>ui.serialEvents.connect({port:ui.port}));
+        else ui.serialEvents.connect({port:scenario==='other'?{getInfo:ui.port.getInfo}:ui.port});
+        if(scenario==='replaced-build')ui.evaluate('state.pkg={...pkg};');
+        return;
+      }
+      assert.equal(options.requireProfile,true);
+      const info=scenario==='changed-profile'?{...ui.info,profile:{...ui.info.profile,fwid:0x100}}:ui.info;
+      options.checkProfile(info.profile,info);
+      assert.equal(pkg,ui.context.pkg);
+      sent.push('app');
+    };
+    await ui.elements.get('flash').onclick();
+    const resumed=scenario==='same'||scenario==='late';
+    assert.deepEqual(sent,resumed?['erase','app']:['erase'],scenario+' '+ui.elements.get('notice').textContent);
+    if(resumed){
+      assert.equal(ui.evaluate('state.recovery'),null);
+      assert.equal(ui.evaluate('state.verification.sha256'),ui.context.pkg.sha256);
+      assert.equal(ui.calls.filter(x=>x==='confirm-wipe').length,1);
+    }else assert.equal(ui.evaluate('state.recovery.eraseComplete'),true);
+  }
+});
+
+test('factory erase preflight does not create a pending erase or write on refusal',async()=>{
+  for(const change of [{low:true},{idle:false},{signed:true},{capacity:1}]){
+    const ui=await rakRecoveryWorkbench(),sent=[];
+    Object.assign(ui.info,change);
+    ui.context.flashNrf=async(_,image)=>sent.push(image.name);
+    await ui.elements.get('flash').onclick();
+    assert.match(ui.elements.get('notice').textContent,/Nothing was erased/);
+    assert.deepEqual(sent,[]);
+    assert.equal(ui.evaluate('!!state.recovery'),false);
+  }
+});
+
+test('a RAK3401 returning to DFU after an application write gets diagnostics, never a second erase or automatic launch',async()=>{
+  for(const scenario of ['image','missing','low','busy','different','loop']){
+    const ui=await rakRecoveryWorkbench(),sent=[];
+    ui.evaluate("state.plan.erasePkg=null;state.plan.installMode=state.installMode='update';state.backup={captured:true};");
+    ui.context.confirm=async()=>true;
+    ui.context.flashNrf=async(link,pkg)=>{
+      sent.push(pkg.name);
+      ui.serialEvents.disconnect({port:ui.port});ui.serialEvents.connect({port:ui.port});
+    };
+    ui.context.readUsbLoader=async port=>{
+      assert.equal(port,ui.port);
+      const info={...ui.info,low:scenario==='low',bootLoop:scenario==='loop',idle:scenario!=='busy'};
+      if(scenario==='missing')info.available=[];
+      if(scenario==='different')info.profile={...info.profile,hardwareVersion:2};
+      return {info};
+    };
+    await ui.elements.get('flash').onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(sent,['RAK_3401_repeater.zip']);
+    assert.match(ui.elements.get('notice').textContent,/returned to DFU/);
+    assert.equal(ui.evaluate('state.backup.captured'),true);
+    if(['low','busy','different'].includes(scenario)){
+      assert.equal(ui.evaluate('state.plan'),null);
+      assert.ok(ui.evaluate('state.verification'));
+    }else{
+      assert.equal(ui.evaluate('state.plan.erasePkg'),null);
+      assert.equal(ui.evaluate('state.plan.returnProfile.version'),ui.info.version);
+      assert.equal(ui.evaluate('state.installMode'),'update');
+      assert.equal(ui.evaluate('state.pkg'),ui.context.pkg);
+    }
+  }
+});
+
 test('erase DONE explicitly says MeshCore is not installed and directs the same DFU radio to its retained final firmware',async()=>{
   const ui=await eraseCompletionWorkbench();let finish;
   ui.context.flashNrf=async(_link,pkg)=>{assert.equal(pkg,ui.context.erase);ui.calls.push('write-erase');return new Promise(resolve=>{finish=resolve;});};
@@ -8123,7 +8211,7 @@ test('DFU summary gives a next step for saved-only and crash-loop recovery',asyn
   const ui=workbench({productionDefaults:true});
   assert.match(ui.evaluate("recoverySummary({idle:true,available:['B']})"),/Choose a saved slot/);
   assert.match(ui.evaluate("recoverySummary({idle:true,bootLoop:true,available:['current']})"),/Repeated startup failures/);
-  assert.match(ui.evaluate("recoverySummary({idle:true,available:['current']})"),/Ready to start/);
+  assert.match(ui.evaluate("recoverySummary({idle:true,available:['current']})"),/Starting the current image may run the eraser again/);
 });
 
 test('DFU report selects a unique recovery bridge without overriding another port or a manual choice',async()=>{

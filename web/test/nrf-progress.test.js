@@ -64,6 +64,16 @@ test('OTAFIX 2.4.16 USB follows packet ACKs without padding the transfer or shor
   }
 });
 
+test('a required DFU return profile must be confirmed before sending START',async()=>{
+  const pkg=firmware(512,0xb6);
+  for(const loader of [null,{info:otafix().info},otafix({options:2}),otafix({version:15}),otafix()]){
+    const io=transport({loader});
+    await assert.rejects(flashNrf(io.link,pkg,io.onProgress,{delay:io.delay,now:io.waited,
+      requireProfile:true,checkProfile(){throw Error('Wrong radio');}}),/Cannot confirm|Wrong radio/);
+    assert.equal(io.events.some(event=>event.type==='write'),false);
+  }
+});
+
 test('late capability replies never replace a missing ACK on a fast USB write',async()=>{
   const loader=otafix(),io=transport({loader}),read=io.link.read;
   io.link.read=async timeout=>{
