@@ -84,9 +84,10 @@ If USB disconnects after a DFU check, **Copy support report** keeps the last
 reading in this tab as a disconnected snapshot. Copy it before selecting
 another radio.
 
-The 2.4.17 development bootloader reports image size and CRC32 directly over
-USB DFU and Secure Bluetooth when idle and the image length is known. The
-report also includes reset flags, consecutive startup faults and DFU entry
+[OTAFIX 2.4.17](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.17)
+reports image size and CRC32 over USB DFU and Secure Bluetooth when the
+bootloader is idle and knows the image length. The report also includes
+reset flags, consecutive startup faults and DFU entry
 conditions. If the application matches but returns to DFU, save the report
 before resetting or erasing. A match cannot verify application startup.
 
@@ -110,8 +111,8 @@ several radios share a profile. **Details** shows the last update result
 and any rollback reason retained across restart. Power loss can clear
 that history. Older loaders may offer fewer controls.
 
-For ordinary USB application updates, a live OTAFIX 2.4.16 profile lets
-the flasher advance on each packet acknowledgement. Older loaders and
+For USB application updates, the flasher advances on each packet acknowledgement
+when the radio reports a standard OTAFIX 2.4.16 or later profile. Older loaders and
 temporary recovery loaders retain the preparation and page waits. Leave
 power connected through activation.
 
@@ -188,14 +189,14 @@ Connect the running Companion over USB or Bluetooth. The flasher checks
 `get bootloader.ver` on supported radios and shows **Update bootloader** below
 **Update firmware** when it finds a newer stable release for the exact board.
 
-OTAFIX through 2.4.15 accepts application updates only over Secure DFU.
-Use the USB workflow on a computer to install a standard bootloader that
-supports Secure DFU self-updates when one is released. Follow the prompts to
-reinstall the application and restore its settings if needed.
+If the radio runs OTAFIX 2.4.15 or earlier, use USB on a computer to update
+the bootloader. Follow the prompts to reinstall the application and restore
+its settings if needed.
 
-For subsequent compatible releases, open the flasher in Bluefy, connect the
-running radio, then choose **Update bootloader**. Confirm the backup and
-select the named DFU device when it appears. The flasher verifies the release
+To update a compatible standard OTAFIX 2.4.16 bootloader to 2.4.17 over
+Bluetooth, open the flasher in Bluefy, connect the running radio and choose
+**Update bootloader**. Confirm the backup and select the named DFU device
+when it appears. The flasher verifies the release
 ZIP, matches the installed profile and Bluetooth stack, and checks for free
 space below the settings area before sending the 40 KiB bootloader. Keep power
 connected through restart. Reconnect to verify the installed version. Use USB
@@ -838,7 +839,7 @@ selections. The usual backup, device checks and flash confirmation still apply.
 
    This identifies the installed loader. Check the physical board separately
    when selecting application firmware. If detection fails, select hardware
-   manually. For OTAFIX 2.4.15 and 2.4.16, **Read INFO_UF2.TXT** also checks
+   manually. For OTAFIX 2.4.15 through 2.4.17, **Read INFO_UF2.TXT** also checks
    the exact model, Board-ID, USB interface and SoftDevice. Signed-only,
    recovery, busy or conflicting live reports suppress automatic selection.
 
@@ -1134,9 +1135,10 @@ bounds checks. Forced transfers still do not prove that the image will boot.
 ### Signed-only OTAFIX
 
 Select the exact nRF52840 board and open **Signed-only OTAFIX bootloader**.
-The option reads the exact companion tag for the selected standard release.
-The [2.4.14 companion release](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.14)
-also carries the command-line tool for standard and signed-only packages.
+The flasher pairs each standard release with its matching templates from
+the signed-only release, such as [OTAFIX 2.4.17 signed-only](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.17).
+For command-line use, see [otafix_bootloader.py](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.17/tools/otafix_bootloader.py).
+
 Generate a P-256 key and keep the downloaded PEM somewhere safe, or import a
 P-256 PKCS#8 private key or SPKI public key PEM. The browser retains an imported
 or generated private key as a non-exportable signing key in IndexedDB.

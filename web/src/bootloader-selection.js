@@ -4,7 +4,7 @@ import {assessBootloaderVersion} from './bootloader-version.js';
 import {profileId, resolveDfuProfile} from './secure-ble-package.js';
 import {dfuProfileVersion} from './dfu-recovery.js';
 
-// Reviewed normal-release INFO_UF2 identities (2.4.15 and 2.4.16) and the
+// Reviewed normal-release INFO_UF2 identities (2.4.15 through 2.4.17) and the
 // storage byte reported by 2.4.16 D4. An ID here identifies a loader only.
 // Never promote it to an application board or use carrier count to break ties.
 const identities = [
@@ -54,8 +54,8 @@ export function reportedLoader(report, usb = null) {
 
 export function fileLoader(info, usb) {
   try { validateInfo(info); } catch { return null; }
-  const match = /^v0\.11\.0-OTAFIX(2\.4\.1[56])$/.exec(info.version);
-  const version = match?.[1] || ({BL_0x02040FFF:'2.4.15',BL_0x020410FF:'2.4.16'})[info.version];
+  const match = /^v0\.11\.0-OTAFIX(2\.4\.1[567])$/.exec(info.version);
+  const version = match?.[1] || ({BL_0x02040FFF:'2.4.15',BL_0x020410FF:'2.4.16',BL_0x020411FF:'2.4.17'})[info.version];
   const stack = /^S140 0x([0-9a-fA-F]{4})$/.exec(info.softDevice);
   const row = unique(identities.filter(r => r.usb === usb && r.model === info.model && r.boardId === info.boardId));
   if (!version || !row || !stack || (!row.flags && version !== '2.4.15')) return null;

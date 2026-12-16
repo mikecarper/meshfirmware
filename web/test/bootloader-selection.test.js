@@ -66,6 +66,20 @@ test('legacy file identity requires reviewed release, full pair, matching USB an
   assert.equal(selectLoader(catalog,sense).item.bootloaderInfo.profile,'xiao_nrf52840_ble');
 });
 
+test('2.4.17 accepts the exact release tag and packed RAK4631 identity, keeping unknown and nonstandard files manual',()=>{
+  const info={model:'HT-n5262G',boardId:'HT-n5262G',version:'v0.11.0-OTAFIX2.4.17',softDevice:'S140 0x00B6'};
+  const installed=fileLoader(info,'239a:0071');
+  assert.deepEqual(installed,{id:'heltec_t096',version:'2.4.17',fwid:0xb6});
+  assert.equal(selectLoader(loaderSnapshot('2.4.17'),installed).assessment.status,'current');
+  assert.equal(selectLoader(loaderSnapshot('2.4.16'),installed).assessment.offerUpdate,false);
+  const rak={model:'RAK4631',boardId:'4631A',version:'BL_0x020411FF',softDevice:'S140 0x00B6'};
+  assert.deepEqual(fileLoader(rak,'239a:0029'),{id:'wiscore_rak4631_auto',version:'2.4.17',fwid:0xb6});
+  assert.equal(fileLoader(rak,'239a:002a'),null);
+  for(const version of ['v0.11.0-OTAFIX2.4.17-preview.1','v0.11.0-OTAFIX2.4.18','R_0x020411FF','TEST_0x020411FF','BL_0x02041101','BL_0x020412FF'])
+    assert.equal(fileLoader({...rak,version},'239a:0029'),null,version);
+  assert.equal(fileLoader({...info,model:'Seeed XIAO nRF52840',boardId:'nRF52840-SeeedXiaoSense-v1'},'2886:0045'),null);
+});
+
 function dfuPort(replies){
   let rx;
   return {writes:[],closed:false,async open({baudRate}){assert.equal(baudRate,115200);},async setSignals(){},
