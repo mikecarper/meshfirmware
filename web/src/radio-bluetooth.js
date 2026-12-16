@@ -11,7 +11,21 @@ const meshtastic = {
 const services = [meshCore.service, meshtastic.service];
 const secureDfuService = '0000fe59-0000-1000-8000-00805f9b34fb';
 const buttonlessDfu = ['8ec90004-f315-4f60-9fb8-838830daea50', '8ec90003-f315-4f60-9fb8-838830daea50'];
+// Web Bluetooth shares one GATT server per device, even across application and
+// DFU attempts. A timed-out connect can resolve after another link takes over.
 const latestLink = new WeakMap();
+
+export function claimGatt(link) {
+  latestLink.set(link.device, link);
+}
+
+export function releaseGatt(link, server = link.device.gatt) {
+  const owner = latestLink.get(link.device);
+  if (owner && owner !== link) return;
+  latestLink.delete(link.device);
+  try { if (server?.connected) server.disconnect(); }
+  catch { /* The browser may already have dropped the link. */ }
+}
 
 export function chooseBluetoothRadio(bluetooth,{includeDfu=false}={}) {
   const allowed=includeDfu?[...services,secureDfuService]:services;
@@ -112,7 +126,7 @@ export class RadioBluetoothLink {
   }
 
   async open() {
-    latestLink.set(this.device,this);
+    claimGatt(this);
     this.device.addEventListener('gattserverdisconnected', this.disconnected);
     try {
       await this.wait(this.discover(), 45000, 'Timed out connecting over Bluetooth. Check the PIN prompt and disconnect any other client.');
@@ -124,8 +138,7 @@ export class RadioBluetoothLink {
 
   async discover() {
     const server = await this.device.gatt.connect();
-    // A late native connection must not disconnect a retry using this device.
-    if(this.closed&&latestLink.get(this.device)?.closed)server.disconnect();
+    if (this.closed) releaseGatt(this, server);
     this.assertConnected();
     this.gattOpened=true;
     this.onDiscover();
@@ -260,7 +273,7 @@ export class RadioBluetoothLink {
     this.frames.length = 0;
     this.device.removeEventListener('gattserverdisconnected', this.disconnected);
     this.tx?.removeEventListener('characteristicvaluechanged', this.notification);
-    try{if(latestLink.get(this.device)===this&&this.device.gatt?.connected)this.device.gatt.disconnect();}catch{/* The browser may already have dropped the link. */}
+    releaseGatt(this);
     this.wake?.();
     if (error) this.onDisconnect?.(error);
   }

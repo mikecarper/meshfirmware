@@ -169,6 +169,7 @@ for (const [mode,title] of [
   ['customBootloader','Bluefy backs up and sends only the bootloader from a local ZIP without fetching the release'],
   ['lostBootloader','Bluefy can verify the bootloader after a missing final receipt without repeating the update'],
   ['reloadFinal','Bluefy reload during a missing final receipt offers verification before another DFU connection'],
+  ['stoppedHandoff','Bluefy can reconnect to the application after a stopped bootloader handoff'],
   ['lostFinal','Bluefy verifies the running app after a missing final receipt without resending the image'],
   ['cancel','Bluefy cancels an interrupted update on the same bootloader before erase'],
   ['interrupted','Bluefy keeps retry visible after an interruption once cancellation is unavailable'],
@@ -285,6 +286,7 @@ for (const [mode,title] of [
       connected:false,
       async connect(){
         if(interrupted && result.chooser===2)throw new Error('No response from second radio');
+        if(result.failConnect)throw new Error('Bootloader disconnected before transfer');
         this.connected=true;result.connections++;return this;
       },
       disconnect(){this.connected=false;radio.dispatchEvent(new Event('gattserverdisconnected'));},
@@ -631,10 +633,23 @@ for (const [mode,title] of [
     assert.match(await page.locator('#wireless-update-status').innerText(),/original ZIP/);
   }
   assert.doesNotMatch(await page.locator('#wireless-update-status').innerText(),/hold its button/);
+  if(mode==='stoppedHandoff')await page.evaluate(()=>{window.dfuFixture.failConnect=true;});
   await page.getByRole('button',{name:'Select T1KE_DFU',exact:true}).first().click({timeout:5000});
   await page.getByRole('button',{name:'Install over Bluetooth'}).click({timeout:5000}).catch(async error=>{
     throw new Error(`${error.message}\n${await page.locator('#notice').textContent()}`);
   });
+  if(mode==='stoppedHandoff'){
+    await page.locator('#flash-progress-warning').getByText(/T1KE_DFU.*resume.*Connect via Bluetooth/).waitFor({timeout:5000});
+    await page.locator('#flash-progress-close').click();
+    assert.equal(await page.getByRole('button',{name:'Select T1KE_DFU',exact:true}).first().isVisible(),true);
+    await connect.click({timeout:5000});
+    await page.locator('#bluetooth-status').getByText(/Bluetooth connected.*1\.18\.0\.2/).waitFor({timeout:5000});
+    assert.equal(await page.locator('#save-bluetooth-update-backup').isVisible(),true);
+    assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),1);
+    assert.deepEqual(await page.evaluate(()=>window.dfuFixture.received),[]);
+    verifyTraffic();
+    return;
+  }
   if(mode==='reloadFinal'){
     await page.waitForFunction(()=>window.dfuFixture.activated,null,{timeout:5000});
     const check=await page.evaluate(()=>window.dfuFixture.checkpoint);
@@ -646,6 +661,18 @@ for (const [mode,title] of [
     assert.match(await page.locator('#wireless-update-status').textContent(),/Final reply missing/);
     await retry.click();
     await page.locator('#wireless-update-status').getByText(/Installed version verified.*import the pre-update JSON/).waitFor({timeout:5000});
+    // The same radio rolls back after an initial success. A reload must offer
+    // another read without restoring the stale result or resuming DFU.
+    await page.evaluate(()=>{window.dfuFixture.activated=false;});
+    await page.getByRole('button',{name:'Check settings again'}).click();
+    await page.locator('#wireless-update-status').getByText(/Radio reports v?1\.18\.0\.2/).waitFor({timeout:5000});
+    await page.reload();
+    await retry.waitFor({timeout:5000});
+    assert.doesNotMatch(await page.locator('#wireless-update-status').textContent(),/Installed version verified|Final reply missing/);
+    assert.doesNotMatch(await page.locator('#step-guidance').textContent(),/Firmware startup verified/);
+    assert.equal(await page.locator('#update-firmware').isVisible(),false);
+    await retry.click();
+    await page.locator('#wireless-update-status').getByText(/Installed version verified/).waitFor({timeout:5000});
     assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),0);
     assert.equal(await page.evaluate(()=>window.channelWrites),0);
     verifyTraffic();

@@ -4288,24 +4288,106 @@ test('after reload a settings recheck shows the latest version and drops a stale
   const ui=await wirelessUpdateWorkbench(),device={role:'companion',publicKey:'22'.repeat(32),version:'v1.19.0',model:'Heltec T096'};
   ui.context.radioSession={device,link:{connected:true}};
   ui.context.detectMeshCoreCompanion=async()=>device;
-  const record=ui.evaluate("wirelessDraftFor('bluetooth',selectedSecureBleItem(),radioSession.device,'verified',selectedSecureBleItem().sha256)");
+  let record=ui.evaluate("wirelessDraftFor('bluetooth',selectedSecureBleItem(),radioSession.device,'verified',selectedSecureBleItem().sha256)");
   record.item.version='v1.19.0';
   record.reportedVersion='v1.19.0';
   record.settingsCheck='Channels differ.';
-  ui.context.loadPreparedWirelessUpdate=async()=>({update:record});
+  ui.context.loadPreparedWirelessUpdate=async()=>({update:structuredClone(record)});
+  ui.context.savePreparedWirelessUpdate=async draft=>{record=structuredClone(draft);return true;};
   await ui.evaluate('restoreWirelessUpdate()');
   ui.evaluate('state.bluetooth=radioSession;state.wirelessRestoreTarget={session:radioSession};controls();');
   const check=ui.elements.get('reconnect-wireless'),status=ui.elements.get('wireless-update-status');
   assert.equal(check.hidden,false);
   device.version='v1.18.0';
+  ui.context.detectMeshCoreCompanion=async()=>({...device,publicKey:'33'.repeat(32)});
   await check.onclick();
+  assert.equal(record.phase,'verified','a different radio cannot invalidate this result');
+  ui.context.detectMeshCoreCompanion=async()=>device;
+  await check.onclick();
+  assert.equal(record.phase,'unverified');
+  assert.equal(record.reportedVersion,undefined);
+  assert.equal(record.settingsCheck,undefined);
   assert.equal(ui.evaluate('state.wirelessRestoreTarget'),null);
   assert.match(status.textContent,/Radio reports v1.18.0/);
   assert.doesNotMatch(status.textContent,/Installed version verified|Channels differ/);
   device.version='v1.19.0';
   await check.onclick();
+  assert.equal(record.phase,'verified');
   assert.match(status.textContent,/Installed version verified: v1.19.0/);
   assert.doesNotMatch(status.textContent,/Radio reports v1.18.0|Channels differ/);
+});
+
+test('a slot rollback invalidates saved verification, keeps the backup and allows a fresh check after reload',async()=>{
+  const ui=await wirelessUpdateWorkbench({trial:true});
+  const device={role:'companion',publicKey:'22'.repeat(32),version:'v1.19.0',model:'Heltec T096'};
+  const archive={payload:{role:'companion',publicKey:device.publicKey,privateKey:'only-in-memory'}};
+  const session={device,link:{connected:true}};
+  ui.context.radioSession=session;
+  let record=ui.evaluate("wirelessDraftFor('bluetooth',selectedSecureBleItem(),radioSession.device,'transferred',selectedSecureBleItem().sha256)");
+  record.item.version=device.version;
+  record.trialImageHash='ab'.repeat(32);
+  record.backupSaved=true;
+  let slots='DUALBOOT1 active=A a=abababab b=-';
+  async function restore(page){
+    page.context.radioSession=session;
+    page.context.detectMeshCoreCompanion=async()=>device;
+    page.context.MeshCore=class{
+      async cli(command){assert.equal(command,'ota slots');return slots;}
+      async verifySavedData(){throw Error('Settings check interrupted');}
+    };
+    page.context.loadPreparedWirelessUpdate=async()=>({update:structuredClone(record)});
+    page.context.savePreparedWirelessUpdate=async draft=>{record=structuredClone(draft);return true;};
+    await page.evaluate('restoreWirelessUpdate()');
+    page.evaluate('state.bluetooth=radioSession;controls();');
+    return page.elements.get('reconnect-wireless');
+  }
+  const check=await restore(ui);
+  ui.context.archive=archive;
+  ui.evaluate('state.wirelessBackupArchive=archive;state.wirelessBackupProof=companionBackupProof(archive);');
+  await check.onclick();
+  assert.equal(record.phase,'verified');
+  assert.equal(check.hidden,false);
+  slots='DUALBOOT1 active=A a=01234567 b=abababab';
+  await check.onclick();
+  assert.match(ui.elements.get('wireless-update-status').textContent,/previous firmware is running/);
+  assert.equal(ui.evaluate('state.wirelessRestoreTarget'),null);
+  assert.equal(ui.evaluate('state.wirelessBackupArchive'),archive);
+  assert.equal(ui.evaluate('state.wirelessBackupProof.publicKey'),device.publicKey);
+  assert.equal(record.backupSaved,true);
+  assert.equal(record.phase,'unverified');
+  assert.doesNotMatch(JSON.stringify(record),/reportedVersion|settingsCheck|retrySettingsCheck|only-in-memory/);
+  const reload=await wirelessUpdateWorkbench({trial:true}),retry=await restore(reload);
+  assert.doesNotMatch(reload.elements.get('wireless-update-status').textContent+' '+reload.elements.get('step-guidance').textContent,/Installed version verified|Firmware startup verified/);
+  assert.equal(reload.elements.get('update-firmware').hidden,true);
+  assert.equal(retry.hidden,false);
+  assert.equal(retry.classList.contains('next-action'),true);
+  slots='DUALBOOT1 active=A a=abababab b=-';
+  await retry.onclick();
+  assert.equal(record.phase,'verified');
+  assert.deepEqual(reload.events,[]);
+});
+
+test('a stopped handoff offers the advertised app connection alongside the original bootloader retry',async()=>{
+  const ui=await restoredBluetoothHandoff();
+  const connect=ui.elements.get('connect-bluetooth'),update=ui.elements.get('update-firmware');
+  assert.equal(connect.hidden,true);
+  ui.context.uploadSecureDfu=async()=>{throw Error('Connection stopped before activation');};
+  await update.onclick();
+  assert.match(ui.elements.get('flash-progress-warning').textContent,/T096_DFU.*resume.*Connect via Bluetooth/);
+  ui.elements.get('flash-progress-close').onclick();
+  assert.equal(connect.hidden,false);
+  assert.equal(connect.disabled,false);
+  assert.equal(connect.textContent,'Connect via Bluetooth');
+  assert.equal(update.hidden,false);
+  assert.equal(update.textContent,'Select T096_DFU');
+  const device={role:'companion',publicKey:'22'.repeat(32),version:'v1.18.0',model:'Heltec T096'};
+  ui.context.chooseBluetoothRadio=async()=>({id:'fixture'});
+  ui.context.identifyBluetoothRadio=async()=>({device,link:{connected:true}});
+  await connect.onclick();
+  assert.match(ui.elements.get('bluetooth-status').textContent,/v1.18.0/);
+  assert.equal(ui.evaluate('state.wirelessDraft.phase'),'handoff');
+  assert.equal(ui.evaluate('state.wirelessDraft.sha256'),firmwareHash(ui.firmwareBytes));
+  assert.deepEqual(ui.events,['chooser','download','confirm']);
 });
 
 test('a definite final rejection restores the prepared Bluetooth update instead of offering verification',async()=>{

@@ -48,7 +48,7 @@ export async function loadPreparedWirelessUpdate(){
   try{
     const update=metadata();
     if(!update)return null;
-    if(['transferred','verified'].includes(update.phase))return {update};
+    if(['transferred','unverified','verified'].includes(update.phase))return {update};
     // A missing final receipt permits verification even when this browser has
     // evicted the image. Only offer a resume with the original, checked bytes.
     const check=update.phase==='unconfirmed';

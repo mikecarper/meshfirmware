@@ -1,4 +1,5 @@
 import { crc32 } from './firmware.js';
+import { claimGatt, releaseGatt } from './radio-bluetooth.js';
 import { diagnosticText, lastFailure, recoveryInfo, dfuProfile, dfuProfileVersion, dfuImage, sameDfuProfile } from './dfu-recovery.js';
 
 const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
@@ -117,11 +118,15 @@ class SecureDfuLink {
   }
 
   async open({ diagnosticsOnly = false, discoveredService } = {}) {
+    claimGatt(this);
     this.device.addEventListener('gattserverdisconnected', this.onDisconnect);
     if (diagnosticsOnly && discoveredService) return this.openControl(discoveredService,true);
     const server = await this.bounded(async () => {
       const connected = await this.device.gatt.connect();
-      if (this.closed) { connected.disconnect(); throw new Error('Bluetooth connection timed out.'); }
+      if (this.closed) {
+        releaseGatt(this, connected);
+        throw new Error('Bluetooth connection timed out.');
+      }
       return connected;
     });
     let service;
@@ -144,7 +149,6 @@ class SecureDfuLink {
     if (!this.writeControl || (!diagnosticsOnly && !this.writePacket)) throw new Error('The browser cannot write to this Secure DFU service.');
     this.control.addEventListener('characteristicvaluechanged', this.onNotify);
     await this.bounded(() => this.control.startNotifications());
-    // A pending connect can still complete late and disconnect a newer link.
     // Retry only after the full DFU channel was established.
     this.opened = true;
   }
@@ -249,7 +253,7 @@ class SecureDfuLink {
     clearTimeout(this.disconnectTimer);
     this.device.removeEventListener('gattserverdisconnected', this.onDisconnect);
     this.control?.removeEventListener('characteristicvaluechanged', this.onNotify);
-    if (this.device.gatt?.connected) this.device.gatt.disconnect();
+    releaseGatt(this);
   }
 }
 

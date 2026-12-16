@@ -729,6 +729,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(state.plan?.written)message='Transfer finished. Reset the radio to start the new firmware.';
   else if(state.recovery?.phase==='reselect-dfu'||(state.handoff&&!state.port))message='Keep USB connected and choose the same radio\'s new USB port.';
   else if(!$('detected-loader-action').hidden)message='Check the detected bootloader before choosing an update.';
+  else if(state.wirelessDraft?.phase==='unverified')message='Reconnect to check which firmware is running.';
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
   else if(!state.port&&selectedWifiCompanionItem()&&wifiCompanionReady())message='Your settings backup downloads before Wi-Fi starts.';
   else if(state.wirelessDraft?.component==='bootloader')message='Reconnect to check the bootloader version.';
@@ -903,7 +904,7 @@ function nextFlasherControl(){
   if(!$('wireless-update').hidden){
     if(!state.port&&bluetoothDfuHandoff())return state.wirelessDfuRequested?'update-firmware':'wireless-dfu-step';
     if(!$('wireless-restore').hidden&&$('wireless-restore').open&&!$('apply-wireless-restore').disabled)return 'apply-wireless-restore';
-    if((state.wirelessDraft?.phase==='unconfirmed'||state.wirelessDraft?.component==='bootloader')&&!$('reconnect-wireless').hidden)return 'reconnect-wireless';
+    if((['unconfirmed','unverified'].includes(state.wirelessDraft?.phase)||state.wirelessDraft?.component==='bootloader')&&!$('reconnect-wireless').hidden)return 'reconnect-wireless';
     if(wirelessResultAvailable()&&!$('dismiss-wireless').hidden&&!state.wirelessDraft?.retrySettingsCheck&&
       !(state.wirelessDraft?.trialImageHash&&state.wirelessDraft.phase!=='verified'))return 'dismiss-wireless';
     if(!$('reconnect-wireless').hidden&&!$('reconnect-wireless').disabled)return 'reconnect-wireless';
@@ -1434,7 +1435,7 @@ function wirelessDraftFor(method,item,device,phase,sha256){
     model:device?.model||null,...(method==='bluetooth'?{bluetoothTarget:secureBleTarget(item.bootloaderInfo)}:{})};
 }
 function wirelessResultAvailable(){
-  return ['transferred','unconfirmed','verified','relayed'].includes(state.wirelessDraft?.phase)||!!currentWifiCompanionUpdate()?.relayed;
+  return ['transferred','unconfirmed','unverified','verified','relayed'].includes(state.wirelessDraft?.phase)||!!currentWifiCompanionUpdate()?.relayed;
 }
 function canVerifyWireless(){
   const wifi=currentWifiCompanionUpdate();
@@ -1490,7 +1491,7 @@ function updateWirelessControls(){
   const version=target?.version&&target.hardware?`${target.hardware} · ${installed||'Installed version unavailable'} → ${target.version}${usb?' · USB':''}`:'';
   const loader=draft?.component==='bootloader';
   const firmwareLabel=loader?target.hardware+' · OTAFIX '+installed+' → '+target.version:target?.local?`${target.hardware} / ${target.name}`:version;
-  const summarizesBluetooth=!panel.hidden&&!usb&&bluetooth?.device.role==='companion'&&
+  const summarizesBluetooth=!panel.hidden&&!usb&&bluetooth?.device.role==='companion'&&!(draft?.phase==='handoff'&&draft.interrupted)&&
     (!!loaded?.board||!!version&&installed===device.version&&
       (!draft?.publicKey||draft.publicKey===device.publicKey)&&target.hardware===bluetoothBoard(device)?.hardware);
   if(bluetooth)renderBluetoothStatus(bluetooth,summarizesBluetooth);
@@ -1512,6 +1513,7 @@ function updateWirelessControls(){
   const instruction=handoffUnavailable
     ?'The original build or board profile is unavailable. Discard this prepared update to choose a file again.'
     :loader?(state.wirelessVerifyMessage||'Keep power connected. Reconnect when the radio restarts.'):verified?(state.wirelessVerifyMessage||[`Installed version verified: ${draft.reportedVersion}.`,draft.settingsCheck].filter(Boolean).join(' '))
+    :draft?.phase==='unverified'?(state.wirelessVerifyMessage||'The last check did not confirm the expected firmware.')
     :draft?.phase==='unconfirmed'&&!draft.trialImageHash?(state.wirelessVerifyMessage||'Final reply missing. Check the installed version first. Resume only if the radio is still in DFU.')
     :result?(state.wirelessVerifyMessage||(draft?.trialImageHash?'Reconnect to see which firmware started and check your settings.'
       :draft?.method==='bluetooth'&&draft.backupSaved?'Reconnect to check the installed firmware and see whether settings need restoring.'
@@ -1524,7 +1526,7 @@ function updateWirelessControls(){
   $('dismiss-wireless').hidden=!loaded&&!draft&&!result;
   $('dismiss-wireless').classList.toggle('primary',result);
   $('dismiss-wireless').classList.toggle('secondary',!result);
-  $('dismiss-wireless').textContent=loaded?'Back to firmware':draft?.phase==='unconfirmed'?'Dismiss':result?'Done':'Discard prepared update';
+  $('dismiss-wireless').textContent=loaded?'Back to firmware':['unconfirmed','unverified'].includes(draft?.phase)?'Dismiss':result?'Done':'Discard prepared update';
   syncQuickBootloader();
   syncWirelessRestore();
   return summarizesBluetooth;
@@ -1533,7 +1535,7 @@ function updateBluetoothControls(){
   const session=state.bluetooth,connected=session?.link.connected===true,board=bluetoothBoard();
   const locked=continuingDeviceFlow()||restoreWorkflowBlocked()||!!state.backupApplicationRequest;
   const bluetoothHandoff=!state.port&&state.wirelessDraft?.method==='bluetooth'&&
-    (!!bluetoothDfuHandoff()||(!connected&&canVerifyWireless()));
+    ((!!bluetoothDfuHandoff()&&!state.wirelessDraft.interrupted)||(!connected&&canVerifyWireless()));
   $('connect-bluetooth').hidden=!navigator.bluetooth?.requestDevice||bluetoothHandoff;
   $('connect-bluetooth').disabled ||= locked&&!connected;
   $('connect-bluetooth').textContent=connected?'Disconnect Bluetooth':'Connect via Bluetooth';
@@ -1789,6 +1791,10 @@ async function sendBluetoothUpdate(device,packet,draft,recordBytes,bytes){
       state.wirelessVerifyMessage=null;
       await rememberWirelessUpdate(pending,previous&&state.wirelessImage?undefined:bytes);
       if(state.flashProgress)state.flashProgress[bootloader?'bootloader':'wireless']=true;
+    }else if(previous===draft&&draft.phase==='handoff'){
+      // Keep the original ZIP for a retry, but also let the user reconnect
+      // to the application if the radio has left DFU.
+      await rememberWirelessUpdate({...draft,interrupted:true});
     }else if(checkpoint){
       // A definite rejection leaves the previous handoff available.
       if(previous)await savePreparedWirelessUpdate(previous);
@@ -1888,7 +1894,7 @@ async function updateOverSecureBluetooth() {
     const diagnostics=assessBootloaderVersion(prepared?.bootloaderVersion||appDevice?.bootloaderVersion,'2.4.15').status==='newer';
     await sendBluetoothUpdate(device,{...packet,diagnostics},draft,recordBytes,bytes);
   },{completionAdvice:'The Bluetooth bootloader accepted the application. Reconnect to the running radio to check its version.',
-    failureAdvice:`If ${target.deviceName} is still available, close this window and select that same bootloader again to resume. If the radio has restarted into the app, use Connect via Bluetooth to check its installed version.`});
+    failureAdvice:`Close this window. If ${target.deviceName} is still available, select it again to resume. If the app has restarted, use ${prepared?.phase==='unconfirmed'?$('reconnect-wireless').textContent:'Connect via Bluetooth'} to check the installed version.`});
   notice('Bluetooth transfer complete. Reconnect to the running radio to check its version.');
 }
 $('flash-secure-bluetooth').onclick = () => operation(updateOverSecureBluetooth);
@@ -2391,7 +2397,7 @@ async function restoreWirelessUpdate(){
   const saved=await loadPreparedWirelessUpdate();
   if(!saved||state.busy||state.wirelessDraft)return;
   const {update,bytes}=saved,{item,wifi}=update;
-  if(!['bluetooth','wifi'].includes(update.method)||!['prepared','handoff','relayed','unconfirmed','transferred','verified'].includes(update.phase)||
+  if(!['bluetooth','wifi'].includes(update.method)||!['prepared','handoff','relayed','unconfirmed','transferred','unverified','verified'].includes(update.phase)||
     !item?.name||!item.hardware||(!item.version&&!(update.method==='bluetooth'&&item.local))||
     (update.publicKey&&!/^[a-f0-9]{64}$/.test(update.publicKey)))return;
   if(update.component==='bootloader'&&(update.method!=='bluetooth'||!['unconfirmed','transferred'].includes(update.phase)||
@@ -2493,6 +2499,19 @@ async function updateFirmware(){
   fail('Choose a wireless update build for this radio. Wi-Fi requires a Keymind Full Companion build.');
 }
 
+async function wirelessVerificationFailed(draft,device,message){
+  state.wirelessRestoreTarget=null;
+  state.wirelessVerifyMessage=message;
+  if(draft.phase==='verified'&&(!draft.publicKey||device.publicKey===draft.publicKey)){
+    // A later reading supersedes the saved success. Keep the backup and the
+    // target, but never offer to resume a previously verified transfer.
+    const {reportedVersion,settingsCheck,retrySettingsCheck,...target}=draft;
+    if(draft.method==='wifi'&&state.wifiCompanionUpdate)state.wifiCompanionUpdate.status=message;
+    if(!await rememberWirelessUpdate({...target,phase:'unverified'}))await clearPreparedWirelessUpdate();
+  }
+  notice(message);
+}
+
 async function verifyWirelessUpdate(){
   const draft=state.wirelessDraft;
   if(!draft||!canVerifyWireless())return;
@@ -2532,23 +2551,17 @@ async function verifyWirelessUpdate(){
     const slots=await readBootSlots(command=>bootSlotCommand(session.link,device,command));
     if(state.wirelessDraft!==draft||session!==state.bluetooth)return;
     if(slots?.active!=='A' || slots.A!==draft.trialImageHash.slice(0,8)){
-      state.wirelessRestoreTarget=null;
       const expectedHash=draft.trialImageHash.slice(0,8);
-      state.wirelessVerifyMessage=slots?.active==='A'&&slots.B===expectedHash
+      return wirelessVerificationFailed(draft,device,slots?.active==='A'&&slots.B===expectedHash
         ?'The previous firmware is running in slot A. The update is saved in slot B.'
         :slots?.active==='B'&&slots.B===expectedHash?'The update is running its startup check in slot B. Check again in a moment.'
-        :'The radio has not confirmed the staged image as its running firmware. Check again after it finishes restarting.';
-      notice(state.wirelessVerifyMessage);
-      return;
+        :'The radio has not confirmed the staged image as its running firmware. Check again after it finishes restarting.');
     }
   }
   if(!versionMatches){
-    state.wirelessRestoreTarget=null;
-    state.wirelessVerifyMessage=reported
+    return wirelessVerificationFailed(draft,device,reported
       ?expected?`Radio reports ${reported}. Expected ${draft.item.version}.`:`Radio reports ${reported}. Compare this with your custom firmware's version.`
-      :'The radio did not report an exact installed version.';
-    notice(state.wirelessVerifyMessage);
-    return;
+      :'The radio did not report an exact installed version.');
   }
   state.wirelessRestoreTarget={session,sha256:draft.sha256,device};
   $('wireless-restore').open=false;

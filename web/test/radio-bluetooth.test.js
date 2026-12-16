@@ -75,6 +75,25 @@ test('a Bluetooth disconnect interrupts an unresolved native discovery even with
   }
 });
 
+test('a late DFU connection leaves a newer application connection open',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {device}=peripheral(meshCore);
+  const connect=device.gatt.connect;
+  let finish;
+  device.gatt.connect=()=>new Promise(resolve=>{finish=()=>resolve(device.gatt);});
+  const pending=assert.rejects(readDfuRecovery(device),{code:'BLE_DFU_TIMEOUT'});
+  t.mock.timers.tick(30001);
+  await pending;
+  device.gatt.connect=connect;
+  const link=new RadioBluetoothLink(device);
+  await link.open();
+  try{
+    finish();
+    await Promise.resolve();
+    assert.equal(link.connected,true);
+  }finally{link.close();}
+});
+
 test('a late native connect does not disconnect a newer link to the same radio',async()=>{
   const {device}=peripheral(meshCore);
   const connect=device.gatt.connect;

@@ -745,18 +745,40 @@ test('a silent final EXECUTE never reconnects or claims success', async t => {
   assert.equal(radio.committed, image.length);
 });
 
-test('timed-out connection is closed even if it finishes late', async t => {
+async function timedOutConnection(t, radio) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const radio = new Radio();
+  const connect = radio.gatt.connect;
   let finish;
   radio.gatt.connect = () => new Promise(resolve => { finish = () => { radio.gatt.connected = true; resolve(radio.gatt); }; });
   const pending = assert.rejects(uploadSecureDfu(radio, { command, image }), /Timed out/);
   t.mock.timers.tick(30001);
   await pending;
+  radio.gatt.connect = connect;
+  return finish;
+}
+
+test('timed-out connection is closed even if it finishes late', async t => {
+  const radio = new Radio();
+  const finish = await timedOutConnection(t, radio);
   finish();
   await Promise.resolve();
   assert.equal(radio.gatt.connected, false);
   assert.equal(radio.operations.length, 0);
+});
+
+test('a late connection cannot disconnect a DFU retry during discovery on the same device', async t => {
+  const radio = new Radio();
+  const finish = await timedOutConnection(t, radio);
+  const discover = radio.gatt.getPrimaryService;
+  radio.gatt.getPrimaryService = async uuid => {
+    finish();
+    await Promise.resolve();
+    assert.equal(radio.gatt.connected, true);
+    return discover(uuid);
+  };
+  await uploadSecureDfu(radio, { command, image });
+  assert.deepEqual(Uint8Array.from(radio.data[2]), image);
+  assert.equal(radio.gatt.connected, false);
 });
 
 test('Bluetooth recovery rechecks an idle target on the same radio and requires acknowledgement', async () => {
