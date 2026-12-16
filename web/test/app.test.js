@@ -8159,6 +8159,27 @@ test('USB diagnostics and offline file check share a report without sending anot
   assert.equal(get('radio-report-text').value,'');
 });
 
+test('a cycling 2.4.16 USB port leaves its last failure available to copy only until a new selection',async()=>{
+  const ui=await quitBackupDfuWorkbench(),get=id=>ui.elements.get(id);
+  ui.evaluate(`
+    state.backupApplicationRequest=null;state.handoff=false;
+    cacheDfuSummary({info:{text:'OTAFIX 2.4.16',profile:{text:'Profile 0x54177DC5'}},
+      failure:6,diagnostics:'USB insufficient space'},'USB');
+    disconnectSelectedPort();
+  `);
+  assert.equal(get('copy-radio-report').disabled,false);
+  assert.equal(get('check-uf2-link').hidden,false);
+  const report=get('radio-report-text').value;
+  assert.match(report,/Connection: USB DFU snapshot/);
+  assert.match(report,/Radio state: Disconnected/);
+  assert.match(report,/OTAFIX 2.4.16.*USB insufficient space/);
+  assert.equal(ui.evaluate('canRequestDfuBoot()'),false);
+  ui.evaluate('state.port={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x002a})};state.generation++;syncRadioCheck()');
+  assert.equal(get('copy-radio-report').disabled,true);
+  assert.equal(get('radio-report-text').value,'');
+  assert.deepEqual(ui.calls,[]);
+});
+
 test('Lost or changed USB diagnostics invalidate saved slot actions until refreshed',async()=>{
   const ui=await quitBackupDfuWorkbench();
   ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;');

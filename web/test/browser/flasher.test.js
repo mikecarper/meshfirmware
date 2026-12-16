@@ -1447,7 +1447,7 @@ test('idle RAK3401 reports an eraser even when the previous transfer showed no f
   await page.addInitScript(()=>{
     window.imageQueries=[];
     const serial=new EventTarget();
-    serial.requestPort=async()=>({
+    serial.requestPort=async()=>window.testDfuPort=({
       getInfo:()=>({usbVendorId:0x239a,usbProductId:0x002a}),
       async open(){
         let receive;
@@ -1476,6 +1476,11 @@ test('idle RAK3401 reports an eraser even when the previous transfer showed no f
   const report=await page.locator('#radio-report-text').inputValue();
   assert.match(report,/OTAFIX 2.4.17.*Factory erase utility.*59744 bytes.*835A3C32.*software.*application unavailable/);
   assert.equal(await page.locator('#dfu-boot-current').isHidden(),true);
+  await page.evaluate(()=>navigator.serial.dispatchEvent(Object.assign(new Event('disconnect'),{port:window.testDfuPort})));
+  const snapshot=await page.locator('#radio-report-text').inputValue();
+  assert.match(snapshot,/USB DFU snapshot/);
+  assert.match(snapshot,/Factory erase utility.*835A3C32/);
+  assert.equal(await page.locator('#copy-radio-report').isEnabled(),true);
   assert.ok(await page.evaluate(()=>window.imageQueries.every(q=>q>=0x2b&&q<=0x2e)));
   verifyTraffic();
 });

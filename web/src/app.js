@@ -858,7 +858,7 @@ async function startNewRadio(){
   $('esp-write-slot').value='auto';
   state.mergedPreserve=null;state.mergedCompanionRestore=null;
   state.bluetooth?.link.close();state.bluetooth=null;$('bluetooth-status').textContent='';
-  state.radioFailure=null;
+  state.radioFailure=null;state.dfuSummary=null;
   clearBootloaderInfoEvidence();state.applicationProbeFailed=false;
   state.verification=null;state.port=null;state.handoff=false;state.device=null;state.detectedHardware=null;state.boardDetected=false;state.connection=null;state.connectionTrial=null;state.espChipFilter=null;
   state.nrfPrepareResume=null;
@@ -1205,12 +1205,20 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
 }
 let openingApplication=null;
 function disconnectSelectedPort(){
+  // A cycling DFU port can disappear before the user can copy its report.
+  // Preserve only the last completed read, never permission or boot actions.
+  const snapshot=!state.flashProgress&&state.dfuSummary?.source==='USB'&&sameUsbSelection(state.dfuSummary)
+    ? state.dfuSummary.text : null;
   if(state.flashProgress){
     state.flashProgress.usbDisconnected=true;
     syncDfuActivationNotice(state.flashProgress);
   }
   const readingBackup=!!state.earlyUsbBackup?.reading;
   discardEarlyUsbBackup();clearBootloaderInfoEvidence();state.applicationProbeFailed=false;state.port=null;state.generation++;state.plan=null;state.boardDetected=false;
+  if(snapshot&&!state.bluetooth?.link.connected){
+    state.dfuSummary={port:null,generation:state.generation,source:'USB',text:snapshot};
+    void checkRadio({fileOnly:true});
+  }
   if(readingBackup)progress(0,'USB disconnected during backup. Select the running radio to try again.');
   state.recoveryManual=false;state.recoveryDetectionRequested=false;$('recovery-profile').value='';$('installed-identity').value='';$('recovery-detection').textContent='';
   $('board-detection').textContent='Selected port disconnected; detect again after selecting the same radio.';
@@ -3004,7 +3012,8 @@ function syncRadioCheck(){
   const {port,bluetooth,failure,dfu}=radioCheckTarget();
   const check=currentUf2Check(), display=$('current-uf2-result');
   if(!check)state.uf2Check=null;
-  $('check-uf2-link').hidden=!port||!dfuIds.has(portId(port))||state.busy||!!state.flashProgress;
+  const usbDfu=port?dfuIds.has(portId(port)):dfu?.source==='USB';
+  $('check-uf2-link').hidden=!usbDfu||state.busy||!!state.flashProgress;
   display.hidden=!check;
   display.textContent=check?.result?.text||check?.error||(check?'Reading CURRENT.UF2…':'');
   display.classList.toggle('error',!!check?.error||currentImageBlocked()||check?.result?.matches===false);
@@ -3059,7 +3068,7 @@ async function checkRadio({fileOnly=false}={}){
   const family=device?(isMeshtastic(device)?'Meshtastic':'MeshCore'):null;
   const report=[
     'MeshFirmware radio support report',
-    ...(!port&&!bluetooth&&target.uf2?[]:[
+    ...(!port&&!bluetooth&&!target.dfu&&target.uf2?[]:[
       `Connection: ${port?'USB serial'+usb:bluetooth?'Bluetooth':target.dfu?target.dfu.source+' DFU snapshot':'Unavailable'}`,
       `Radio state: ${mode}`,
       ...(!target.dfu||hardware?[`${info?'Board hint (INFO_UF2.TXT)':'Board'}: ${hardware||'Unknown'}`]:[]),
@@ -3077,7 +3086,7 @@ async function checkRadio({fileOnly=false}={}){
   ].join('\n');
   state.radioReport=target;
   $('radio-report-text').value=report;
-  $('radio-check-status').textContent='Support report ready.';
+  $('radio-check-status').textContent=!port&&target.dfu?'Disconnected. Last DFU report ready to copy.':'Support report ready.';
 }
 // Only clear suggestions made by a DFU read. Invalidating a firmware plan
 // here would advance the USB generation and schedule another automatic read.
@@ -3170,7 +3179,7 @@ function showSavedBootOptions(details, info) {
 }
 
 function clearBluetoothRecovery() {
-  if(state.dfuSummary?.source==='Bluetooth')state.dfuSummary=null;
+  if(!state.port||state.dfuSummary?.source==='Bluetooth')state.dfuSummary=null;
   showBluetoothBootOptions();
   $('ble-dfu-info').textContent = '';
   $('dfu-diagnostics-status').textContent = '';

@@ -80,6 +80,9 @@ the actual image with known erase utilities, tested RAK3401 builds and any
 loaded application. It also checks firmware with an embedded EndF checksum.
 File size alone cannot identify an image. Share **Copy support report**
 and keep the file private. The check does not upload it or write to the radio.
+If USB disconnects after a DFU check, **Copy support report** keeps the last
+reading in this tab as a disconnected snapshot. Copy it before selecting
+another radio.
 
 The 2.4.17 development bootloader reports image size and CRC32 directly over
 USB DFU and Secure Bluetooth when idle and the image length is known. The
