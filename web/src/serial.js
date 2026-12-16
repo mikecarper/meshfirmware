@@ -418,11 +418,12 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   const bootloaderStatus=await readDfuStatus();
   if(bootloaderStatus&&bootloaderStatus!=='idle')fail('The bootloader already has a DFU operation in progress. Re-enter DFU mode before trying again.');
   const applicationPayload=nrfApplicationPayload(pkg);
-  const applicationOnly=applicationPayload&&!pkg.erase&&!pkg.expert&&!bundledLoader.test(pkg.name)&&!/^R_/i.test(pkg.name);
+  const installableApp=applicationPayload&&!pkg.erase&&!pkg.expert&&!/^R_/i.test(pkg.name);
+  const applicationOnly=installableApp&&!bundledLoader.test(pkg.name);
   // OTAFIX 2.4.16 reports capabilities and profile instead of the older
   // readiness states. Its USB ACK follows synchronous processing of each
   // packet, including any page erase. Never infer this from the USB ID.
-  let pacedByAck=false,info;
+  let profileConfirmed=false,info;
   if(!bootloaderStatus&&applicationPayload){
     const report=await readNrfDfuInfo(link,{preflight:!requireProfile&&!beforeErase,image:false});
     info=report?.info;
@@ -433,15 +434,17 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
       catch(error){onProgress(0,'Application not sent. Choose a smaller build.');throw error;}
       if(info.signed&&pkg.dfuVersion!==0.8)fail('This bootloader requires a signed application ZIP.');
       const profile=info.profile;
-      if(applicationOnly&&profile&&!profile.recovery){
+      if(installableApp&&(applicationOnly||requireProfile)&&profile&&!profile.recovery){
         checkNrfApplicationTarget(pkg,profile);
         checkProfile?.(profile,info);
-        pacedByAck=true;
-        onProgress(0,'OTAFIX ready. Starting the transfer…',{preparing:true});
+        profileConfirmed=true;
       }
     }
   }
-  if(requireProfile&&(!pacedByAck||!checkProfile))fail('Cannot confirm the returning DFU radio. Select the same port again. No firmware was sent.');
+  if(requireProfile&&(!profileConfirmed||!checkProfile))fail('Cannot confirm the returning DFU radio. Select the same port again. No firmware was sent.');
+  // A bundled updater can pass the return check but still needs legacy timing.
+  const pacedByAck=applicationOnly&&profileConfirmed;
+  if(pacedByAck)onProgress(0,'OTAFIX ready. Starting the transfer…',{preparing:true});
   // The erase helper also has its own preflight. Recheck the pending final
   // application against that live response immediately before START.
   beforeErase?.(info);

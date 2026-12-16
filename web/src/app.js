@@ -5736,6 +5736,7 @@ async function prepareRecoveryApplication(pkg,recovery){
   }finally{await link.close();}
   assertCurrent();
   const match=checkUsbApplication(pkg,info,recovery.hardware);
+  if(!replacing&&recovery.returnProfile&&!sameDfuProfile(recovery.returnProfile,info))fail('The returning DFU profile changed. No application was sent.');
   if(!match.hardware||match.id!==item.bootloaderInfo.profile)fail('Cannot confirm a unique matching DFU profile. No application was sent.');
   const warning=(recovery.eraseComplete?'':'The previous erase was not confirmed. Stored data may remain. ')+
     'Confirm this is the same physical radio. Only the selected application will be sent. The erase will not be repeated.';
@@ -5783,7 +5784,7 @@ async function prepareSelectedFirmware({waitForRom=false,reviewAfterReconnect=fa
     }
     if(state.recovery&&(!state.recovery.eraseComplete||state.recovery.sha256!==pkg.sha256))return prepareRecoveryApplication(pkg,state.recovery);
     const wipe=!state.recovery&&!pkg.erase&&pkg.kind==='application'&&$('flash-action').value==='wipe',erasePkg=wipe?await erasePackage():null;
-    state.plan = { installMode:state.installMode,generation:state.generation,port:state.port,sha256:pkg.sha256,erasePkg };
+    state.plan = { installMode:state.installMode,generation:state.generation,port:state.port,sha256:pkg.sha256,erasePkg,returnProfile:state.recovery?.returnProfile };
     progress(0,erasePkg?'DFU ready. Review & flash will erase first, then install the selected firmware after reconnecting.':'DFU ready. Review & flash the selected firmware.');
     notice(erasePkg?'Both final firmware and destructive erase ZIP validated. Review & flash runs erase first, retains the final image, and requires reselecting the same DFU radio before final write.':'DFU ZIP validated. Board identity and any directional override will be checked immediately before this write.'); return;
   }
@@ -6157,6 +6158,12 @@ async function flashPreparedFirmware() {
     };
     const beginErase=()=>{
       assertEraseSelection();
+      // The final ZIP digest identifies the file only. Keep the profile
+      // requirement across retries, port reselection and page reloads.
+      if(before?.profile){
+        const {version,signed,profile:{hardwareVersion,fwid,flags,recovery:bridge}}=before;
+        recovery.returnProfile={version,signed,profile:{hardwareVersion,fwid,flags,recovery:bridge}};
+      }
       state.recovery=recovery;persistFlow('recovery','meshfirmware.nrfRecovery');
     };
     try{

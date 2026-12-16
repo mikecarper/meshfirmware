@@ -15,7 +15,8 @@ import {nrfBoardCandidates} from '../src/nrf-board-candidates.js';
 import {espBoardCandidates} from '../src/esp-board-candidates.js';
 import {parseBootloaderInfo,detectBootloaderBoard} from '../src/bootloader-info.js';
 import {fileLoader,reportedLoader,selectLoader,supportsProfileQuery} from '../src/bootloader-selection.js';
-import {readUsbLoader,checkNrfApplicationCapacity,checkNrfApplicationTarget} from '../src/serial.js';
+import {readUsbLoader,checkNrfApplicationCapacity,checkNrfApplicationTarget,flashNrf,slipDecode,slipEncode} from '../src/serial.js';
+import {legacyZip} from './fixtures/legacy-dfu.js';
 import {heltecReport,loaderSnapshot,decodedReport} from './fixtures/loader-selection.js';
 import {xiaoInstalledStatus,xiaoInfoProfile,xiaoBootloaderItem} from '../src/xiao-bootloader.js';
 import {chooseFirmware,defaultFirmwareProvider,firmwareVersionWarning,matchesInstallMode,matchesCatalogInstallMode,isRunningWadameshTak} from '../src/automatic.js';
@@ -1260,16 +1261,16 @@ test('all final firmware-write paths keep DONE open while subsequent workflow st
   }
 });
 
-async function eraseCompletionWorkbench(){
-  const ui=workbench();await Promise.resolve();serialMock(ui);ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0057});
+async function eraseCompletionWorkbench(options){
+  const ui=workbench(options);await Promise.resolve();serialMock(ui);ui.port.getInfo=()=>({usbVendorId:0x2886,usbProductId:0x0057});
   ui.context.selectedPort=ui.port;ui.context.pkg=fakePackage({name:'t1000e_companion_radio_full-v1.18.0.1-keymind-cascade.zip'});ui.context.erase=fakePackage({name:'reviewed-utility.zip',sha256:'e'.repeat(64),erase:true,destructive:true});
   ui.evaluate('state.port=selectedPort;state.pkg=pkg;state.plan={generation:state.generation,port:selectedPort,sha256:pkg.sha256,erasePkg:erase};');
   ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'WIPE WITHOUT BACKUP');ui.calls.push('confirm-wipe');return true;};
   return ui;
 }
 
-async function rakRecoveryWorkbench(){
-  const ui=await eraseCompletionWorkbench(),id='wiscore_rak3401_auto',name=id+'_bootloader_s140_6.1.1.zip';
+async function rakRecoveryWorkbench(options){
+  const ui=await eraseCompletionWorkbench(options),id='wiscore_rak3401_auto',name=id+'_bootloader_s140_6.1.1.zip';
   ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x002a});
   ui.elements.get('transport-mode').value='nrf52';
   ui.elements.get('already-bootloader').checked=true;
@@ -1311,6 +1312,86 @@ test('RAK3401 factory erase continues directly to the approved application only 
       assert.equal(ui.calls.filter(x=>x==='confirm-wipe').length,1);
     }else assert.equal(ui.evaluate('state.recovery.eraseComplete'),true);
   }
+});
+
+for(const route of ['retry','reselect','reload','bundle'])test('RAK3401 keeps the pre-erase USB profile on '+route,async()=>{
+  const sent=[],delays=[];
+  const name=route==='bundle'?'RAK_3401_repeater-with-bootloader.zip':'RAK_3401_repeater.zip';
+  const pkg=inspectFirmwareBytes(name,legacyZip(new Uint8Array(512),'application'));
+  let fault='missing';
+  async function start(recovery){
+    const ui=await rakRecoveryWorkbench({recovery});
+    ui.context.pkg=pkg;ui.context.rak.name=name;
+    ui.evaluate('state.pkg=pkg;state.plan.sha256=pkg.sha256;if(state.recovery){state.port=null;state.plan=null;}');
+    ui.context.flashNrf=async(link,image,report,options)=>{
+      if(image.erase){
+        options.beforeErase(ui.info);
+        sent.push('erase');
+        ui.serialEvents.disconnect({port:ui.port});ui.serialEvents.connect({port:ui.port});
+        return;
+      }
+      // Exercise the real USB START gate. A legacy bootloader never replies
+      // to the profile query, but a previously profiled radio must reply.
+      Object.assign(link,{buffer:[],port:{async setSignals(){}},
+        async read(){const bytes=this.pending;this.pending=null;return bytes||new Uint8Array();},
+        async write(bytes){
+          const b=slipDecode(bytes.subarray(1,-1));
+          if(b.length===4){
+            if(b[0]===0x2c)this.pending=slipEncode([0x50,0x8d,1,0x22,1,0x79,1,0,0,0xe0,10,0,0xff,16,4,2,1,0,0,0,0,0,0,0,0,0,0,0]);
+            if(b[0]===0x2d&&fault!=='missing')this.pending=slipEncode([0x51,0xcd,0,0xe2,1,fault==='changed'?0x81:0xab,0xb6,0,0xc5,0x7d,0x17,0x54,0,0,0,0]);
+            return;
+          }
+          if(b[4]===3)sent.push('START');
+          const ack=(((b[0]&7)+1)&7)<<3;
+          this.pending=slipEncode([ack,0,0,(-ack)&255]);
+        }});
+      await flashNrf(link,image,report,{...options,activationCheck:null,delay:async ms=>delays.push(ms)});
+    };
+    return ui;
+  }
+  let ui=await start();
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(sent,['erase'],ui.elements.get('notice').textContent);
+  if(route==='reload')ui=await start(JSON.parse(ui.context.localStorage.getItem('meshfirmware.nrfRecovery')));
+  if(route==='reselect')ui.serialEvents.disconnect({port:ui.port});
+  ui.context.confirm=async()=>true;
+  if(route!=='retry')await ui.elements.get('select-port').onclick();
+  if(route==='retry'||route==='bundle')await ui.elements.get('flash').onclick();
+  assert.deepEqual(sent,['erase'],ui.elements.get('notice').textContent);
+  assert.match(ui.elements.get('notice').textContent,/Cannot confirm the returning DFU radio/);
+  fault='changed';
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(sent,['erase']);
+  assert.match(ui.elements.get('notice').textContent,/returning DFU profile changed/);
+  fault=null;
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(sent,['erase','START'],ui.elements.get('notice').textContent);
+  assert.equal(delays.includes(205),route==='bundle');
+  assert.equal(ui.evaluate('state.recovery'),null);
+});
+
+test('an interrupted eraser still binds the original application to the pre-erase profile',async()=>{
+  const ui=await rakRecoveryWorkbench(),sent=[];
+  ui.context.flashNrf=async(_,image,_progress,options)=>{
+    if(image.erase){
+      options.beforeErase(ui.info);
+      sent.push('erase');
+      throw Error('USB disconnected before erase ACK');
+    }
+    options.checkProfile(ui.info.profile,ui.info);
+    sent.push(image.name);
+  };
+  await ui.elements.get('flash').onclick();
+  assert.equal(ui.evaluate('state.recovery.eraseComplete'),false);
+  ui.context.confirm=async()=>true;
+  await ui.elements.get('select-port').onclick();
+  ui.info.version=0x020411ff;
+  await ui.elements.get('flash').onclick();
+  assert.match(ui.elements.get('notice').textContent,/returning DFU profile changed/);
+  assert.deepEqual(sent,['erase']);
+  ui.info.version=0x020410ff;
+  await ui.elements.get('flash').onclick();
+  assert.deepEqual(sent,['erase',ui.context.pkg.name],ui.elements.get('notice').textContent);
 });
 
 test('RAK3401 bundled repeater must fit before factory erase, even though the ZIP cannot auto-resume',async()=>{
