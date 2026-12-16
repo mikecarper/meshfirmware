@@ -243,7 +243,9 @@ export async function readNrfDfuInfo(link, {preflight = false, assertCurrent, im
   return report;
 }
 
-async function readDfuQuery(link, query, parse, preflight = false, assertCurrent, timeout = preflight ? 150 : 500, attempts = 2) {
+// INFO can take over 200 ms on a RAK3401 with a full application. Allow
+// the same response window before START as during initial identification.
+async function readDfuQuery(link, query, parse, preflight = false, assertCurrent, timeout = 500, attempts = 2) {
   const pending = [];
   const byteLimit = 256;
   let budget = byteLimit;

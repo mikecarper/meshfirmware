@@ -106,6 +106,21 @@ test('USB checks the current OTAFIX radio before START and leaves an incompatibl
   }
 });
 
+test('RAK3401 USB waits for the full-app capacity check before retrying or sending START',async()=>{
+  const pkg=firmware(743280,0xb6,'RAK_3401_repeater_unified_lora_ota-with-bootloader-2.4.13-full-ota.zip');
+  const io=transport({loader:otafix({version:17,capacity:712704})}),read=io.link.read;
+  io.link.read=async timeout=>{
+    const reply=await read();
+    // The 710296-byte test installation takes ~230 ms to answer INFO. A
+    // second query during the check can leave the host without either reply.
+    if(reply[1]===0x50 && timeout<230)return new Uint8Array();
+    return reply;
+  };
+  await assert.rejects(flashNrf(io.link,pkg,io.onProgress,{delay:io.delay,now:io.waited}),/743280.*712704.*without.*bootloader/i);
+  assert.equal(io.events.filter(e=>e.type==='query'&&e.command===0x2c).length,1);
+  assert.equal(io.events.some(e=>e.type==='write'),false);
+});
+
 test('embedded bootloader applications respect the reported limit on each attempt before START',async()=>{
   // Published bridge application BIN size, independent of compressed ZIP size.
   const name='RAK_3401_repeater_bridge_rs232_serial1-with-bootloader-2.4.13-full-ota-v1.19.0.1-halo-keymind-cascade-dev-d63a64a0.zip';
