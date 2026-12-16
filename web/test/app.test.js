@@ -15,7 +15,7 @@ import {nrfBoardCandidates} from '../src/nrf-board-candidates.js';
 import {espBoardCandidates} from '../src/esp-board-candidates.js';
 import {parseBootloaderInfo,detectBootloaderBoard} from '../src/bootloader-info.js';
 import {fileLoader,reportedLoader,selectLoader,supportsProfileQuery} from '../src/bootloader-selection.js';
-import {readUsbLoader} from '../src/serial.js';
+import {readUsbLoader,checkNrfApplicationCapacity} from '../src/serial.js';
 import {heltecReport,loaderSnapshot,decodedReport} from './fixtures/loader-selection.js';
 import {xiaoInstalledStatus,xiaoInfoProfile,xiaoBootloaderItem} from '../src/xiao-bootloader.js';
 import {chooseFirmware,defaultFirmwareProvider,firmwareVersionWarning,matchesInstallMode,matchesCatalogInstallMode,isRunningWadameshTak} from '../src/automatic.js';
@@ -107,7 +107,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.nrfApplicationUsbIds=nrfApplicationUsbIds;
   context.isSharedPagerModel=isSharedPagerModel;
   Object.assign(context,{performance,setInterval,clearInterval});
-  Object.assign(context,{fileLoader,reportedLoader,selectLoader,supportsProfileQuery,readUsbLoader});
+  Object.assign(context,{fileLoader,reportedLoader,selectLoader,supportsProfileQuery,readUsbLoader,checkNrfApplicationCapacity});
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
   Object.assign(context,{sameWirelessTarget,loadPreparedWirelessUpdate:async()=>null,savePreparedWirelessUpdate:async()=>false,
@@ -1306,6 +1306,18 @@ test('RAK3401 factory erase continues directly to the approved application only 
       assert.equal(ui.calls.filter(x=>x==='confirm-wipe').length,1);
     }else assert.equal(ui.evaluate('state.recovery.eraseComplete'),true);
   }
+});
+
+test('RAK3401 bundled repeater must fit before factory erase, even though the ZIP cannot auto-resume',async()=>{
+  const ui=await rakRecoveryWorkbench(),sent=[];
+  const name='RAK_3401_repeater_unified_lora_ota-with-bootloader-2.4.13-full-ota-v1.19.0.1.zip';
+  Object.assign(ui.context.pkg,{name,appSize:743280,payload:new Uint8Array(743280)});
+  ui.context.rak.name=name;
+  ui.context.flashNrf=async(_,image)=>sent.push(image.name);
+  await ui.elements.get('flash').onclick();
+  assert.match(ui.elements.get('notice').textContent,/743280.*712704.*without the bundled bootloader.*Nothing was erased/);
+  assert.deepEqual(sent,[]);
+  assert.equal(ui.evaluate('!!state.recovery'),false);
 });
 
 test('factory erase preflight does not create a pending erase or write on refusal',async()=>{
@@ -3662,6 +3674,7 @@ test('a disconnect or newly protected flow during same-device confirmation stops
 
 test('queued Install preparation validates erase files but preserves separate erase consent and final-image reselection',async()=>{
   const ui=await queuedNrfPreparationWorkbench({wipe:true});ui.context.erase=fakePackage({name:'erase.zip',erase:true,destructive:true});ui.context.erasePackage=async()=>{ui.calls.push('validate-erase');return ui.context.erase;};
+  ui.context.readNrfDfuInfo=async()=>null; // Older loader without live capacity or automatic resume.
   const before=[...ui.calls];await ui.elements.get('select-port').onclick();assert.deepEqual(ui.calls,[...before,'chooser','confirm:SAME DEVICE','validate-erase']);assert.equal(ui.evaluate('state.plan.erasePkg'),ui.context.erase);assert.equal(ui.evaluate('state.plan.installMode'),'install');assert.deepEqual(nextHighlight(ui),['flash']);
   ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'WIPE WITHOUT BACKUP');ui.calls.push('confirm:'+token);return false;};await ui.elements.get('flash').onclick();assert.ok(ui.evaluate('state.plan'));assert.ok(!ui.calls.some(call=>call.startsWith('write-')));
   ui.context.confirm=async()=>true;ui.context.flashNrf=async(_link,pkg)=>{assert.equal(pkg,ui.context.erase);ui.calls.push('write-erase');};await ui.elements.get('flash').onclick();
@@ -8212,6 +8225,21 @@ test('DFU summary gives a next step for saved-only and crash-loop recovery',asyn
   assert.match(ui.evaluate("recoverySummary({idle:true,available:['B']})"),/Choose a saved slot/);
   assert.match(ui.evaluate("recoverySummary({idle:true,bootLoop:true,available:['current']})"),/Repeated startup failures/);
   assert.match(ui.evaluate("recoverySummary({idle:true,available:['current']})"),/Starting the current image may run the eraser again/);
+});
+
+test('USB size rejection gives the application limit both before and after a factory erase',()=>{
+  const ui=workbench({productionDefaults:true});
+  const raw=heltecReport();
+  raw.profile.set([3,6,4],8);
+  new DataView(raw.info.buffer).setUint32(4,712704,true);
+  for(const current of [0,1]){
+    raw.info[1]=120|current;
+    ui.context.info=decodedReport(raw).info;
+    assert.match(ui.evaluate('recoverySummary(info)'),/did not fit.*Update.*application-only.*712704.*Do not erase/);
+  }
+  raw.profile[10]=5;
+  ui.context.info=decodedReport(raw).info;
+  assert.doesNotMatch(ui.evaluate('recoverySummary(info)'),/did not fit/);
 });
 
 test('DFU report selects a unique recovery bridge without overriding another port or a manual choice',async()=>{

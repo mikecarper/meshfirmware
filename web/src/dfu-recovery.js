@@ -81,6 +81,7 @@ export function dfuProfile(view, offset, {bluetooth = false, idle} = {}) {
     ? detail || 'code ' + hex(reason) : '';
   const lastUpdate = result && ['Last update ' + outcomes[result], transport, reasonText].filter(Boolean).join(' · ');
   return {hardwareVersion, fwid, flags, cancel, recovery, interrupted:result === 2,
+    insufficientSpace:result === 3 && method !== 5 && reason === 6,
     text:['Profile ' + hex(hardwareVersion), 'SoftDevice ' + hex(fwid), storage, recovery && 'Temporary recovery loader', lastUpdate].filter(Boolean).join(' · '),
     lastUpdate: lastUpdate || ''};
 }

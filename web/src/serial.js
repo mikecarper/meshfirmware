@@ -274,6 +274,24 @@ export async function bootNrfApplication(link, slot = 'current') {
   const command=Uint8Array.from([...words(6),...new TextEncoder().encode(slot === 'current' ? 'OTAFIX-EXIT1' : 'OTAFIX-SLOT' + slot)]);
   await link.write(hciPacket(command,0));
 }
+
+// A bundled updater is still one application BIN on the wire. The device
+// checks the entire BIN at START, before it can run any embedded updater.
+function nrfApplicationPayload(pkg) {
+  return pkg?.kind==='application' && pkg.mode===4 && pkg.sdSize===0 && pkg.blSize===0 &&
+    pkg.appSize>0 && pkg.appSize===pkg.payload?.length;
+}
+const bundledLoader = /with[-_]bootloader|bootloader[-_]updater/i;
+
+export function checkNrfApplicationCapacity(pkg,info) {
+  if (!nrfApplicationPayload(pkg) || !info?.idle || !Number.isSafeInteger(info.capacity) ||
+      info.capacity<0 || pkg.appSize<=info.capacity) return;
+  const advice=bundledLoader.test(pkg.name)
+    ? 'Choose the matching application without the bundled bootloader.'
+    : 'Choose a smaller build.';
+  fail('The application needs '+pkg.appSize+' bytes. The bootloader allows '+info.capacity+' bytes. '+advice);
+}
+
 export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date.now, ackTimeoutMs = 10000, activationCheck = null, checkProfile, requireProfile = false} = {}) {
   if(!Number.isInteger(ackTimeoutMs)||ackTimeoutMs<1||ackTimeoutMs>60000)fail('DFU acknowledgement timeout must be 1–60000 ms.');
   if(activationCheck!==null&&typeof activationCheck!=='function')fail('DFU activation check must be a function or null.');
@@ -378,21 +396,22 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   onProgress(0,'Waiting for DFU start…',{preparing:true});
   const bootloaderStatus=await readDfuStatus();
   if(bootloaderStatus&&bootloaderStatus!=='idle')fail('The bootloader already has a DFU operation in progress. Re-enter DFU mode before trying again.');
-  const applicationOnly=pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.expert&&pkg.sdSize===0&&pkg.blSize===0&&pkg.appSize===pkg.payload.length&&!/(?:with[-_]bootloader|bootloader[-_]updater|^R_)/i.test(pkg.name||'');
+  const applicationPayload=nrfApplicationPayload(pkg);
+  const applicationOnly=applicationPayload&&!pkg.erase&&!pkg.expert&&!bundledLoader.test(pkg.name)&&!/^R_/i.test(pkg.name);
   // OTAFIX 2.4.16 reports capabilities and profile instead of the older
   // readiness states. Its USB ACK follows synchronous processing of each
   // packet, including any page erase. Never infer this from the USB ID.
   let pacedByAck=false;
-  if(!bootloaderStatus&&applicationOnly){
+  if(!bootloaderStatus&&applicationPayload){
     const report=await readNrfDfuInfo(link,{preflight:!requireProfile});
     const info=report?.info;
     if(info?.version>=dfuProfileVersion&&info.serial){
       if(!info.idle)fail('The bootloader is busy. Wait for the current update to finish.');
       if(info.low)fail('The bootloader reports low voltage. Connect power and restart the radio.');
-      if(pkg.appSize>info.capacity)fail('The application needs '+pkg.appSize+' bytes. The bootloader allows '+info.capacity+' bytes. Choose a smaller build.');
+      checkNrfApplicationCapacity(pkg,info);
       if(info.signed&&pkg.dfuVersion!==0.8)fail('This bootloader requires a signed application ZIP.');
       const profile=info.profile;
-      if(profile&&!profile.recovery){
+      if(applicationOnly&&profile&&!profile.recovery){
         const init=new DataView(pkg.init.buffer,pkg.init.byteOffset,pkg.init.byteLength);
         const required=Array.from({length:init.getUint16(8,true)},(_,i)=>init.getUint16(10+2*i,true));
         if(init.getUint16(0,true)!==0x52||!required.length)fail('OTAFIX requires an nRF52 ZIP with a SoftDevice list.');

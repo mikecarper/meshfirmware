@@ -2,7 +2,7 @@ import './style.css';
 import { sameDfuProfile } from './dfu-recovery.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
-import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo, readUsbLoader } from './serial.js';
+import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo, readUsbLoader, checkNrfApplicationCapacity } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
 import { petPanel } from './pet-panel.js';
@@ -3105,6 +3105,7 @@ function recoverySummary(info) {
   if (info.profile?.recovery) return 'Temporary recovery loader. Check the board before installing its normal bootloader.';
   if (!info.idle && info.profile?.interrupted) return 'Update interrupted. Keep power connected and retry with the same firmware.';
   if (!info.idle) return 'Update in progress. Keep the radio powered.';
+  if (info.profile?.insufficientSpace) return 'The last update did not fit. Use Update with an application-only build up to '+info.capacity+' bytes. Do not erase again.';
   if (!info.available.length) return 'No startup image available. Install firmware for this board.';
   if (!info.available.includes('current')) return 'Choose a saved slot to restore firmware.';
   if (info.bootLoop) return 'Repeated startup failures. Choose working firmware for this board.';
@@ -5977,13 +5978,17 @@ async function flashPreparedFirmware() {
     let before,continueInstall=false;
     try{
       await link.open();
-      if(ordinaryNrfApplication(pkg)&&!settingsPlan&&dfuIds.has(watch.usb)){
+      // Check the final BIN before sending even the erase utility. A ZIP
+      // containing a bootloader updater can itself be an oversized app.
+      if(pkg.kind==='application'&&pkg.mode===4&&dfuIds.has(watch.usb)){
         before=(await readNrfDfuInfo(link))?.info;
+        try{checkNrfApplicationCapacity(pkg,before);}
+        catch(error){fail(error.message+' Nothing was erased.');}
         if(before?.profile){
           const match=resolveDfuProfile(before.profile,state.bootloaderCatalog?.manifest,state.recoveryCatalog,state.items);
           if(match?.compatible&&match.hardware&&canonicalHardware(match.hardware)!==canonicalHardware(recovery.hardware))fail('The USB bootloader does not match the selected hardware. Nothing was erased.');
-          if(!before.idle||before.low||before.profile.recovery||before.signed||pkg.appSize>before.capacity)fail('The bootloader cannot accept this erase and application pair. Nothing was erased.');
-          if(!match?.compatible||!match.hardware)before=null;
+          if(!before.idle||before.low||before.profile.recovery||before.signed)fail('The bootloader cannot accept this erase and application pair. Nothing was erased.');
+          if(!ordinaryNrfApplication(pkg)||settingsPlan||!match?.compatible||!match.hardware)before=null;
         }
       }
       if(state.port!==port||state.generation!==watch.generation||state.pkg!==pkg||state.plan!==plan||state.item!==watch.item||selectedHardware()!==recovery.hardware)fail('USB selection changed. Nothing was erased.');

@@ -81,8 +81,9 @@ automatically. Expand **Start firmware from USB DFU** to see the result.
 - **Cancel update & restart** appears only when a Secure Bluetooth update
   stopped before erase and the current app can still start. To resume
   instead, reconnect with the same package.
-- **Start current firmware** exits idle DFU. Keep power connected and
-  reconnect to check startup.
+- **Start current firmware** exits idle DFU. After a factory erase the
+  current image may be the eraser itself. Use **Update** with a matching
+  application-only ZIP instead.
 - **Saved firmware & details** offers verified slot choices when available.
   Selecting a saved slot asks the loader to check and install that copy.
 
@@ -108,7 +109,13 @@ the original catalog build again. It checks the board profile and file digest
 before upload. For a missing local ZIP, discard the prepared update and
 select the original file again.
 
-When a transfer stops after erase, retry with the same firmware. If the
+If the radio reports **insufficient space**, choose a smaller application
+for the same board and role. A build labeled `with-bootloader` includes
+the updater in the application size. The limit applies to the unpacked
+image. Erasing again can leave the same limit in place. See the
+[RAK3401 test results](../docs/test-results/rak3401-dfu-2026-12-15.md).
+
+When a transfer stops after erase, retry with firmware that fits. If the
 radio reports repeated startup failures, choose a known working build or an
 available saved slot. The flasher checks the reported profile and available
 startup options again before asking the radio to start a saved copy.

@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {zipSync} from 'fflate';
-import {crc16,nrfPackage,nrfMetadataHash} from '../src/firmware.js';
-import {flashNrf,slipDecode,slipEncode} from '../src/serial.js';
+import {crc16,nrfPackage,nrfMetadataHash,words} from '../src/firmware.js';
+import {checkNrfApplicationCapacity,flashNrf,slipDecode,slipEncode} from '../src/serial.js';
 
-function firmware(length,fwid=0xfffe){
+function firmware(length,fwid=0xfffe,name='app.zip'){
   const bin=new Uint8Array(length),dat=new Uint8Array(14),view=new DataView(dat.buffer);
   view.setUint16(0,0x52,true);view.setUint16(8,1,true);view.setUint16(10,fwid,true);view.setUint16(12,crc16(bin),true);
-  return nrfPackage('app.zip',zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),'app.bin':bin,'app.dat':dat}));
+  return nrfPackage(name,zipSync({'manifest.json':new TextEncoder().encode(JSON.stringify({manifest:{dfu_version:.5,application:{bin_file:'app.bin',dat_file:'app.dat'}}})),'app.bin':bin,'app.dat':dat}));
 }
-function otafix({version=16,state=1,flags=0x7d,options=0}={}){
+function otafix({version=16,state=1,flags=0x7d,options=0,capacity=0xb0000}={}){
   return {
-    info:slipEncode([0x50,0x8d,1,0x22, 1,flags,state,0, 0,0,11,0, 0xff,version,4,2, 1,0,0,0, 0,0,0,0, 0,0,0,0]),
+    info:slipEncode([0x50,0x8d,1,0x22, 1,flags,state,0, ...words(capacity), 0xff,version,4,2, 1,0,0,0, 0,0,0,0, 0,0,0,0]),
     profile:slipEncode([0x51,0xcd,0,0xe2, 1,0x81,0xb6,0, 0xab,0x68,0xb6,0xc8, 0,0,0,options])
   };
 }
@@ -104,6 +104,35 @@ test('USB checks the current OTAFIX radio before START and leaves an incompatibl
     await assert.rejects(flashNrf(io.link,image,io.onProgress,{delay:io.delay,now:io.waited,checkProfile}),reason);
     assert.equal(io.events.some(event=>event.type==='write'),false);
   }
+});
+
+test('embedded bootloader applications respect the reported limit on each attempt before START',async()=>{
+  // Published bridge application BIN size, independent of compressed ZIP size.
+  const name='RAK_3401_repeater_bridge_rs232_serial1-with-bootloader-2.4.13-full-ota-v1.19.0.1-halo-keymind-cascade-dev-d63a64a0.zip';
+  const pkg=firmware(717580,0xb6,name),capacity=712704;
+  for(const attempt of [1,2]){
+    const io=transport({loader:otafix({capacity})});
+    await assert.rejects(flashNrf(io.link,pkg,io.onProgress,{delay:io.delay,now:io.waited}),/717580.*712704.*without.*bootloader/i);
+    assert.ok(io.events.some(event=>event.type==='query'&&event.command===0x2c),'Capacity query on attempt '+attempt);
+    assert.equal(io.events.some(event=>event.type==='write'||event.type==='delay'),false);
+  }
+  // A loader may have more room. A fitting wrapper still needs conservative timing.
+  const io=transport({loader:otafix({capacity:pkg.appSize})});
+  await flashNrf(io.link,pkg,io.onProgress,{delay:io.delay,now:io.waited,
+    activationCheck:async()=>assert.fail('No fast activation for a wrapper')});
+  const writes=io.events.filter(event=>event.type==='write');
+  assert.equal(writes[0].command,3);
+  assert.equal(writes[1].at,10000);
+  assert.equal(writes.at(-1).command,5);
+});
+
+test('the capacity check only applies to an idle reported application bank',()=>{
+  const pkg=firmware(4096);
+  const info={idle:true,capacity:4092};
+  assert.throws(()=>checkNrfApplicationCapacity(pkg,info),/4096.*4092.*smaller build/);
+  checkNrfApplicationCapacity(pkg,{...info,idle:false,capacity:0});
+  checkNrfApplicationCapacity(pkg,null);
+  checkNrfApplicationCapacity({...pkg,kind:'bootloader',mode:2,appSize:0,blSize:4096},info);
 });
 
 test('serial DFU probes every second and sends each phase as soon as the bootloader is ready',async()=>{
