@@ -85,6 +85,10 @@ class Radio extends EventTarget {
       this.notification(op, this.info || [], this.info ? 1 : 2);
     } else if (op === 0xd4) {
       this.notification(op, this.profile || [], this.profile ? 1 : 2);
+    } else if (op === 0xd6) {
+      if (this.dropImageReport) return this.gatt.disconnect();
+      if (this.imageBusy) return this.notification(op,[],8);
+      this.notification(op, this.imageReport || [], this.imageReport ? 1 : 2);
     } else if (op === 0xd3 || op === 0xd5) {
       this.bootRequest = [...bytes];
       if (!this.dropFinal) this.notification(op, [], this.rejectBoot ? 8 : 1);
@@ -159,6 +163,55 @@ test('diagnostic reads handle empty records, old firmware and malformed replies'
     await assert.rejects(readDfuRecovery(radio), /Invalid DFU|Unexpected Bluetooth/);
     assert.equal(radio.gatt.connected, false);
   }
+});
+
+test('Bluetooth reads the current image only after a newer idle loader returns its profile', async () => {
+  const profile = [0x00b6ab01,0x54177dc5,0], imageReport = [0x0901,696884,0x9bfb8d76];
+  const radio = new Radio({diagnosticsOnly:true, info:[0x00017901,712704,0x02041101], profile, imageReport});
+  const {info} = await readDfuRecovery(radio);
+  assert.equal(info.image.kind,'application');
+  assert.equal(info.image.size,696884);
+  assert.equal(info.image.crc,0x9bfb8d76);
+  assert.equal(info.image.valid,true);
+  assert.deepEqual(radio.operations,[[0xd0,0],[0xd2,0],[0xd4,0],[0xd6,0]]);
+  assert.deepEqual(radio.packetWrites,[]);
+  assert.equal(radio.gatt.connected,false);
+
+  for (const options of [
+    {info:[0x00017901,712704,0x02040fff],profile},
+    {info:[0x00017901,712704,0x020410ff],profile},
+    {info:[0x00007901,0,0x02041101],profile},
+    {info:[0x00017901,712704,0x02041101]},
+  ]) {
+    const other = new Radio({diagnosticsOnly:true,imageReport,...options});
+    assert.equal((await readDfuRecovery(other)).info.image,undefined);
+    assert.ok(other.operations.every(([op])=>[0xd0,0xd2,0xd4].includes(op)));
+  }
+});
+
+test('missing, invalid or disconnected Bluetooth image reports preserve the previous failure details', async () => {
+  const info = [0x00017901,712704,0x02041101], profile = [0x00b6ab01,0x54177dc5,0];
+  for (const options of [{}, {imageBusy:true}, {imageReport:[1]}, {imageReport:[0x10001,0,0]}, {dropImageReport:true}]) {
+    const radio = new Radio({diagnosticsOnly:true,info,profile,reason:4,detail:[0x0a020401,123,456],...options});
+    const report = await readDfuRecovery(radio);
+    assert.equal(report.info.image,undefined);
+    assert.equal(report.info.profile.hardwareVersion,profile[1]);
+    assert.match(report.diagnostics,/Bluetooth connection lost.*123 of 456/);
+    assert.deepEqual(radio.operations.map(([op])=>op),[0xd0,0xd1,0xd2,0xd4,0xd6]);
+    assert.equal(radio.gatt.connected,false);
+  }
+});
+
+test('the optional Bluetooth image report is never requested to upload or restart firmware', async () => {
+  const target = {hardwareVersion:0x54177dc5,fwid:0xb6};
+  const options = {info:[0x00017901,712704,0x02041101], profile:[0x00b6ab01,target.hardwareVersion,0], dropImageReport:true};
+  const radio = new Radio(options);
+  await uploadSecureDfu(radio,{command,image,target,diagnostics:true});
+  assert.deepEqual(Uint8Array.from(radio.data[2]),image);
+  assert.ok(!radio.operations.some(([op])=>op===0xd6));
+  const restart = new Radio(options);
+  await bootBluetoothApplication(restart,'current');
+  assert.deepEqual(restart.operations.map(([op])=>op),[0xd2,0xd4,0xd3]);
 });
 
 test('chooser filters on Secure DFU and leaves the radio untouched', async () => {

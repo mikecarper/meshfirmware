@@ -1414,6 +1414,72 @@ test('dual boot offers only radio-reported slots and confirms the image before r
   verifyTraffic();
 });
 
+test('CURRENT.UF2 link works offline without a selected port and shares only diagnostic fields', {timeout:15000}, async t => {
+  const address = new URL('#check-uf2',site);
+  const {page,context,verifyTraffic}=await openSite(t,address);
+  await context.grantPermissions(['clipboard-read','clipboard-write']);
+  await visit(page,address);
+  const file = page.locator('#current-uf2-file'), button = page.locator('#read-current-uf2');
+  assert.equal(await button.isVisible(),true);
+  const count=(0x26000-0x1000)/256+1, buffer=Buffer.alloc(count*512);
+  for(let i=0;i<count;i++){
+    [0x0a324655,0x9e5d5157,0x2000,0x1000+i*256,256,i,count,0x239a0029].forEach((v,j)=>buffer.writeUInt32LE(v,i*512+4*j));
+    buffer.writeUInt32LE(0x0ab16f30,i*512+508);
+  }
+  buffer.writeUInt32LE(0x51b1e5db,0x4000+36);
+  buffer.writeUInt32LE(0x26000,0x4000+40);
+  buffer.write('private-radio-marker',buffer.length-380);
+  const [picker]=await Promise.all([page.waitForEvent('filechooser'),button.click()]);
+  await picker.setFiles({name:'CURRENT.UF2',mimeType:'application/octet-stream',buffer});
+  await page.locator('#copy-radio-report').click();
+  const report=await page.evaluate(()=>navigator.clipboard.readText());
+  assert.match(report,/Selected CURRENT.UF2.*invalid application startup address/);
+  assert.doesNotMatch(report,/private-radio-marker/);
+  assert.equal(await page.locator('#image-name').textContent(),'No image loaded');
+  await file.setInputFiles({name:'CURRENT.UF2',mimeType:'application/octet-stream',buffer:buffer.subarray(0,512)});
+  await page.waitForFunction(()=>document.getElementById('copy-radio-report').disabled);
+  assert.equal(await page.locator('#radio-report-result').isHidden(),true);
+  verifyTraffic(['private-radio-marker']);
+});
+
+test('idle RAK3401 reports an eraser even when the previous transfer showed no failure', {timeout:15000},async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  await page.addInitScript(()=>{
+    window.imageQueries=[];
+    const serial=new EventTarget();
+    serial.requestPort=async()=>({
+      getInfo:()=>({usbVendorId:0x239a,usbProductId:0x002a}),
+      async open(){
+        let receive;
+        this.readable=new ReadableStream({start(controller){receive=controller;}});
+        this.writable=new WritableStream({write(bytes){
+          window.imageQueries.push(bytes[1]);
+          const replies={
+            0x2b:[0x41,0x0d,0,0xb2],
+            0x2c:[0x50,0x8d,1,0x22, 1,0x78,1,0, 0,0xe0,10,0, 0xff,17,4,2, 1,0,0,0, 0,0,0,0, 0,0,0,0],
+            0x2d:[0x51,0xcd,0,0xe2, 1,0xab,0xb6,0, 0xc5,0x7d,0x17,0x54, 0,0,0,0],
+            0x2e:[0x52,0xcd,0,0xe1, 1,10,0x84,64, 0x60,0xe9,0,0, 0x32,0x3c,0x5a,0x83],
+          };
+          receive.enqueue(Uint8Array.of(0xc0,...replies[bytes[1]],0xc0));
+        }});
+      },
+      async setSignals(){},async close(){}
+    });
+    Object.defineProperty(navigator,'serial',{value:serial});
+  });
+  await visit(page);
+  await page.locator('#select-port').click();
+  await page.waitForFunction(()=>document.getElementById('notice').textContent.includes('Factory erase utility'));
+  assert.deepEqual(await page.evaluate(()=>window.imageQueries),[0x2c,0x2d,0x2e]);
+  await page.locator('#check-uf2-link').click();
+  await page.locator('#check-radio').click();
+  const report=await page.locator('#radio-report-text').inputValue();
+  assert.match(report,/OTAFIX 2.4.17.*Factory erase utility.*59744 bytes.*835A3C32.*software.*application unavailable/);
+  assert.equal(await page.locator('#dfu-boot-current').isHidden(),true);
+  assert.ok(await page.evaluate(()=>window.imageQueries.every(q=>q>=0x2b&&q<=0x2e)));
+  verifyTraffic();
+});
+
 test('DFU boot controls follow the capabilities of each selected radio sharing the same USB ID', {timeout: 20000}, async t => {
   const {page, verifyTraffic} = await openSite(t);
   await page.addInitScript(() => {

@@ -139,6 +139,7 @@
       <p id="new-radio-hint" class="hint" hidden>Flash another device, or optionally verify the previous radio’s startup.</p>
     </header>
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
+    <a id="check-uf2-link" href="#check-uf2" hidden>Stuck in DFU? Check installed firmware</a>
     <div id="esp-reconnect-help" class="notice error" role="alert" hidden>
       USB keeps reconnecting. Startup is unverified. Check power and the data cable before another erase.
       <a href="#esp32-boot-loop">ESP32 boot-loop recovery</a>
@@ -421,7 +422,13 @@
             </details>
           </details>
           <details id="radio-check"><summary>Check radio &amp; copy support report</summary>
-            <p class="hint">Select a USB port or connect a radio by Bluetooth. The check reads identity and version information without changing settings or flashing.</p>
+            <div id="check-uf2">
+              <p class="hint" id="current-uf2-help">Choose CURRENT.UF2 from the radio’s USB drive. If USB keeps disconnecting, select a copy saved on your computer. The file stays in this tab.</p>
+              <input id="current-uf2-file" type="file" accept=".uf2" aria-label="Choose CURRENT.UF2" aria-describedby="current-uf2-help" data-lock hidden>
+              <button id="read-current-uf2" class="secondary" type="button" data-lock>Check CURRENT.UF2</button>
+              <p class="notice" id="current-uf2-result" role="status" hidden></p>
+            </div>
+            <p class="hint">Check radio reads identity and version over USB or Bluetooth without changing settings.</p>
             <div class="inline-actions"><button id="check-radio" class="secondary" type="button" disabled data-lock>Check radio</button><button id="copy-radio-report" class="secondary" type="button" disabled data-lock>Copy support report</button></div>
             <p id="radio-check-status" class="hint" role="status" aria-live="polite"></p>
             <div id="radio-report-result" hidden><label for="radio-report-text">Support report</label><textarea id="radio-report-text" class="backup-json" rows="8" readonly spellcheck="false"></textarea></div>

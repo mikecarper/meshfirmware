@@ -1,4 +1,4 @@
-import { diagnosticText, recoveryInfo, dfuProfile, dfuProfileVersion } from './dfu-recovery.js';
+import { diagnosticText, recoveryInfo, dfuProfile, dfuProfileVersion, dfuImage } from './dfu-recovery.js';
 import { fail, sleep, words, crc16, hash, nrfMetadataHash } from './firmware.js';
 import {chooseConnection} from './connection-choice.js';
 import {nrfApplicationUsbIds} from './nrf-usb-ids.js';
@@ -195,6 +195,7 @@ export function readNrfBootCapabilities(link) {
 
 const infoFrame = frame => frame.length === 28 && [0x50, 0x8d, 1, 0x22].every((v, i) => frame[i] === v);
 const profileFrame = frame => frame.length === 16 && [0x51, 0xcd, 0, 0xe2].every((v, i) => frame[i] === v);
+const imageFrame = frame => frame.length === 16 && [0x52, 0xcd, 0, 0xe1].every((v, i) => frame[i] === v);
 
 export async function readUsbLoader(port,assertCurrent) {
   const link=new SerialLink(port);
@@ -210,7 +211,7 @@ export async function readUsbLoader(port,assertCurrent) {
   } finally { await link.close(); }
 }
 
-export async function readNrfDfuInfo(link, {preflight = false, assertCurrent} = {}) {
+export async function readNrfDfuInfo(link, {preflight = false, assertCurrent, image = true} = {}) {
   const report = await readDfuQuery(link, slipEncode([0x2c, dfuStatusType, 0, 0xc7]), escaped => {
     const frame = slipDecode(escaped);
     if (!infoFrame(frame)) return null;
@@ -226,12 +227,21 @@ export async function readNrfDfuInfo(link, {preflight = false, assertCurrent} = 
       if (!view.getUint32(8, true)) return null;
       return dfuProfile(view, 4);
     }, preflight, assertCurrent);
+    // The loader checks the entire application. Allow a slow response on
+    // diagnostics only, never delay transfer preflight or startup requests.
+    if (image && !preflight && report.info.profile && report.info.idle && report.info.version > dfuProfileVersion) {
+      const result = await readDfuQuery(link, slipEncode([0x2e, dfuStatusType, 0, 0xc5]), escaped => {
+        const frame = slipDecode(escaped);
+        if (!imageFrame(frame)) return null;
+        return dfuImage(new DataView(frame.buffer, frame.byteOffset, frame.byteLength), 4);
+      }, false, assertCurrent, 2000, 1);
+      if (result) report.info.image = result;
+    }
   }
   return report;
 }
 
-async function readDfuQuery(link, query, parse, preflight = false, assertCurrent) {
-  const timeout = preflight ? 150 : 500;
+async function readDfuQuery(link, query, parse, preflight = false, assertCurrent, timeout = preflight ? 150 : 500, attempts = 2) {
   const pending = [];
   const byteLimit = 256;
   let budget = byteLimit;
@@ -240,7 +250,7 @@ async function readDfuQuery(link, query, parse, preflight = false, assertCurrent
     if (link.buffer) link.buffer.length = 0;
     // USB can enumerate before the BLE handoff finishes. Retry a silent
     // read-only query once, never a partial reply or a startup command.
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       assertCurrent?.();
       await link.write(query);
       const deadline = performance.now() + timeout;
@@ -361,7 +371,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
         }
         for(const escaped of slipFrames(receive,await link.read(Math.min(100,until-time)))){
           const frame=slipDecode(escaped);
-          if(parseDfuStatus(frame)||bootCapabilityMask(frame)!==null||infoFrame(frame)||profileFrame(frame))continue;
+          if(parseDfuStatus(frame)||bootCapabilityMask(frame)!==null||infoFrame(frame)||profileFrame(frame)||imageFrame(frame))continue;
           if(parseAck(frame)===((sequence+1)&7))return;
         }
       }
@@ -403,7 +413,7 @@ export async function flashNrf(link, pkg, onProgress, {delay = sleep, now = Date
   // packet, including any page erase. Never infer this from the USB ID.
   let pacedByAck=false;
   if(!bootloaderStatus&&applicationPayload){
-    const report=await readNrfDfuInfo(link,{preflight:!requireProfile});
+    const report=await readNrfDfuInfo(link,{preflight:!requireProfile,image:false});
     const info=report?.info;
     if(info?.version>=dfuProfileVersion&&info.serial){
       if(!info.idle)fail('The bootloader is busy. Wait for the current update to finish.');

@@ -1,7 +1,8 @@
 import './style.css';
 import { sameDfuProfile } from './dfu-recovery.js';
+import { readCurrentUf2 } from './current-uf2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { inspectFirmware, checkedZip, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
+import { inspectFirmware, checkedZip, crc32, hash, fail, text, nrfSoftDeviceWarning } from './firmware.js';
 import { SerialLink, flashNrf, touch1200, bootNrfApplication, readNrfBootCapabilities, readNrfDfuInfo, readUsbLoader, checkNrfApplicationCapacity } from './serial.js';
 import {generateDfuKey, deriveDfuKey, importDfuKey, savedDfuKey, saveDfuKey, publicKeyFingerprint} from './dfu-key.js';
 import {personalizeBootloader, installationZip, signApplicationZip, recoveryMota} from './secure-bootloader.js';
@@ -618,7 +619,7 @@ function revealPanel(id) {
 function openLinkedPanel() {
   const id=window.location?.hash?.slice(1);
   // Only known tool links are expanded; arbitrary fragments are not selectors.
-  if(['firmware-choices','backups','console','capabilities','advanced-options','esp32-boot-loop','reader-books','pet-tracking'].includes(id))revealPanel(id);
+  if(['firmware-choices','backups','console','capabilities','advanced-options','esp32-boot-loop','reader-books','pet-tracking','check-uf2'].includes(id))revealPanel(id);
 }
 function installModeLocked(){
   return !!(state.migrationApproval||state.migration||state.recovery||state.espRecovery||state.verification||state.plan?.written||(state.handoff&&!state.esp));
@@ -2003,7 +2004,11 @@ async function connectBluetoothRadio({verification=false}={}){
       state.bluetooth=null;
       rememberLoader('Bluetooth',reportedLoader(report));
       $('bluetooth-status').textContent='Bluetooth DFU read complete. Disconnected from the radio.';
-      notice('Check the installed bootloader below. No firmware was written.');
+      if(report.info?.image){
+        cacheDfuSummary(report,'Bluetooth');
+        log('Bluetooth DFU · '+state.dfuSummary.text);
+        notice(recoverySummary(report.info));
+      }else notice('Check the installed bootloader below. No firmware was written.');
       return;
     }
     const loader=verification&&state.wirelessDraft?.component==='bootloader'?state.wirelessDraft:null;
@@ -2906,6 +2911,7 @@ async function detectSelectedBoard() {
   if(dfuIds.has(portId(state.port))||$('already-bootloader').checked){
     state.applicationProbeFailed=false;
     state.loaderDetection=null;
+    state.dfuSummary=null;
     selectDetectedBoard();matchInstalledRecovery($('installed-identity').value.trim());
     const usb=portId(state.port);
     if($('auto-detect-board').checked&&supportsProfileQuery(usb)&&!preserveInstallMode&&!state.pkg&&!state.plan&&!state.backupApplicationRequest&&!state.nrfPrepareResume&&!state.bootloaderBackup){
@@ -2966,25 +2972,49 @@ async function detectSelectedBoard() {
   state.boardDetected=true;selectDetectedBoard();notice(isMeshtastic()?'Meshtastic detected. Export your settings before installing MeshCore.':'');
   return state.device;
 }
+function sameUsbSelection(record){
+  return record && record.port===state.port && record.generation===state.generation;
+}
+function currentUf2Check(){
+  const check=state.uf2Check;
+  return sameUsbSelection(check)&&check.bluetooth===state.bluetooth&&check.pkg===state.pkg ? check : null;
+}
+function currentImageBlocked(){
+  return ['erase','staged','invalid'].includes(currentUf2Check()?.result?.kind) ||
+    !!(state.port&&sameUsbSelection(state.dfuSummary)&&state.dfuSummary.blockStart);
+}
+function cacheDfuSummary(report,source){
+  const {info}=report;
+  state.dfuSummary={port:state.port,generation:state.generation,source,
+    blockStart:info.image && (!info.image.valid || info.image.kind!=='application'),
+    text:[info.text,info.profile?.text,info.image?.text,report.failure&&report.diagnostics].filter(Boolean).join(' · ')};
+}
 function radioCheckTarget(){
   const {port,generation,radioFailure}=state;
   const bluetooth=!port&&state.bluetooth?.link.connected?state.bluetooth:null;
   const failure=!bluetooth&&radioFailure&&(!port||radioFailure.port===port)?radioFailure:null;
-  return {port,generation,bluetooth,failure};
+  const dfu=!bluetooth&&sameUsbSelection(state.dfuSummary)?state.dfuSummary:null;
+  return {port,generation,bluetooth,failure,dfu,uf2:currentUf2Check()?.result};
 }
 function radioCheckCurrent(target){
   const current=radioCheckTarget();
-  return target.port===current.port&&target.generation===current.generation&&target.bluetooth===current.bluetooth&&target.failure===current.failure;
+  return target.port===current.port&&target.generation===current.generation&&target.bluetooth===current.bluetooth&&target.failure===current.failure&&target.dfu===current.dfu&&target.uf2===current.uf2;
 }
 function syncRadioCheck(){
-  const {port,bluetooth,failure}=radioCheckTarget();
+  const {port,bluetooth,failure,dfu}=radioCheckTarget();
+  const check=currentUf2Check(), display=$('current-uf2-result');
+  if(!check)state.uf2Check=null;
+  $('check-uf2-link').hidden=!port||!dfuIds.has(portId(port))||state.busy||!!state.flashProgress;
+  display.hidden=!check;
+  display.textContent=check?.result?.text||check?.error||(check?'Reading CURRENT.UF2…':'');
+  display.classList.toggle('error',!!check?.error||currentImageBlocked()||check?.result?.matches===false);
   if(state.radioReport&&!radioCheckCurrent(state.radioReport)){
     state.radioReport=null;
     $('radio-report-text').value='';
     $('radio-check-status').textContent='';
   }
   $('radio-report-result').hidden=!state.radioReport;
-  $('check-radio').disabled=state.busy||!(port||bluetooth||failure);
+  $('check-radio').disabled=state.busy||!(port||bluetooth||failure||dfu);
   $('copy-radio-report').disabled=state.busy||!state.radioReport;
 }
 function radioReportVersion(value){
@@ -2993,7 +3023,7 @@ function radioReportVersion(value){
   if(typeof value!=='string'||value.length>256||/[^\x20-\x7e]/.test(value))return null;
   return /^(?:(?:MeshCore|Companion|Meshtastic) +)?(v?\d{1,4}(?:\.\d{1,4}){1,3}(?:[-+_][A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*)?|OTAFIX\d{1,4}(?:\.\d{1,4}){1,3}|(?:BL|TEST|R)_0x[0-9A-Fa-f]{8})(?:$| +\()/i.exec(value.trim())?.[1]||null;
 }
-async function checkRadio(){
+async function checkRadio({fileOnly=false}={}){
   const target=radioCheckTarget(),{port,bluetooth,failure}=target;
   let failedStep=failure?.stage;
   const id=portId(port),usb=/^[a-f0-9]{4}:[a-f0-9]{4}$/.test(id)?` (${id})`:'';
@@ -3006,7 +3036,7 @@ async function checkRadio(){
   if(dfu||rom)mode=dfu?'DFU port':'ROM/DFU selected';
   else if(info)mode='USB mode unverified';
   else if(port&&pending)mode='USB workflow pending';
-  else if(port){
+  else if(port&&!fileOnly){
     const link=new SerialLink(port);
     let opened=false;
     try{
@@ -3029,12 +3059,21 @@ async function checkRadio(){
   const family=device?(isMeshtastic(device)?'Meshtastic':'MeshCore'):null;
   const report=[
     'MeshFirmware radio support report',
-    `Connection: ${port?'USB serial'+usb:bluetooth?'Bluetooth':'Unavailable'}`,
-    `Radio state: ${mode}`,
-    `${info?'Board hint (INFO_UF2.TXT)':'Board'}: ${hardware||'Unknown'}`,
-    `Firmware: ${family?`${family} ${version||'(version unavailable)'}`:'Unknown'}`,
-    `Bootloader${info?' (INFO_UF2.TXT)':''}: ${radioReportVersion(info?.version||device?.bootloaderVersion)||'Unknown'}`,
-    `Last failed step: ${failedStep||'None recorded'}`,
+    ...(!port&&!bluetooth&&target.uf2?[]:[
+      `Connection: ${port?'USB serial'+usb:bluetooth?'Bluetooth':target.dfu?target.dfu.source+' DFU snapshot':'Unavailable'}`,
+      `Radio state: ${mode}`,
+      ...(!target.dfu||hardware?[`${info?'Board hint (INFO_UF2.TXT)':'Board'}: ${hardware||'Unknown'}`]:[]),
+      ...(!target.dfu?[
+        `Firmware: ${family?`${family} ${version||'(version unavailable)'}`:'Unknown'}`,
+        `Bootloader${info?' (INFO_UF2.TXT)':''}: ${radioReportVersion(info?.version||device?.bootloaderVersion)||'Unknown'}`
+      ]:[]),
+      `Last failed step: ${failedStep||'None recorded'}`,
+    ]),
+    ...(target.dfu?[target.dfu.source+' DFU · '+target.dfu.text]:[]),
+    ...(target.uf2?[
+      `Selected CURRENT.UF2 (${target.uf2.fileSize} bytes) · ${target.uf2.text}`,
+      ...(target.uf2.hash?[`Payload (${target.uf2.size} bytes) · SHA-256 ${target.uf2.hash}`]:[]),
+    ]:[]),
   ].join('\n');
   state.radioReport=target;
   $('radio-report-text').value=report;
@@ -3060,6 +3099,7 @@ function clearDfuPreset() {
 }
 
 function reportDfuRecovery(report, bluetooth = false) {
+  if(report.info&&(!bluetooth||(!state.port&&!state.bluetooth)))cacheDfuSummary(report,bluetooth?'Bluetooth':'USB');
   const profile = report.info?.profile;
   const match = resolveDfuProfile(profile, state.bootloaderCatalog?.manifest, state.recoveryCatalog, state.items);
   // A separate Bluetooth chooser never supplies evidence for a selected USB port.
@@ -3073,7 +3113,7 @@ function reportDfuRecovery(report, bluetooth = false) {
     if (!match?.compatible || profile.recovery || match.hardware !== state.dfuPreset?.hardware) clearDfuPreset();
   }
   if (!profile) return [report.info?.text, report.diagnostics].filter(Boolean).join('. ');
-  const lines = [report.info.text, match?.id, profile.text];
+  const lines = [report.info.text, match?.id, profile.text, report.info.image?.text];
   if (report.failure) lines.push('Last DFU error · ' + report.diagnostics);
   if (!match?.compatible) lines.push('No exact catalog match. Check the installed bootloader and SoftDevice.');
   else if (canSelect && !profile.recovery) {
@@ -3106,9 +3146,13 @@ function recoverySummary(info) {
   if (!info.idle && info.profile?.interrupted) return 'Update interrupted. Keep power connected and retry with the same firmware.';
   if (!info.idle) return 'Update in progress. Keep the radio powered.';
   if (info.profile?.insufficientSpace) return 'The last update did not fit. Use Update with an application-only build up to '+info.capacity+' bytes. Do not erase again.';
+  if (info.image?.kind==='erase') return 'Factory erase utility found. Choose Update with an application-only build. Do not erase again.';
+  if (info.image?.kind==='staged') return 'The previous bootloader update is still pending. Check the DFU diagnostics before retrying.';
+  if (info.image && !info.image.valid && info.image.size) return info.image.text;
   if (!info.available.length) return 'No startup image available. Install firmware for this board.';
   if (!info.available.includes('current')) return 'Choose a saved slot to restore firmware.';
   if (info.bootLoop) return 'Repeated startup failures. Choose working firmware for this board.';
+  if (info.image?.valid) return info.image.text;
   return [info.profile?.lastUpdate,'After a factory erase, use Update to install the application. Starting the current image may run the eraser again.'].filter(Boolean).join('. ');
 }
 
@@ -3126,6 +3170,7 @@ function showSavedBootOptions(details, info) {
 }
 
 function clearBluetoothRecovery() {
+  if(state.dfuSummary?.source==='Bluetooth')state.dfuSummary=null;
   showBluetoothBootOptions();
   $('ble-dfu-info').textContent = '';
   $('dfu-diagnostics-status').textContent = '';
@@ -3145,7 +3190,8 @@ function showBluetoothBootOptions(device, info) {
   }
   for (const slot of ['current', 'A', 'B', 'cancel']) {
     const button = $('ble-boot-' + slot);
-    button.hidden = slot === 'cancel' ? !info?.profile?.cancel : !info?.available.includes(slot);
+    button.hidden = slot === 'cancel' ? !info?.profile?.cancel : !info?.available.includes(slot) ||
+      (slot==='current' && !!info.image && info.image.kind!=='application');
     button.onclick = button.hidden ? null : () => operation(async () => {
       if(slot==='current'&&!await confirmDfuImageStart())return;
       const result = $('dfu-diagnostics-status');
@@ -3184,6 +3230,27 @@ $('read-dfu-diagnostics').onclick=()=>operation(async()=>{
   }
 },{scrollNextStep:false,resumeWorkflow:false});
 
+$('read-current-uf2').onclick=()=>{if(!state.busy)$('current-uf2-file').click();};
+$('current-uf2-file').onchange=async()=>{
+  const input=$('current-uf2-file'),file=input.files[0];
+  input.value='';
+  if(!file||state.busy)return;
+  // Keep this separate from application selection, ZIP preparation and USB
+  // actions. The chosen file may be from a different radio, or an old copy.
+  const check={port:state.port,generation:state.generation,bluetooth:state.bluetooth,pkg:state.pkg};
+  state.uf2Check=check;
+  syncRadioCheck();
+  try { check.result=await readCurrentUf2(file,check.pkg); }
+  catch(error){ check.error=error.message; }
+  if(currentUf2Check()!==check)return;
+  if(check.result){
+    await checkRadio({fileOnly:true});
+    if(currentUf2Check()!==check)return;
+  }
+  syncRadioCheck();
+  syncDfuBootButtons(canRequestDfuBoot()&&currentDfuBootProbe()?.capabilities);
+  $('quit-backup-dfu').hidden=!canQuitDfuForBackup();
+};
 $('check-radio').onclick=()=>operation(checkRadio,{scrollNextStep:false,resumeWorkflow:false});
 $('copy-radio-report').onclick=async()=>{
   const report=state.radioReport,field=$('radio-report-text'),status=$('radio-check-status');
@@ -3289,6 +3356,7 @@ async function tryBackupApplication({restartDfu=false}={}){
   return false;
 }
 function canQuitDfuForBackup(){
+  if(currentImageBlocked())return false;
   if(!state.backupApplicationRequest||state.backupApplicationRequest.quitAttempted||!state.port||!dfuIds.has(portId(state.port))||currentNrfLastAttempt()||state.nrfDfuHelpVisible)return false;
   try{requireBackupReconnectAllowed();return true;}catch{return false;}
 }
@@ -5846,13 +5914,24 @@ async function inspectDfuReturn(port,expected){
   const report=await readUsbLoader(port,assertCurrent);
   assertCurrent();
   const info=report?.info;
+  if(info)cacheDfuSummary(report,'USB');
+  const comparable=info?.image?.size && pkg?.payload && pkg.kind==='application' && !pkg.erase && pkg.sha256===expected.sha256;
+  const matches=comparable && info.image.size===pkg.payload.length && info.image.crc===crc32(pkg.payload);
   const reason=info?.bootLoop?'The bootloader detected repeated startup failures.':
     info?.low?'Connect stable power before retrying.':info&&!info.idle?'An update is still in progress. Keep power connected.':
+    info?.image?.kind==='erase'?'The factory erase utility is still installed.':
+    info?.image?.kind==='staged'?'The bootloader update is still pending.':
+    info?.image?info.image.text:
     info&&!info.available.includes('current')?'No bootable application was found.':
     'Application startup is unverified. The installed image may be an erase utility.';
-  const detail='The radio returned to DFU. '+reason;
-  log('After '+expected.name+' · '+detail+' '+[info?.text,info?.profile?.text,report?.diagnostics].filter(Boolean).join(' · '));
+  const detail='The radio returned to DFU. '+reason+(comparable?
+    (matches?' Size and checksum match the intended application.':' The installed bytes differ from the intended application.'):'');
+  log('After '+expected.name+' · '+detail+' '+[info?.text,info?.profile?.text,info?.image?.text,report?.diagnostics].filter(Boolean).join(' · '));
   closeFlashResult();
+  if(matches){
+    notice(detail+' Copy the support report before retrying. No erase or write was sent.',true);
+    return;
+  }
   const match=info?.profile&&resolveDfuProfile(info.profile,state.bootloaderCatalog?.manifest,state.recoveryCatalog,state.items);
   const compatible=match?.compatible&&match.hardware&&canonicalHardware(match.hardware)===canonicalHardware(expected.hardware||'');
   if(!compatible||!info.idle||info.low||info.profile.recovery||!ordinaryNrfApplication(pkg)||pkg.sha256!==expected.sha256||
@@ -5863,6 +5942,7 @@ async function inspectDfuReturn(port,expected){
   // Restore the exact application to review. This branch must never issue
   // another erase, start an unidentified image, or loop on an unhealthy app.
   state.port=port;state.generation++;state.plan=null;state.handoff=true;
+  cacheDfuSummary(report,'USB');
   state.installMode='update';syncInstallMode();$('already-bootloader').checked=true;
   state.finishedFirmware=null;state.backupApproved=null;clearVerification();
   $('port-status').textContent='DFU port';
@@ -5981,7 +6061,7 @@ async function flashPreparedFirmware() {
       // Check the final BIN before sending even the erase utility. A ZIP
       // containing a bootloader updater can itself be an oversized app.
       if(pkg.kind==='application'&&pkg.mode===4&&dfuIds.has(watch.usb)){
-        before=(await readNrfDfuInfo(link))?.info;
+        before=(await readNrfDfuInfo(link,{image:false}))?.info;
         try{checkNrfApplicationCapacity(pkg,before);}
         catch(error){fail(error.message+' Nothing was erased.');}
         if(before?.profile){
@@ -6416,6 +6496,7 @@ async function discoverDfuBootOptions() {
 
 function invalidateUsbRecovery(probe) {
   if (currentDfuBootProbe() !== probe) return;
+  state.dfuSummary=null;
   probe.capabilities.available = [];
   probe.report = '';
   probe.summary = 'Could not confirm the bootloader. Check the USB connection and try again.';
@@ -6432,6 +6513,7 @@ async function readUsbRecovery(probe, link) {
     return;
   }
   probe.info = report?.info;
+  if (!report) state.dfuSummary=null;
   probe.report = report ? reportDfuRecovery(report) : 'Older bootloaders may only support startup controls.';
   probe.summary = recoverySummary(report?.info);
   if (report) probe.capabilities.available = report.info.available;
@@ -6459,6 +6541,7 @@ $('read-usb-dfu-info').onclick = () => operation(async () => {
 }, {scrollNextStep:false, resumeWorkflow:false});
 
 function supportsDfuBoot(slot, capabilities) {
+  if (slot === 'current' && currentImageBlocked()) return false;
   if (capabilities?.available) return capabilities.available.includes(slot);
   return slot === 'current' ? !!capabilities?.current : (slot === 'A' || slot === 'B') && !!capabilities?.slots;
 }
@@ -6475,7 +6558,7 @@ async function requestDfuBoot(slot) {
     opened = true;
     if (currentDfuBootProbe() !== probe || !canRequestDfuBoot()) fail('The selected DFU connection changed.');
     if (probe.info) {
-      const latest = await readNrfDfuInfo(link);
+      const latest = await readNrfDfuInfo(link,{image:false});
       if (!sameDfuProfile(probe.info, latest?.info) || !latest.info.available.includes(slot)) {
         invalidateUsbRecovery(probe);
         fail('The bootloader or available firmware changed. Check the radio again.');
@@ -6498,6 +6581,13 @@ for (const slot of ['current', 'A', 'B']) {
   $('dfu-boot-' + slot).onclick = () => operation(() => requestDfuBoot(slot), {resumeWorkflow:false});
 }
 
+function syncDfuBootButtons(capabilities) {
+  for (const slot of ['current', 'A', 'B']) {
+    const button = $('dfu-boot-' + slot);
+    button.hidden = !supportsDfuBoot(slot, capabilities);
+    button.disabled = button.hidden || state.busy;
+  }
+}
 function updateDualBootControls() {
   const idle = canRequestDfuBoot(), probe = currentDfuBootProbe();
   const capabilities = idle && probe?.capabilities;
@@ -6505,11 +6595,7 @@ function updateDualBootControls() {
   $('usb-dfu-status').textContent = probe?.summary || '';
   $('usb-dfu-info').textContent = probe?.report || '';
   $('dfu-boot-button-hint').hidden = !capabilities?.button || !supportsDfuBoot('B', capabilities);
-  for (const slot of ['current', 'A', 'B']) {
-    const button = $('dfu-boot-' + slot);
-    button.hidden = !supportsDfuBoot(slot, capabilities);
-    button.disabled = button.hidden || state.busy;
-  }
+  syncDfuBootButtons(capabilities);
   if (idle && !state.busy && !probe && $('advanced-options').open) {
     // Render first. Serial access shares the lock used for flashing and verification.
     // A background probe must not start a scroll, or cancel one queued by the user’s last step.
@@ -7344,7 +7430,7 @@ window.addEventListener('click',event=>{
   // A same-fragment link does not emit hashchange; reopen a tool even if the
   // user collapsed it after the previous visit.
   const link=event.target?.closest?.('a[href^="#"]'),id=link?.getAttribute('href')?.slice(1);
-  if(['firmware-choices','backups','console','capabilities','advanced-options','reader-books','pet-tracking'].includes(id))revealPanel(id);
+  if(['firmware-choices','backups','console','capabilities','advanced-options','reader-books','pet-tracking','check-uf2'].includes(id))revealPanel(id);
 });
 if(state.migration) notice('A partition migration is pending in this browser. Keep power connected, select its original firmware and the same device. Application commands are blocked until final verification.');
 if(state.recovery)notice('An nRF52 erase/recovery is pending. Select its original final ZIP and explicitly choose the same radio’s DFU port.');

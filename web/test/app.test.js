@@ -61,6 +61,7 @@ import {hashtagChannel} from '../src/wadamesh-contacts-settings.js';
 import {gzipSync} from 'node:zlib';
 import {unzipSync,zipSync} from 'fflate';
 import {crc16} from '../src/firmware.js';
+import {readCurrentUf2} from '../src/current-uf2.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
 import {sameDfuProfile} from '../src/dfu-recovery.js';
 import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile} from '../src/secure-ble-package.js';
@@ -107,6 +108,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.nrfApplicationUsbIds=nrfApplicationUsbIds;
   context.isSharedPagerModel=isSharedPagerModel;
   Object.assign(context,{performance,setInterval,clearInterval});
+  Object.assign(context,{crc32,readCurrentUf2});
   Object.assign(context,{fileLoader,reportedLoader,selectLoader,supportsProfileQuery,readUsbLoader,checkNrfApplicationCapacity});
   if(navigatorApi)context.navigator=navigatorApi;
   context.sessionStorage={getItem:key=>tabStorage.get(key),setItem:(key,value)=>tabStorage.set(key,value),removeItem:key=>tabStorage.delete(key)};
@@ -1333,7 +1335,7 @@ test('factory erase preflight does not create a pending erase or write on refusa
 });
 
 test('a RAK3401 returning to DFU after an application write gets diagnostics, never a second erase or automatic launch',async()=>{
-  for(const scenario of ['image','missing','low','busy','different','loop']){
+  for(const scenario of ['image','missing','low','busy','different','loop','match','mismatch','eraser']){
     const ui=await rakRecoveryWorkbench(),sent=[];
     ui.evaluate("state.plan.erasePkg=null;state.plan.installMode=state.installMode='update';state.backup={captured:true};");
     ui.context.confirm=async()=>true;
@@ -1346,6 +1348,9 @@ test('a RAK3401 returning to DFU after an application write gets diagnostics, ne
       const info={...ui.info,low:scenario==='low',bootLoop:scenario==='loop',idle:scenario!=='busy'};
       if(scenario==='missing')info.available=[];
       if(scenario==='different')info.profile={...info.profile,hardwareVersion:2};
+      if(['match','mismatch'].includes(scenario))info.image={kind:'application',valid:true,size:64,
+        crc:crc32(ui.context.pkg.payload)+(scenario==='match'?0:1),text:'Application present. Reset flags: watchdog'};
+      if(scenario==='eraser')info.image={kind:'erase',valid:false,size:59744,crc:0x835a3c32,text:'Factory erase utility'};
       return {info};
     };
     await ui.elements.get('flash').onclick();
@@ -1353,7 +1358,14 @@ test('a RAK3401 returning to DFU after an application write gets diagnostics, ne
     assert.deepEqual(sent,['RAK_3401_repeater.zip']);
     assert.match(ui.elements.get('notice').textContent,/returned to DFU/);
     assert.equal(ui.evaluate('state.backup.captured'),true);
-    if(['low','busy','different'].includes(scenario)){
+    if(scenario==='match'){
+      assert.match(ui.elements.get('notice').textContent,/checksum match/);
+      await ui.elements.get('check-radio').onclick();
+      assert.match(ui.elements.get('radio-report-text').value,/Reset flags: watchdog/);
+    }
+    if(scenario==='mismatch')assert.match(ui.elements.get('notice').textContent,/differ from/);
+    if(scenario==='eraser')assert.match(ui.elements.get('notice').textContent,/factory erase utility is still installed/);
+    if(['low','busy','different','match'].includes(scenario)){
       assert.equal(ui.evaluate('state.plan'),null);
       assert.ok(ui.evaluate('state.verification'));
     }else{
@@ -8112,6 +8124,39 @@ test('DFU boot options preserve the backup and send only the chosen slot on the 
   assert.equal(ui.elements.get('dfu-boot-B').disabled,true);
   await assert.rejects(ui.evaluate("requestDfuBoot('A')"),/idle nRF52 DFU/);
   assert.deepEqual(ui.calls,['dfu-open','slot B','dfu-close']);
+});
+
+test('USB diagnostics and offline file check share a report without sending another command or starting the eraser',async()=>{
+  const ui=await quitBackupDfuWorkbench(),get=id=>ui.elements.get(id);
+  ui.evaluate('state.backupApplicationRequest=null;state.handoff=false;');
+  const info={text:'OTAFIX 2.4.17',available:['current','B'],idle:true,version:0x020411ff,
+    image:{kind:'erase',text:'Erase utility · 59744 bytes · CRC32 835A3C32',valid:false},
+    profile:{hardwareVersion:1,fwid:0xb6,flags:1,text:'Profile 1'}};
+  ui.context.readNrfDfuInfo=async()=>({info});
+  ui.context.readNrfBootCapabilities=async()=>({current:true,slots:true});
+  get('advanced-options').open=true;
+  await ui.evaluate('operation(discoverDfuBootOptions,{resumeWorkflow:false});');
+  assert.equal(get('dfu-boot-current').hidden,true);
+  assert.equal(get('dfu-boot-B').hidden,false);
+  const prior=ui.calls.slice();
+  await get('check-radio').onclick();
+  assert.match(get('radio-report-text').value,/CRC32 835A3C32/);
+  const file=get('current-uf2-file');
+  file.files=[{name:'CURRENT.UF2'}];
+  ui.context.readCurrentUf2=async()=>({kind:'erase',text:'Factory erase utility found.',fileSize:422912});
+  await file.onchange();
+  assert.match(get('radio-report-text').value,/Selected CURRENT.UF2 \(422912 bytes\)/);
+  assert.equal(get('copy-radio-report').disabled,false);
+  assert.deepEqual(ui.calls,prior);
+  let finish;
+  ui.context.readCurrentUf2=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=file.onchange();
+  ui.evaluate('state.generation++;syncRadioCheck()');
+  finish({kind:'erase',text:'Old radio'});
+  await pending;
+  assert.equal(get('current-uf2-result').hidden,true);
+  assert.equal(get('copy-radio-report').disabled,true);
+  assert.equal(get('radio-report-text').value,'');
 });
 
 test('Lost or changed USB diagnostics invalidate saved slot actions until refreshed',async()=>{

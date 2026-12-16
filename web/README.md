@@ -73,6 +73,20 @@ If a USB port is selected, the report describes that port.
 
 ### Recover an nRF52 radio in DFU mode
 
+Before retrying, [check installed firmware](https://mikecarper.github.io/meshfirmware/#check-uf2).
+Choose **Check CURRENT.UF2** and select the file from the radio's USB drive.
+The check also works on a local copy without a serial connection. It compares
+the actual image with known erase utilities, tested RAK3401 builds and any
+loaded application. It also checks firmware with an embedded EndF checksum.
+File size alone cannot identify an image. Share **Copy support report**
+and keep the file private. The check does not upload it or write to the radio.
+
+The 2.4.17 development bootloader reports image size and CRC32 directly over
+USB DFU and Secure Bluetooth when idle and the image length is known. The
+report also includes reset flags, consecutive startup faults and DFU entry
+conditions. If the application matches but returns to DFU, save the report
+before resetting or erasing. A match cannot verify application startup.
+
 Open **Advanced options & troubleshooting**. Use **Bluetooth DFU recovery &
 diagnostics > Check Bluetooth radio** and select the radio's DFU name.
 For USB, choose its DFU port. Opening Advanced options checks the port

@@ -1,6 +1,34 @@
 // OTAFIX 2.4.16 introduces profile reads and pre-erase cancellation.
 export const dfuProfileVersion = 0x020410ff;
 
+// Read-only USB 2E / Secure BLE D6. Checksums help identify what was
+// written. They never authorize a write, an automatic start or a restore.
+export function dfuImage(view, offset) {
+  const flags = view.getUint8(offset + 1), reset = view.getUint8(offset + 2), entry = view.getUint8(offset + 3);
+  const size = view.getUint32(offset + 4, true), crc = view.getUint32(offset + 8, true);
+  const valid = Boolean(flags & 1), utility = Boolean(flags & 2), staged = Boolean(flags & 4);
+  if (view.byteLength !== offset + 12 || view.getUint8(offset) !== 1 || (flags & ~15) ||
+      ((reset || entry) && !(reset & 128)) || (staged && (valid || utility)) ||
+      ((flags & 8) ? !size || size > 1048576 : size || crc)) throw Error('Invalid DFU image report.');
+  const kind = utility ? 'erase' : staged ? 'staged' : valid ? 'application' : 'unknown';
+  let label = utility ? 'Factory erase utility' : staged ? 'Pending SoftDevice update' :
+    valid ? 'Application passed bootloader checks. Startup unverified' :
+    size ? 'Application failed bootloader checks' : 'No validated application';
+  if (valid && !utility) {
+    if (size === 696884 && crc === 0x9bfb8d76) label = 'Checksum matches RAK3401 Full repeater d63a64a0. Startup unverified';
+    if (size === 440068 && crc === 0x2c4915f3) label = 'Checksum matches RAK3401 MeshCore repeater a292187. Startup unverified';
+  }
+  const describe = (mask, names) => names.filter((_, i) => mask & (1 << i)).join(', ');
+  const resets = describe(reset, ['pin', 'watchdog', 'software', 'CPU lockup', 'wake from off']);
+  const conditions = describe(entry, ['double reset', 'DFU button', 'Bluetooth request', 'serial request',
+    'USB drive request', 'copy recovery', 'application unavailable', 'single tap']);
+  const failures = (reset >> 5) & 3;
+  const text = [label, size && size + ' bytes', size && 'CRC32 ' + crc.toString(16).toUpperCase().padStart(8,'0'),
+    reset && 'Reset flags: ' + (resets || 'none recorded'), failures && 'Consecutive startup faults: ' + failures,
+    conditions && 'DFU entry: ' + conditions].filter(Boolean).join(' · ');
+  return {kind, valid, size, crc, text};
+}
+
 export const lastFailure = {
   2: 'DFU timed out', 3: 'image rejected', 4: 'Bluetooth connection lost',
   5: 'Bluetooth failed to start', 6: 'insufficient space', 7: 'checksum failed',

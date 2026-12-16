@@ -3,6 +3,49 @@ import assert from 'node:assert/strict';
 import {zipSync} from 'fflate';
 import {bootNrfApplication,flashNrf,readNrfBootCapabilities,readNrfDfuInfo,slipDecode,slipEncode} from '../src/serial.js';
 import {crc16,nrfPackage} from '../src/firmware.js';
+import {dfuImage} from '../src/dfu-recovery.js';
+
+test('USB image query reports installed bytes, reset flags and startup faults even without a DFU error', async()=>{
+  const info = (version=17,idle=1)=>slipEncode([0x50,0x8d,1,0x22, 1,0x79,idle,0, 0,0xe0,10,0, 0xff,version,4,2,
+    1,0,0,0, 0,0,0,0, 0,0,0,0]);
+  const profile = slipEncode([0x51,0xcd,0,0xe2, 1,0xab,0xb6,0, 0xc5,0x7d,0x17,0x54, 0,0,0,0]);
+  const image = slipEncode([0x52,0xcd,0,0xe1, 1,9,0xe2,4, 0x34,0xa2,10,0, 0x76,0x8d,0xfb,0x9b]);
+  const link = probeLink([info(),profile,image.slice(0,8),image.slice(8)]);
+  const report = await readNrfDfuInfo(link);
+  assert.deepEqual(link.packets[2],[0xc0,0x2e,13,0,0xc5,0xc0]);
+  assert.equal(report.failure,0);
+  assert.equal(report.info.image.size,696884);
+  assert.equal(report.info.image.crc,0x9bfb8d76);
+  assert.match(report.info.image.text,/d63a64a0.*watchdog.*faults: 3.*Bluetooth request/);
+  for(const [wire,options] of [[info(16),{}],[info(17,0),{}],[info(),{preflight:true}],[info(),{image:false}]]){
+    const skip=probeLink([wire,profile]);
+    assert.equal((await readNrfDfuInfo(skip,options)).info.image,undefined);
+    assert.equal(skip.packets.length,2);
+  }
+  for(const bad of [[],image.slice(0,7),image.map((b,i)=>i===5?2:b)]){
+    const missing=probeLink([info(),profile,bad]);
+    const optional=await readNrfDfuInfo(missing);
+    assert.equal(optional.info.image,undefined);
+    assert.equal(optional.info.profile.hardwareVersion,0x54177dc5);
+    assert.equal(missing.packets.length,3);
+  }
+});
+
+test('image diagnostics distinguish eraser, pending, invalid and unknown images without granting boot permission',()=>{
+  const decode=(flags,size=0,crc=0)=>{
+    const view=new DataView(new ArrayBuffer(12));
+    view.setUint8(0,1);view.setUint8(1,flags);view.setUint32(4,size,true);view.setUint32(8,crc,true);
+    return dfuImage(view,0);
+  };
+  assert.equal(decode(10,59744,0x835a3c32).kind,'erase');
+  assert.equal(decode(12,191976,0xefcd8c44).kind,'staged');
+  assert.match(decode(8,696884,0x9bfb8d76).text,/failed bootloader checks/);
+  assert.equal(decode(0).kind,'unknown');
+  assert.equal(decode(1).valid,true);
+  for(const flags of [5,6,8,16])assert.throws(()=>decode(flags));
+  assert.throws(()=>decode(1,1234));
+  assert.throws(()=>decode(8,1048577));
+});
 
 test('boot existing application sends only the guarded sequence-zero OTAFIX request',async()=>{
   const signals=[],packets=[];

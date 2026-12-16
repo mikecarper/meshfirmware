@@ -1,12 +1,12 @@
 import { crc32 } from './firmware.js';
-import { diagnosticText, lastFailure, recoveryInfo, dfuProfile, dfuProfileVersion, sameDfuProfile } from './dfu-recovery.js';
+import { diagnosticText, lastFailure, recoveryInfo, dfuProfile, dfuProfileVersion, dfuImage, sameDfuProfile } from './dfu-recovery.js';
 
 const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
 const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
 const commandObject = 1, dataObject = 2;
-const otafixStatus = 0xd0, otafixDetail = 0xd1, otafixInfo = 0xd2, otafixBoot = 0xd3, otafixProfile = 0xd4, otafixCancel = 0xd5;
+const otafixStatus = 0xd0, otafixDetail = 0xd1, otafixInfo = 0xd2, otafixBoot = 0xd3, otafixProfile = 0xd4, otafixCancel = 0xd5, otafixImage = 0xd6;
 const standardPacketSize = 20, fastPacketSize = 180, receiptInterval = 8, timeoutMs = 30000;
 const disconnectCode = 'BLE_DFU_DISCONNECTED', packetRejectedCode = 'BLE_DFU_PACKET_REJECTED';
 const timeoutCode = 'BLE_DFU_TIMEOUT', fastPacketCode = 'BLE_DFU_FAST_PACKET_UNAVAILABLE';
@@ -55,7 +55,7 @@ class SecureDfuLink {
       if (!value || value.byteLength < 3 || value.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
       // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
-      if ((op === otafixStatus || op === otafixDetail || op === otafixInfo || op === otafixProfile) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
+      if ((op === otafixStatus || op === otafixDetail || op === otafixInfo || op === otafixProfile || op === otafixImage) && this.pending?.op === op && status === 2 && value.byteLength === 3) {
         return this.pending.resolve(null);
       }
       // OTAFIX uses 0x60/0x08/0x08 for a rejected packet write, which has
@@ -269,7 +269,16 @@ export async function readDfuRecovery(device, discoveredService) {
         : (lastFailure[status.reason] || 'DFU error ' + status.reason) + '.';
       if (!detail) return {diagnostics};
     }
-    return {diagnostics, failure: status.reason, info: await readRecoveryInfo(link)};
+    const info = await readRecoveryInfo(link);
+    // Only probe a newer idle loader at the end of standalone diagnostics.
+    // A missing image report must not invalidate the existing DFU report.
+    if (info?.profile && info.idle && info.version > dfuProfileVersion) {
+      try {
+        const reply = await link.request([otafixImage], 15, {waitMs:2000});
+        if (reply) info.image = dfuImage(reply, 3);
+      } catch { /* Optional report unsupported, malformed or disconnected. */ }
+    }
+    return {diagnostics, failure: status.reason, info};
   } finally {
     link.close();
   }
