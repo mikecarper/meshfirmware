@@ -292,15 +292,21 @@ test('a scan missing the service can match the exact DFU name, then must pass li
   assert.equal(legacy.gatt.connected, false);
 });
 
-test('OTAFIX checks staging space before the first object and reports the previous failure', async () => {
-  const radio = new Radio({ reason:8, space:0 }), log = [];
-  await assert.rejects(uploadSecureDfu(radio, { command, image, component:'bootloader',
-    onDiagnostic:message => log.push(message) }), /Insufficient space/);
-  assert.deepEqual(radio.operations, [[0xd0,0]]);
-  assert.equal(radio.packetWrites.length, 0);
+test('OTAFIX checks the installed receiver before using application flash for a bootloader', async () => {
+  const target = {hardwareVersion:0x3ff78eb5,fwid:0x123};
+  const profile = [0x01233101,target.hardwareVersion,0];
+  const radio = new Radio({ reason:8, space:0,info:[0x00017501,655360,0x020411ff],profile }), log = [];
+  await uploadSecureDfu(radio, { command, image, target, component:'bootloader', onDiagnostic:message => log.push(message) });
+  assert.deepEqual(radio.operations.slice(0,3).map(([op])=>op),[0xd0,0xd2,0xd4]);
+  assert.match(log.at(-1),/older receiver may reject/);
   assert.match(log[0], /60 seconds/);
   assert.match(log[1], /0 bytes available/);
-  const target = {hardwareVersion:0x3ff78eb5,fwid:0x123};
+  for(const version of [0x020412ff,0x020413ff,0x020414ff]){
+    const full=new Radio({space:0,info:[0x00017501,655360,version],profile});
+    await uploadSecureDfu(full,{command,image,target,component:'bootloader',onDiagnostic:message=>log.push(message)});
+    assert.match(log.at(-1),/overwrite the application/);
+    assert.deepEqual(Uint8Array.from(full.data[2]),image);
+  }
   const ready = new Radio({space:40960,info:[0x00017501,655360,0x020410ff],profile:[0x01233101,target.hardwareVersion,0]});
   await uploadSecureDfu(ready, { command, image, target, component:'bootloader', onDiagnostic:message => log.push(message) });
   assert.match(log.at(-1), /40960 bytes/);
@@ -313,7 +319,7 @@ test('a different or unconfirmed DFU target stops before object selection or dat
   for (const override of [{unsupported:true}, {info:undefined}, {profile:undefined},
       {profile:[profile[0],1,0]}, {profile:[0x00b63101,profile[1],0]},
       {info:[0x0001f501,655360,0x020410ff]}, {profile:[profile[0],profile[1],0x02000000]}]) {
-    const radio = new Radio({space:40960,info,profile,...override});
+    const radio = new Radio({space:0,info,profile,...override});
     await assert.rejects(uploadSecureDfu(radio, {command,image,target,component:'bootloader'}), /USB|signed updates/);
     assert.ok(radio.operations.every(([op]) => [0xd0,0xd2,0xd4].includes(op)));
     assert.equal(radio.packetWrites.length,0);

@@ -1,7 +1,7 @@
 import {zipSync} from 'fflate';
 import {crc16,crc32} from '../../src/firmware.js';
 
-export function trackerBootloader() {
+export function trackerBootloader(version=0x020411ff) {
   const image=Buffer.alloc(40960);
   image.writeUInt32LE(0x20030000);
   image.writeUInt32LE(0xf4101,4);
@@ -14,7 +14,7 @@ export function trackerBootloader() {
   image.write('T1KE_DFU',m+24);
   image.write('BLM2SOFT',m+44);
   image.writeUInt32LE(0x00200002,m+52);
-  image.writeUInt32LE(0x020411ff,m+56);
+  image.writeUInt32LE(version,m+56);
   image.writeUInt32LE(0x0123008c,m+60);
   image.writeUInt32LE(0x27000,m+64);
   image.writeUInt32LE(1,m+68);

@@ -346,7 +346,6 @@ async function readBootloaderStatus(link, component, size, target, log, checks) 
   if (reason) log(`Previous DFU issue: ${lastFailure[reason] || 'code ' + reason}.`);
   if (component === 'bootloader') {
     log(`Bootloader staging space: ${capacity} bytes available, ${size} required.`);
-    if (capacity < size) throw new Error('Insufficient space to stage this bootloader. No update was sent. Use USB to update the bootloader.');
   }
   // Recheck the actual DFU connection, including on resume. The original
   // Companion and the bootloader come from separate Bluetooth choosers.
@@ -360,6 +359,13 @@ async function readBootloaderStatus(link, component, size, target, log, checks) 
     if (!reason && profile?.lastUpdateIssue) log(profile.lastUpdateIssue);
     if (info.signed) throw new Error('This radio requires signed updates. Choose a signed package for its installed key.');
     if (info.low) throw new Error('The radio reports low voltage. Connect power before continuing.');
+    if (component === 'bootloader' && capacity < size) {
+      // D0 reports spare staging space. Since 2.4.18 the receiver can
+      // instead use the application area for the same bootloader object.
+      log(info.version < 0x020412ff
+        ? 'No separate staging space. This older receiver may reject the transfer. Use USB if it does.'
+        : 'No separate staging space. The radio may overwrite the application. Reinstall it if the radio stays in DFU.');
+    }
     // A retained transfer already owns its space and reports zero free bytes.
     if (component === 'application' && info.idle && size > info.capacity) {
       throw new Error('The application needs '+size+' bytes. The bootloader allows '+info.capacity+' bytes. Choose a smaller build.');

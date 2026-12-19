@@ -164,6 +164,8 @@ async function expectActionNearTop(page,id){
 for (const [mode,title] of [
   ['legacy','Bluefy reconnects a T1000-E during identification, backs it up, then updates and checks settings'],
   ['bootloader','Bluefy offers a newer bootloader, backs up and sends only its 40 KiB over Secure DFU'],
+  ['directLoader','Bluetooth DFU without a backup asks before using application flash and can cancel or continue'],
+  ['failedBackup','Bluefy can continue a bootloader update after a failed Companion backup only with confirmation'],
   ['loadBootloader','Bluefy Load bootloader ZIP switches the main action and sends only the selected bootloader'],
   ['currentBootloader','Bluefy Load bootloader ZIP shows an installed version without sending the Companion app'],
   ['customBootloader','Bluefy backs up and sends only the bootloader from a local ZIP without fetching the release'],
@@ -195,8 +197,9 @@ for (const [mode,title] of [
   const publishedName=local?'t1000e_companion_radio_full-v1.18.0.1.zip':name;
   const provider='Keymind Cascade',role='companionFull',address=new URL(site);
   const customBootloader=mode==='customBootloader';
-  const selfUpdate=mode==='bootloader'||mode==='lostBootloader'||mode==='loadBootloader'||customBootloader,bl=trackerBootloader();
-  const tag='v0.11.0-OTAFIX2.4.17',repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
+  const direct=mode==='directLoader',release=direct?'2.4.20':'2.4.17';
+  const selfUpdate=mode==='bootloader'||mode==='lostBootloader'||mode==='loadBootloader'||mode==='failedBackup'||customBootloader||direct,bl=trackerBootloader(direct?0x020414ff:undefined);
+  const tag='v0.11.0-OTAFIX'+release,repo=`https://github.com/${BOOTLOADER_REPOSITORY}`;
   const releaseUrl=`${repo}/releases/tag/${tag}`,download=`${repo}/releases/download/${tag}/`;
   const zipName=`t1000_e_bootloader-${tag}_s140_7.3.0.zip`;
   const zip={name:zipName,url:download+zipName,size:bl.zip.length,sha256:createHash('sha256').update(bl.zip).digest('hex')};
@@ -204,7 +207,7 @@ for (const [mode,title] of [
     release:{tag_name:tag,html_url:releaseUrl,draft:false,prerelease:false,assets:[
       {name:'bootloader-manifest.json',browser_download_url:download+'bootloader-manifest.json',size:100,digest:'sha256:'+'b'.repeat(64)},
       {name:zip.name,browser_download_url:zip.url,size:zip.size,digest:'sha256:'+zip.sha256},
-    ]},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:'2.4.17',releaseUrl,prerelease:false,profiles:[
+    ]},manifest:{schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:release,releaseUrl,prerelease:false,profiles:[
       {id:'t1000_e',label:hardware,meshcoreHardware:['t1000e'],deviceName:'T1KE_DFU',storage:'internal',files:{zip}},
     ]}};
   const {page,context,verifyTraffic}=await openSite(t,address);
@@ -220,7 +223,7 @@ for (const [mode,title] of [
   if(!selfUpdate&&!local)await context.route(url,route=>route.fulfill({body:bytes,headers:{'access-control-allow-origin':'*'}}));
   await context.route('**/firmware/index.json',route=>route.fulfill({status:404}));
   await page.setViewportSize({width:390,height:844});
-  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,currentBootloader,cancel,interrupted,lostFinal,reloadFinal})=>{
+  await page.addInitScript(({imageLength,version,key,trial,protectedPage,imageHash,savedCustom,selfUpdate,currentBootloader,cancel,interrupted,lostFinal,reloadFinal,direct})=>{
     Object.defineProperties(navigator,{
       platform:{value:'iPhone'},userAgent:{value:'Mozilla/5.0 (iPhone) Bluefy'},maxTouchPoints:{value:5},
     });
@@ -244,7 +247,11 @@ for (const [mode,title] of [
       if(op===1||op===2)packetCount=0;
       if(op===2)interval=arg;
       const object=objects[selected];
-      if(op===0xd0)notify(op,1,1|(4<<8)|(40960<<16));
+      if(direct&&op===0xd0)notify(op,1,1);
+      else if(direct&&op===0xd2)notify(op,1,0x00017501,820*1024,0x020413ff);
+      else if(direct&&op===0xd4)notify(op,1,0x0123b101,0x3ff78eb5,0);
+      else if(direct&&op===0xd6)notify(op,1,0x101,0,0);
+      else if(op===0xd0)notify(op,1,1|(4<<8)|(40960<<16));
       else if(op===0xd1)notify(op,1,0x0a020401,228123,710296);
       else if(op===0xd2)notify(op,1,(cancel||interrupted)?0x00007001:0x00017501,(cancel||interrupted)?0:655360,cancel||interrupted||selfUpdate||trial?0x020410ff:0x02040fff);
       else if(op===0xd4)notify(op,1,0x01233101,0x3ff78eb5,cancel?0x01020402:0x00020402);
@@ -290,7 +297,10 @@ for (const [mode,title] of [
         this.connected=true;result.connections++;return this;
       },
       disconnect(){this.connected=false;radio.dispatchEvent(new Event('gattserverdisconnected'));},
-      async getPrimaryService(){return {getCharacteristic:async uuid=>uuid.startsWith('8ec90001')?control:packet};},
+      async getPrimaryService(id){
+        if(direct&&!id.startsWith('0000fe59'))throw new DOMException('No app service','NotFoundError');
+        return {uuid:id,getCharacteristic:async uuid=>uuid.startsWith('8ec90001')?control:packet};
+      },
     };
     const app=Object.assign(new EventTarget(),{name:'MeshCore T1000-E',id:'fixture-t1000-companion'});
     const companion=window.companionFixture={chooser:0,connections:0,wroteBeforeReconnect:false};
@@ -318,7 +328,7 @@ for (const [mode,title] of [
           send(identity);break;
         }
         case 22: send(info);break;
-        case 4: send([2,0,0,0,0]);send([4,0,0,0,0]);break;
+        case 4: if(window.failContacts){send([1,1]);break;}send([2,0,0,0,0]);send([4,0,0,0,0]);break;
         case 31: send(channel);break;
         case 32: window.channelWrites++;channel.set(frame.subarray(1),1);send([0]);break;
         case 0x4b:{
@@ -370,6 +380,7 @@ for (const [mode,title] of [
       async getPrimaryServices(){throw new Error('Use the exact Companion service');},
     };
     Object.defineProperty(navigator,'bluetooth',{value:{requestDevice:async ({filters})=>{
+      if(direct){result.chooser++;return radio;}
       // Connect offers running radios and DFU together. In these update
       // scenarios the user selects the running Companion first.
       if(!filters.some(filter=>filter.namePrefix==='MeshCore')&&filters.some(filter=>filter.services?.includes('0000fe59-0000-1000-8000-00805f9b34fb'))){
@@ -384,8 +395,24 @@ for (const [mode,title] of [
       return app;
     }}});
   },{cancel:mode==='cancel',interrupted:mode==='interrupted',lostFinal:['lostFinal','lostBootloader','reloadFinal'].includes(mode),reloadFinal:mode==='reloadFinal',imageLength:selfUpdate?bl.image.length:payload.length,selfUpdate,version,key:Array.from(Buffer.from(publicFromPrivate(Buffer.alloc(64,5)),'hex')),trial,protectedPage,imageHash:createHash('sha256').update(payload).digest('hex'),
-    currentBootloader:mode==='currentBootloader',savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
+    direct,currentBootloader:mode==='currentBootloader',savedCustom:mode==='legacy'?{provider:'Custom',providerExplicit:true,hardware,role}:null});
   await visit(page,address);
+  if(direct){
+    await page.locator('#connect-bluetooth').click();
+    const update=page.locator('#detected-loader-bluetooth');
+    await update.click({timeout:5000});
+    await page.locator('#confirm-submit').waitFor({timeout:4000});
+    assert.match(await page.locator('#confirm-warning').textContent(),/No settings backup.*overwrite the application/);
+    await page.keyboard.press('Escape');
+    await update.click();
+    assert.equal(await page.evaluate(()=>window.dfuFixture.received.length),0);
+    await page.locator('#confirm-submit').click();
+    await page.waitForFunction(()=>window.dfuFixture.activated,null,{timeout:12000});
+    assert.deepEqual(Buffer.from(await page.evaluate(()=>window.dfuFixture.received)),bl.image);
+    assert.match(await page.locator('#log').textContent(),/No separate staging space/);
+    assert.equal(await page.evaluate(()=>window.dfuFixture.chooser),1);
+    verifyTraffic();return;
+  }
   if(['diagnostics','cancel','interrupted'].includes(mode)){
     await page.locator('#advanced-options > summary').click();
     await page.locator('#bluetooth-diagnostics > summary').click();
@@ -546,8 +573,18 @@ for (const [mode,title] of [
     await page.locator('#confirm-submit').waitFor({timeout:4000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
     assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
     if(customBootloader)assert.match(await page.locator('dialog[open]').textContent(),/Custom ZIP.*local-tracker.zip/);
-    const [backup]=await Promise.all([page.waitForEvent('download'),page.locator('#confirm-submit').click()]);
-    assert.match(backup.suggestedFilename(),/^mc\.config_backup\.bluetooth\..*\.json$/);
+    if(mode==='failedBackup'){
+      await page.evaluate(()=>{window.failContacts=true;});
+      await page.locator('#confirm-submit').click();
+      const proceed=page.locator('#confirm-submit').filter({hasText:'Continue without backup'});
+      await proceed.waitFor({timeout:5000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent()+' '+await page.locator('dialog[open]').allTextContents());});
+      assert.match(await page.locator('#confirm-warning').textContent(),/No settings backup.*reinstall/);
+      assert.equal(await page.evaluate(()=>!!window.dfuRequested),false);
+      await proceed.click();
+    }else{
+      const [backup]=await Promise.all([page.waitForEvent('download'),page.locator('#confirm-submit').click()]);
+      assert.match(backup.suggestedFilename(),/^mc\.config_backup\.bluetooth\..*\.json$/);
+    }
     const select=page.locator('#question-actions button[value="continue"]');
     await select.waitFor({timeout:5000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
     assert.match(await select.textContent(),/Select T1KE_DFU/);

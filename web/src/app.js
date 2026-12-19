@@ -733,7 +733,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(currentWifiCompanionUpdate()?.url)message='Join MeshCore-OTA in Wi-Fi settings, then open the radio update page.';
   else if(!state.port&&selectedWifiCompanionItem()&&wifiCompanionReady())message='Your settings backup downloads before Wi-Fi starts.';
   else if(state.wirelessDraft?.component==='bootloader')message='Reconnect to check the bootloader version.';
-  else if(loadedBluetoothBootloader())message=$('update-firmware').disabled?'':'Your settings backup downloads before the bootloader update.';
+  else if(loadedBluetoothBootloader())message=$('update-firmware').disabled?'':'The flasher will try to back up settings before the bootloader update.';
   else if(state.wirelessDraft?.phase==='unconfirmed')message='Reconnect to check which firmware started.';
   else if(bluetoothDfuHandoff())message='Firmware prepared for Bluetooth update.';
   else if(state.wirelessDraft?.method==='bluetooth'&&state.wirelessDraft.phase==='handoff')message='';
@@ -2020,7 +2020,7 @@ async function connectBluetoothRadio({verification=false}={}){
       link.close();
       if(!includeDfu||state.port||state.generation!==generation)fail('The selected device changed. Connect again.');
       state.bluetooth=null;
-      rememberLoader('Bluetooth',reportedLoader(report));
+      rememberLoader('Bluetooth',reportedLoader(report),selected);
       $('bluetooth-status').textContent='Bluetooth DFU read complete. Disconnected from the radio.';
       if(report.info?.image||report.info?.profile){
         cacheDfuSummary(report,'Bluetooth');
@@ -2083,7 +2083,8 @@ async function captureBluetoothBackup({downloadFile=true}={}){
   let result=session.pendingBackup;
   if(!result){
     const archive=await new MeshCore(session.link).backup(progress,{appFormat:true,appChannels:session.appConfigChannels}),payload=verifyBackup(archive);
-    if(!session.link.connected||state.bluetooth!==session||payload.publicKey!==session.device.publicKey)fail('Bluetooth identity or connection changed during backup. Reconnect the intended Companion.');
+    if(!session.link.connected||state.bluetooth!==session||payload.publicKey!==session.device.publicKey)
+      throw Object.assign(new Error('Bluetooth identity or connection changed during backup. Reconnect the intended Companion.'),{code:'BACKUP_IDENTITY_CHANGED'});
     const filename=`mc.config_backup.bluetooth.${new Date().toISOString().replace(/[:.]/g,'-')}.json`;
     result={archive,filename,coverage:backupCoverage(archive),json:JSON.stringify(archive,null,2)};
   }
@@ -4902,6 +4903,42 @@ async function selectBootloaderForUpdate(info,requested){
     message=device?'That bootloader belongs to a different board.':'No bootloader selected. Check that the radio is in Bluetooth DFU mode.';
   }
 }
+const bluetoothBootloaderRisk='If the radio cannot find 40 KiB of free staging space, it may overwrite the application. Be ready to reinstall it and restore settings.';
+const bluetoothBootloaderAdvice='Keep power connected through restart. If the radio stays in DFU, reinstall the matching application before reconnecting.';
+function confirmBootloaderWithoutBackup(detail){
+  return confirm('Update bootloader without a backup?',detail,
+    'No settings backup was saved by the flasher. '+bluetoothBootloaderRisk,
+    'CONTINUE WITHOUT BACKUP',{detailLines:true});
+}
+async function backupForBluetoothBootloader(session,assertCurrent){
+  async function withoutBackup(error){
+    assertCurrent();
+    if(error.code==='BACKUP_IDENTITY_CHANGED')throw error;
+    const approved=await confirmBootloaderWithoutBackup(error.message);
+    assertCurrent();
+    return approved;
+  }
+  let backup;
+  try{backup=await captureBluetoothBackup({downloadFile:false});}
+  catch(error){return withoutBackup(error);}
+  assertCurrent();
+  if(verifyBackup(backup.archive).publicKey!==session.device.publicKey)fail('The backup belongs to a different radio.');
+  try{await downloadBluetoothSettingsBackup(backup,assertCurrent);}
+  catch(error){return withoutBackup(error);}
+  session.backup=backup;
+  session.pendingBackup=null;
+  return true;
+}
+async function transferBluetoothBootloader(device,info,packet,draft=null){
+  await withFlashProgress('OTAFIX '+info.version,'Connecting to the Bluetooth bootloader...',async recordBytes=>{
+    $('flash-progress-title').textContent='Updating bootloader';
+    $('flash-progress-warning').textContent='Keep this page open and the radio powered until it restarts.';
+    // Only a connected Companion provides the identity for a verification draft.
+    if(draft)return sendBluetoothUpdate(device,packet,draft,recordBytes);
+    await uploadSecureDfu(device,{...packet,onDiagnostic:log,onProgress:progress,onBytesConfirmed:recordBytes});
+  },{completionAdvice:bluetoothBootloaderAdvice,failureAdvice:'Check the installed version before retrying. Use USB if the radio rejects the update.'});
+  notice('Bootloader transfer complete. '+bluetoothBootloaderAdvice);
+}
 async function updateBluetoothBootloader(context,custom=null){
   const {session,board,info,assessment,secure}=context;
   if(!secure){
@@ -4930,16 +4967,11 @@ async function updateBluetoothBootloader(context,custom=null){
   }
   assertCurrent();
   if(!await confirm('Update the bootloader over Bluetooth?',
-      `${board.hardware}\n${custom?customBootloaderLabel(custom):''}OTAFIX ${assessment.installedVersion} → ${info.version}\nOnly the bootloader will be replaced. Your settings backup will download first.`,
-      'Keep the radio powered until it restarts. An interrupted installation can require hardware recovery.',
+      `${board.hardware}\n${custom?customBootloaderLabel(custom):''}OTAFIX ${assessment.installedVersion} to ${info.version}\nThe flasher will try to save a settings backup first.`,
+      bluetoothBootloaderRisk+' Keep power connected until restart. An interruption can require hardware recovery.',
       'BLUETOOTH BOOTLOADER',{detailLines:true,primaryAction:true}))return chooserCancelled;
   assertCurrent();
-  const backup=await captureBluetoothBackup({downloadFile:false});
-  assertCurrent();
-  if(verifyBackup(backup.archive).publicKey!==session.device.publicKey)fail('The backup belongs to a different radio.');
-  session.backup=backup;
-  session.pendingBackup=null;
-  await downloadBluetoothSettingsBackup(backup,assertCurrent);
+  if(!await backupForBluetoothBootloader(session,assertCurrent))return chooserCancelled;
   assertCurrent();
   progress(0,'Starting Bluetooth update mode…');
   const requested=await requestBluetoothDfu(session);
@@ -4951,16 +4983,11 @@ async function updateBluetoothBootloader(context,custom=null){
   if(state.port||state.bluetooth!==session||bootloaderItem()!==board||!sameSelection)
     fail('The radio or firmware selection changed. No bootloader was sent.');
   if(context.pkg)clearLoadedBootloader();
-  await withFlashProgress('OTAFIX '+info.version,'Connecting to the Bluetooth bootloader…',async recordBytes=>{
-    $('flash-progress-title').textContent='Updating bootloader';
-    $('flash-progress-warning').textContent='Keep this page open and the radio powered until it restarts.';
-    const draft={method:'bluetooth',component:'bootloader',publicKey:session.device.publicKey,model:session.device.model,
-      installed:assessment.installedVersion,sha256:pkg.sha256,item:{name:pkg.name,hardware:board.hardware,version:info.version}};
-    await sendBluetoothUpdate(device,packet,draft,recordBytes);
-  },{completionAdvice:'Bootloader received. Keep power connected through restart, then reconnect to check the installed version.',
-    failureAdvice:'Reconnect to the running radio to check its bootloader. Use USB if the bootloader cannot accept this update.'});
+  await transferBluetoothBootloader(device,info,packet,{
+    method:'bluetooth',component:'bootloader',publicKey:session.device.publicKey,model:session.device.model,
+    installed:assessment.installedVersion,sha256:pkg.sha256,item:{name:pkg.name,hardware:board.hardware,version:info.version},
+  });
   if(custom)$('custom-bootloader-file').value='';
-  notice('Bootloader transfer complete. Reconnect after the radio restarts to check its version.');
 }
 $('quick-bootloader-update').onclick=()=>{
   const context=quickBootloaderContext();
@@ -4997,8 +5024,8 @@ function updateArtifactRelease(){
   $('artifact-release').hidden=!version;
   $('artifact-release-version').textContent=version||'';
 }
-function rememberLoader(source,installed){
-  state.loaderDetection={source,installed,port:state.port,generation:state.generation};
+function rememberLoader(source,installed,device=null){
+  state.loaderDetection={source,installed,device,port:state.port,generation:state.generation};
 }
 function currentLoader(){
   const d=state.loaderDetection;
@@ -5021,6 +5048,8 @@ function standardBootloaderItem(){
 }
 function updateDetectedLoader(){
   const d=currentLoader(),panel=$('detected-loader'),button=$('detected-loader-action');
+  const bluetooth=$('detected-loader-bluetooth');
+  bluetooth.hidden=true;
   if(!d&&state.loaderDetection)state.loaderDetection=null;
   if(d||!panel.hidden)updateBootloaderSource();
   panel.hidden=!d;
@@ -5049,19 +5078,36 @@ function updateDetectedLoader(){
   status.textContent=title+' · Update available to '+reference+'.';
   if(!ble&&!showBootloaderTools(item))return;
   button.hidden=false;
+  bluetooth.hidden=!ble||!d.device?.gatt;
   button.textContent=ble?'Download USB bootloader ZIP':'Load bootloader update';
-  help.textContent='Confirm the physical board and back up settings first. After the USB bootloader update, reinstall the application.';
+  help.textContent=ble?'A radio in DFU cannot back up settings. Confirm the physical board and keep the matching application ready.':
+    'Confirm the physical board and back up settings first. After the USB bootloader update, reinstall the application.';
+}
+async function detectedBluetoothZip(d){
+  if(d?.source!=='Bluetooth'||!d.selection?.assessment.offerUpdate||$('detected-loader-action').hidden)fail('Detect the installed bootloader again.');
+  const info=d.selection.item.bootloaderInfo;
+  const bytes=await boundedFetch(info.url,{expectedSha256:info.sha256});
+  if(currentLoader()!==d||d.selection.item.bootloaderInfo!==info||bytes.length!==info.size)fail('Bootloader selection or ZIP changed. Detect again.');
+  return {info,bytes,name:new URL(info.url).pathname.split('/').pop()};
 }
 $('detected-loader-action').onclick=()=>operation(async()=>{
   const d=currentLoader();
   if(!d?.selection?.assessment.offerUpdate||$('detected-loader-action').hidden)fail('Detect the installed bootloader again.');
   if(d.source!=='Bluetooth')return loadBootloaderFirmware();
-  const info=d.selection.item.bootloaderInfo;
-  const bytes=await boundedFetch(info.url,{expectedSha256:info.sha256});
-  if(currentLoader()!==d||d.selection.item.bootloaderInfo!==info||bytes.length!==info.size)fail('Bootloader selection or ZIP changed. Detect again.');
-  download(new URL(info.url).pathname.split('/').pop(),bytes,'application/zip');
+  const {name,bytes}=await detectedBluetoothZip(d);
+  download(name,bytes,'application/zip');
   notice('Verified bootloader ZIP downloaded for USB DFU. No firmware was written.');
 });
+$('detected-loader-bluetooth').onclick=()=>operation(async()=>{
+  const d=currentLoader();
+  if(!d?.device?.gatt||$('detected-loader-bluetooth').hidden)fail('Detect the Bluetooth bootloader again.');
+  const {info,bytes,name}=await detectedBluetoothZip(d);
+  const packet=prepareSecureBootloader(inspectFirmware(name,bytes),info);
+  if(!await confirmBootloaderWithoutBackup(`${info.label}\nOTAFIX ${d.installed.version} to ${info.version} over Bluetooth\nThe radio is already in DFU and cannot provide a settings backup.`))return chooserCancelled;
+  if(currentLoader()!==d||d.selection.item.bootloaderInfo!==info||$('detected-loader-bluetooth').hidden)fail('The radio or bootloader changed. Detect again.');
+  state.loaderDetection=null;
+  await transferBluetoothBootloader(d.device,info,packet);
+},{resumeWorkflow:false});
 function updateBootloaderSource() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=standardBootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
   $('bootloader-source').replaceChildren(...urls.map(url=>new Option(`${info?(info.cached?'Last verified ':'')+'OTAFIX '+info.version+' · ':''}${new URL(url).pathname.split('/').pop()}`,url)));

@@ -195,12 +195,20 @@ its settings if needed.
 
 To update a standard OTAFIX 2.4.16 through 2.4.19 bootloader to 2.4.20
 over Bluetooth, open the flasher in Bluefy, connect the radio and choose
-**Update bootloader**. Confirm the backup and select the named DFU device
-when it appears. The flasher verifies the release
-ZIP, matches the installed profile and Bluetooth stack, and checks for free
-space below the settings area before sending the 40 KiB bootloader. Keep power
-connected through restart. Reconnect to verify the installed version. Use USB
-if the radio cannot confirm support or rejects the update.
+**Update bootloader**. The flasher tries to save a settings backup, then
+asks you to select the named DFU device. If the backup fails, you can cancel
+or choose **Continue without backup**.
+
+For Meshtastic or a radio already in Bluetooth DFU, use **Connect via
+Bluetooth** in DFU mode and choose **Update bootloader over Bluetooth**.
+DFU cannot read application settings. The flasher asks for confirmation
+before sending the verified 40 KiB bootloader to the same radio.
+
+The installed bootloader decides where to store the update. OTAFIX 2.4.18
+and later can overwrite the application when separate staging space is
+unavailable. Keep power connected through restart. If the radio stays in DFU,
+reinstall the matching application and check its settings. OTAFIX 2.4.16
+and 2.4.17 can reject the transfer without staging space. Use USB in that case.
 
 To install a local build, connect the running Companion and leave its matching
 application selected. Open **Advanced options & troubleshooting → Custom
@@ -211,7 +219,7 @@ checks the board and image but cannot verify who built a local file.
 - **USB** downloads a Companion backup before DFU. The ZIP includes S140.
   Reinstall the selected application, then check your settings.
 - **Bluetooth** requires an installed standard OTAFIX 2.4.16 or later and a
-  strictly newer bootloader. The flasher backs up the Companion and sends
+  strictly newer bootloader. The flasher tries to back up the Companion and sends
   only the 40 KiB bootloader. Use USB to reinstall the same version.
 - A radio already in DFU cannot provide an application backup. Keep your
   existing backup. Recovery bridges and signed-only templates have separate
@@ -833,9 +841,9 @@ selections. The usual backup, device checks and flash confirmation still apply.
    DFU mode. For Bluetooth detection, start with no USB port or image selected.
    The page shows the installed version and preselects a matching stable ZIP
    when the profile, storage and SoftDevice agree with the verified catalog.
-   An available update can be loaded for review over USB or downloaded after
-   Bluetooth detection. Installation uses USB DFU and requires confirmation.
-   Back up settings first and reinstall the application afterward.
+   After Bluetooth detection, choose **Update bootloader over Bluetooth**
+   to review the warning and install, or **Download USB bootloader ZIP** to
+   save the file for USB. Detection alone never starts a transfer.
 
    This identifies the installed loader. Check the physical board separately
    when selecting application firmware. If detection fails, select hardware
