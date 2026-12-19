@@ -112,12 +112,11 @@ export function selectMirrorSources(catalog){
       const tag='utility-'+item.version;utilityReleases.set(tag,{owner:own.owner,repository:own.repository,tag,priority:0});
     }
   }
-  // Some exact bootloader profiles share an application-picker entry.
-  // The signed install needs both verified assets for the actual profile.
+  // A connected board can select a profile with no application-picker entry.
+  // Mirror every profile ZIP and its signing template when available.
   for(const profile of catalog.bootloaderCatalog?.manifest?.profiles||[]){
-    if(!profile.files?.keyTemplate)continue;
-    for(const asset of [profile.files.zip,profile.files.keyTemplate])
-      add(reference(asset.url,'bootloader',0,asset));
+    for(const asset of [profile.files?.zip,profile.files?.keyTemplate])
+      if(asset)add(reference(asset.url,'bootloader',0,asset));
   }
   const bundle=catalog.recoveryCatalog?.bundle;if(bundle)add(reference(bundle.url,'recovery',0,bundle));
   // This exact shared set is needed by reviewed older migration archives.

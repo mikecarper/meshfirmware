@@ -83,6 +83,14 @@ test('explicit separate utility references survive without guessing a board or p
   assert.throws(()=>selectMirrorSources({items:[app,{...app,bootloaderInfo:{...app.bootloaderInfo,sha256:'c'.repeat(64)}}]}),/Conflicting catalog SHA/);
 });
 
+test('a detected OTAFIX board can download its ZIP without an application or signing template',()=>{
+  const url=releaseUrl('v0.11.0-OTAFIX2.4.20','pca10056_bootloader.zip','mikecarper','Adafruit_nRF52_Bootloader_OTAFIX');
+  const zip={url,sha256:'a'.repeat(64),size:100};
+  const profiles=[{id:'pca10056',files:{zip}}];
+  const {sources}=selectMirrorSources({items:[],bootloaderCatalog:{manifest:{profiles}}});
+  assert.deepEqual(sources.map(({kind,priority,url,sha256,size})=>({kind,priority,url,sha256,size})),[{kind:'bootloader',priority:0,...zip}]);
+});
+
 test('only exact registered official erase references qualify as pinned static-host mirror sources',()=>{
   const app=application({erase:publicEraseUtilities.map(utility=>utility.url)}),result=selectMirrorSources({items:[app]});
   const sources=result.sources.filter(source=>source.kind==='erase');assert.equal(sources.length,7);
