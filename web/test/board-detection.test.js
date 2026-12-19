@@ -154,6 +154,15 @@ for(const version of ['2.4.13','2.4.14']) test(`${version} recovery distinguishe
   assert.equal(detectRecoveryProfile({...current,profiles:reviewedProfiles}).profile,null);
   assert.equal(detectRecoveryProfile({...current,tag:'v0.11.0-OTAFIX2.4.15',installedIdentity:'X1'}).profile,null);
 });
+test('2.4.20 recovery requires all 28 profiles and leaves shared RAK USB IDs ambiguous',()=>{
+  const profiles=[...reviewedProfiles.filter(p=>p.id!=='xiao_nrf52840_ble_sense'),{id:'meshtracker_x1',installedIdentity:'X1INT_DFU'}];
+  const current={profiles,tag:'v0.11.0-OTAFIX2.4.20',usbInfo:usb(0x239a,0x0029)};
+  assert.equal(detectRecoveryProfile(current).profile,null);
+  assert.equal(detectRecoveryProfile({...current,installedIdentity:'3401A'}).profile,'wiscore_rak3401_auto');
+  assert.equal(detectRecoveryProfile({...current,installedIdentity:'4631A'}).profile,'wiscore_rak4631_auto');
+  assert.equal(detectRecoveryProfile({...current,usbInfo:usb(0x2886,0x0045)}).profile,null);
+  assert.equal(detectRecoveryProfile({...current,profiles:profiles.slice(1),installedIdentity:'3401A'}).profile,null);
+});
 test('filtered incomplete inventories, new or duplicate profiles, and unreviewed tags never make USB unique',()=>{
   const usbInfo=usb(0x2886,0x0057);
   for(const overrides of [{profiles:reviewedProfiles.filter(p=>p.id==='t1000_e')},{profiles:[...reviewedProfiles,{id:'new_board'}]},{profiles:[...reviewedProfiles.slice(1),reviewedProfiles[1]]},{tag:'v0.11.0-OTAFIX2.4.13'},{tag:''}])assert.equal(detectRecoveryProfile({...reviewed,...overrides,usbInfo}).profile,null);
