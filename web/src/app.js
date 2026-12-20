@@ -80,6 +80,7 @@ const $ = id => document.getElementById(id);
 // iPad Safari can identify itself as a Mac when it requests desktop sites.
 const appleMobile = /iPhone|iPad|iPod/i.test(`${navigator.platform} ${navigator.userAgent}`)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const androidMobile=/Android/i.test(navigator.userAgent);
 const browserPlatform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
 const usbDriverOs = appleMobile || /Android|CrOS/i.test(navigator.userAgent || '') ? ''
   : /\bWin/i.test(browserPlatform) ? 'windows'
@@ -742,6 +743,7 @@ function updateStepGuidance(buildChoiceNeeded=false){
   else if(!state.port && navigator.bluetooth?.requestDevice && selectedSecureBleItem()) message='Connect the running radio, or select its bootloader if already in DFU.';
   else if(!state.port && navigator.bluetooth?.requestDevice) message='Connect your radio to get started.';
   else if(!navigator.serial && appleMobile)message='Open this flasher in Bluefy to update over Bluetooth.';
+  else if(!navigator.serial && androidMobile)message='Open in Chrome, then tap Connect via Bluetooth.';
   else if(!state.port)message='Choose a USB port to identify your radio.';
   else if(useUsbUpdateButton())message='';
   else if(state.plan)message='Ready to review. Nothing is written until you confirm.';
@@ -923,6 +925,7 @@ function nextFlasherControl(){
     }else{
       if(bluetoothFirst()&&!$('connect-bluetooth').disabled)return 'connect-bluetooth';
       if(appleMobile&&!$('open-bluefy').hidden)return 'open-bluefy';
+      if(androidMobile&&!$('open-chrome').hidden)return 'open-chrome';
     }
     return 'select-port';
   }
@@ -1466,8 +1469,8 @@ function syncWirelessRestore(){
 }
 function bluetoothDfuInstruction({profile,deviceName}){
   return profile==='t1000_e'
-    ?`Unplug the charging cable and turn the tracker off. With the tracker off, hold its button for three seconds to start Bluetooth DFU. Then choose ${deviceName}.`
-    :`Put the radio in Bluetooth update mode, then select ${deviceName}.`;
+    ?`Use start ota secure on updated trackers. On OTAFIX 2.4.20 or earlier, unplug the charging cable and turn the tracker off, then hold its button for three seconds. Choose ${deviceName}.`
+    :`Use start ota secure on updated radios or enter Secure DFU manually, then select ${deviceName}.`;
 }
 function bluetoothDfuHandoff(item=selectedSecureBleItem()){
   if(!navigator.bluetooth?.requestDevice||state.wirelessDraft?.phase!=='handoff'||!wirelessDraftMatches('bluetooth',item))return null;
@@ -1628,12 +1631,22 @@ async function inspectBluetoothUpdate(item,device,prepared=null){
 }
 
 async function requestBluetoothDfu(session){
-  const command='start ota';
-  log('Bluetooth command sent: '+command);
-  try{
-    const reply=await new MeshCore(session.link,{timeoutMs:3500}).cli(command);
-    if(/^OK - Bluetooth DFU scheduled$/i.test(commonCliReplyState(reply,command).text))return true;
-  }catch{/* Older Companion builds may reject the local CLI command. */}
+  const core=new MeshCore(session.link,{timeoutMs:3500});
+  // The web transport needs FE59. Only retry the old spelling after an
+  // explicit rejection. A missing reply can mean the radio already reset.
+  for(const command of ['start ota secure','start ota']){
+    if(!session.link.connected)return false;
+    log('Bluetooth command sent: '+command);
+    try{
+      const reply=commonCliReplyState(await core.cli(command),command);
+      if(/^OK - (?:Secure )?Bluetooth DFU scheduled$/i.test(reply.text))return true;
+      if(reply.state!=='unsupported'&&!/^ERR: usage start ota\b/i.test(reply.text))return false;
+    }catch(error){
+      // The whole CLI opcode is absent on some older Companions.
+      if(error?.meshcoreCommand===66&&error.meshcoreResponseCode===1&&error.meshcoreErrorCode===6)break;
+      return false;
+    }
+  }
   return session.link.connected&&(await session.link.enterSecureDfu?.()||false);
 }
 
@@ -1871,7 +1884,7 @@ async function updateOverSecureBluetooth() {
   try { device = await chooseSecureDfuDevice(navigator.bluetooth, target.deviceName); }
   catch (error) {
     if (error.name !== 'NotFoundError') throw error;
-    notice(`No bootloader selected. Disconnect other apps, put the radio in Bluetooth DFU mode and choose ${target.deviceName}. A Legacy-only bootloader requires the Nordic DFU app.`);
+    notice(`No bootloader selected. Disconnect other apps, use start ota secure on supported radios and choose ${target.deviceName}. A Legacy-only bootloader requires the Nordic DFU app.`);
     return;
   }
   clearBluetoothRecovery();
@@ -1990,7 +2003,7 @@ async function connectBluetoothRadio({verification=false}={}){
   const previous=state.bluetooth;
   if(previous?.link.connected&&!verification){previous.link.close();bluetoothStatus(previous);return;}
   if(continuingDeviceFlow()||restoreWorkflowBlocked()||state.backupApplicationRequest)fail('Finish the pending USB operation before connecting a Bluetooth radio.');
-  if(!navigator.bluetooth?.requestDevice)fail('Use Bluefy on iPhone or iPad, or a browser with Web Bluetooth on your computer.');
+  if(!navigator.bluetooth?.requestDevice)fail('Use Chrome on Android, Bluefy on iPhone or iPad, or a computer with Web Bluetooth.');
   let selected;
   const includeDfu=!verification&&$('auto-detect-board').checked&&!state.port&&!state.pkg&&!state.bootloaderBackup&&!state.wirelessDraft&&!state.plan;
   try{selected=await chooseBluetoothRadio(navigator.bluetooth,{includeDfu});}
@@ -2125,7 +2138,7 @@ async function downloadDfuZip(nordic){
   const {pkg,bytes}=await verifiedApplicationDownload(item,null,()=>manualDfuItem()===item);
   const name=nordic?item.name.replace(/\.zip$/i,'-secure-dfu.zip'):'legacy_'+item.name;
   download(name,nordic?nordicReleaseZip(pkg,item.bootloaderInfo):bytes,'application/zip');
-  notice(nordic?'Open the Secure DFU ZIP in the Nordic app on standard OTAFIX 2.4.13 or later.'
+  notice(nordic?'Open the Secure DFU ZIP in the Nordic app on standard OTAFIX 2.4.13 or later. On updated radios use start ota secure.'
     :'Use the Legacy ZIP for USB serial or Legacy Bluetooth DFU.');
 }
 for(const [id,nordic] of [['download-nordic-zip',true],['download-legacy-zip',false]]){
@@ -4738,6 +4751,7 @@ function currentSelectionLink(){
 }
 function syncSelectionLink(){
   const link=currentSelectionLink();
+  if(androidMobile&&!$('open-chrome').hidden)syncChromeLink(link);
   if(link!==state.selectionLink){
     state.selectionLink=link;state.selectionCopyGeneration++;state.selectionCopyPending=null;clearTimeout(state.selectionCopyTimer);state.selectionCopyTimer=null;
     $('copy-selection-link').textContent='Copy selection link';$('selection-link-status').textContent='';$('selection-link-fallback').hidden=true;$('selection-link-text').value=link||'';
@@ -4759,6 +4773,30 @@ async function copySelectionLink(){
   finally{if(state.selectionCopyPending===generation)state.selectionCopyPending=null;syncSelectionLink();}
 }
 $('copy-selection-link').onclick=copySelectionLink;
+
+// Pass only public catalog choices to Chrome. Never forward arbitrary page
+// parameters, URL fragments, device records or a pending update.
+function syncChromeLink(selection){
+  const url=new URL(selection||'https://mikecarper.github.io/meshfirmware/');
+  url.hash='';
+  const field=$('chrome-link');
+  if(field.value===url.href)return;
+  field.value=url.href;
+  field.hidden=true;
+  $('copy-chrome').textContent='Copy link';
+  $('open-chrome').href='intent://'+url.host+url.pathname+url.search+'#Intent;scheme=https;package=com.android.chrome;end';
+}
+$('copy-chrome').onclick=async()=>{
+  const field=$('chrome-link'),link=field.value;
+  try{
+    await navigator.clipboard.writeText(link);
+    if(field.value===link)$('copy-chrome').textContent='Copied. Paste in Chrome';
+  }catch{
+    field.hidden=false;
+    field.focus();
+    field.select();
+  }
+};
 const bootloaderReinstallWarning='Over USB, this combined SoftDevice/bootloader DFU ZIP requires reinstalling the exact compatible application afterward. Settings may be lost. The flasher automatically downloads a backup when it can read the running radio.';
 const recoveryWarning='Temporary allow-all recovery bridge: choose the CURRENTLY INSTALLED bootloader profile, not the physical target board. It retains that installed identity and relaxes board/version checks. Install the normal bootloader for the actual physical board next, then its compatible application. Plan for application/settings loss; do not leave this bridge installed.';
 function selectedBootloader(pkg){const info=state.item?.bootloaderInfo;return info&&pkg.kind!=='application'&&pkg.sha256===info.sha256&&pkg.name===(info.localName||new URL(info.url).pathname.split('/').pop())?info:null;}
@@ -7673,7 +7711,6 @@ if(state.migration) notice('A partition migration is pending in this browser. Ke
 if(state.recovery)notice('nRF52 recovery is pending. Choose the same radio’s DFU port and the matching application. No further erase is needed.');
 if(state.espRecovery)notice('An interrupted ESP32 write is pending. Select its original exact image and the same radio’s waiting ROM port without resetting it.');
 $('iphone-bluetooth-help').hidden=!appleMobile;
-const androidMobile=/Android/i.test(navigator.userAgent);
 if(appleMobile||androidMobile){
   $('wifi-companion-os').textContent=appleMobile?'On iPhone or iPad, open Settings > Wi-Fi':'On Android, open Settings > Network & internet > Internet (on Samsung, Settings > Connections > Wi-Fi)';
   const guide=$('wifi-companion-os-help');
@@ -7733,7 +7770,7 @@ if ('serial' in navigator) {
 } else {
   const status=$('browser-status');
   status.textContent='Web Serial unavailable';status.href='https://github.com/mikecarper/meshfirmware';status.title='Get the Windows/Linux flasher';status.target='_blank';status.rel='noopener noreferrer';
-  if(appleMobile){
+  if(appleMobile||androidMobile){
     $('select-port').hidden=true;
     status.hidden=true;
   }
@@ -7749,6 +7786,11 @@ if ('serial' in navigator) {
     launch.hidden=false;
     $('get-bluefy').hidden=false;
     notice('After installing Bluefy, return here and tap Open in Bluefy.');
+  } else if(androidMobile){
+    $('open-chrome').hidden=false;
+    $('copy-chrome').hidden=false;
+    syncChromeLink(null);
+    notice('This browser does not support Web Bluetooth. If Chrome doesn’t open, copy the link and paste it there.');
   } else {
     notice('Use a browser with Web Serial support (typically desktop Chrome or Edge), or ',true);
     const link=document.createElement('a');

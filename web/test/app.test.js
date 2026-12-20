@@ -4531,7 +4531,36 @@ test('a stopped Bluetooth transfer keeps the error and resume instructions in th
   assert.equal(dialog.open,false);
 });
 
-test('Update Firmware downloads the backup, sends start ota, and leaves verification optional',async()=>{
+test('Bluetooth handoff requests Secure first and only retries an unsupported command',async()=>{
+  const ui=await wirelessUpdateWorkbench();
+  for(const [reply,expected,success] of [
+    ['OK - Secure Bluetooth DFU scheduled',['start ota secure'],true],
+    ['Unknown command',['start ota secure','start ota'],true],
+    ['ERR: usage start ota [ap]',['start ota secure','start ota'],true],
+    ['ERR: reboot unavailable',['start ota secure'],false],
+    ['OK - Legacy Bluetooth DFU scheduled',['start ota secure'],false],
+    [Error('timed out'),['start ota secure'],false],
+    ['disconnect',['start ota secure'],false],
+    [Object.assign(Error('unsupported CLI'),{meshcoreCommand:66,meshcoreResponseCode:1,meshcoreErrorCode:6}),
+      ['start ota secure','buttonless'],true],
+  ]){
+    const calls=[];
+    ui.context.session={link:{connected:true,async enterSecureDfu(){calls.push('buttonless');return true;}}};
+    ui.context.MeshCore=class{
+      async cli(command){
+        calls.push(command);
+        if(command==='start ota')return 'OK - Bluetooth DFU scheduled';
+        if(reply instanceof Error)throw reply;
+        if(reply==='disconnect'){ui.context.session.link.connected=false;return 'Unknown command';}
+        return reply;
+      }
+    };
+    assert.equal(await ui.evaluate('requestBluetoothDfu(session)'),success);
+    assert.deepEqual(calls,expected);
+  }
+});
+
+test('Update Firmware downloads the backup, sends start ota secure, and leaves verification optional',async()=>{
   const ui=await wirelessUpdateWorkbench();
   const publicKey='11'.repeat(32),saved=[];
   const session={device:{role:'companion',model:'Heltec T096',version:'1.17.0',publicKey},backup:null,link:{connected:true,
@@ -4542,7 +4571,7 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
     async backup(){ui.events.push('backup');return {payload:{role:'companion',publicKey,privateKey:'private-test-value'}};}
     async cli(command){
       assert.equal(ui.downloads.length,1);
-      assert.equal(command,'start ota');
+      assert.equal(command,'start ota secure');
       assert.ok(saved[0].bytes.length);
       ui.events.push(command);
       session.link.connected=false;
@@ -4559,7 +4588,7 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   };
   ui.context.savePreparedWirelessUpdate=async(record,bytes)=>{saved.push({record,bytes});return true;};
   await ui.elements.get('update-firmware').onclick();
-  assert.deepEqual(ui.events,['backup','local backup download','download','start ota']);
+  assert.deepEqual(ui.events,['backup','local backup download','download','start ota secure']);
   assert.equal(ui.downloads.length,1);
   assert.equal(JSON.parse(ui.downloads[0].json).payload.publicKey,publicKey);
   assert.equal(ui.elements.get('update-firmware').textContent,'Select T096_DFU');
@@ -4579,7 +4608,7 @@ test('Update Firmware downloads the backup, sends start ota, and leaves verifica
   const updating=ui.elements.get('update-firmware').onclick();
   assert.equal(ui.events.at(-1),'chooser');
   await updating;
-  assert.deepEqual(ui.events,['backup','local backup download','download','start ota','chooser','confirm','transfer']);
+  assert.deepEqual(ui.events,['backup','local backup download','download','start ota secure','chooser','confirm','transfer']);
   assert.equal(ui.elements.get('reconnect-wireless').hidden,false);
   assert.equal(ui.elements.get('dismiss-wireless').textContent,'Done');
   ui.elements.get('dismiss-wireless').onclick();
@@ -4691,13 +4720,13 @@ test('USB Update Firmware stages a compatible Companion, uses in-place DFU when 
 test('Bluetooth uses in-place DFU for confirmed missing slots and stops on busy, mismatched or unreadable storage',async()=>{
   for(const [storage,expected] of [
     ['ready',['probe','ota slots check','ota slots setup','ota slots','probe']],
-    ['occupied',['probe','ota slots check','start ota']],
-    ['full',['probe','ota slots check','start ota']],
-    ['unsupported',['probe','start ota']],
+    ['occupied',['probe','ota slots check','start ota secure']],
+    ['full',['probe','ota slots check','start ota secure']],
+    ['unsupported',['probe','start ota secure']],
     ['connection lost',['probe','ota slots check']],
     ['busy',['probe','ota slots check']],
     ['unavailable',['probe','ota slots check']],
-    ['protected page',['probe','start ota']],
+    ['protected page',['probe','start ota secure']],
     ['mismatch',[]],
   ]){
     const ui=await wirelessUpdateWorkbench({trial:true});
@@ -4734,7 +4763,7 @@ test('Bluetooth uses in-place DFU for confirmed missing slots and stops on busy,
     await ui.elements.get('update-firmware').onclick();
     assert.deepEqual(commands,expected,storage);
     assert.equal(ui.downloads.length,1);
-    if(expected.includes('start ota'))assert.equal(ui.evaluate('state.wirelessDfuRequested'),true);
+    if(expected.includes('start ota secure'))assert.equal(ui.evaluate('state.wirelessDfuRequested'),true);
     else assert.equal(ui.evaluate('state.wirelessDraft'),null);
     assert.ok(session.backup);
   }
@@ -4781,7 +4810,7 @@ test('an ambiguous slot probe only takes the in-place path when the live radio c
     await ui.elements.get('update-firmware').onclick();
     const expected=[0x20,'ota slots'];
     if(otaReply!==null)expected.push('ota status');
-    if(handoff)expected.push('start ota');
+    if(handoff)expected.push('start ota secure');
     assert.deepEqual(commands,expected,slotReply+' / '+otaReply);
     assert.equal(!!ui.evaluate('state.wirelessDfuRequested'),handoff);
   }
@@ -4815,7 +4844,7 @@ test('the Bluetooth update button falls back to Nordic handoff and keeps the bac
   let captures=0;
   ui.context.MeshCore=class{
     async backup(){captures++;return {payload:{role:'companion',publicKey}};}
-    async cli(command){assert.equal(command,'start ota');ui.events.push(command);return 'Unknown command';}
+    async cli(command){ui.events.push(command);return 'Unknown command';}
   };
   ui.context.verifyBackup=archive=>archive.payload;
   ui.context.choose=async()=>assert.fail('Successful backup should not prompt');
@@ -4824,10 +4853,10 @@ test('the Bluetooth update button falls back to Nordic handoff and keeps the bac
   assert.ok(retained?.json);
   assert.equal(session.pendingBackup,null);
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
-  assert.deepEqual(ui.events,['download','start ota','Nordic handoff']);
+  assert.deepEqual(ui.events,['download','start ota secure','start ota','Nordic handoff']);
   await ui.elements.get('flash-secure-bluetooth').onclick();
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json]);
-  assert.deepEqual(ui.events,['download','start ota','Nordic handoff','chooser','confirm']);
+  assert.deepEqual(ui.events,['download','start ota secure','start ota','Nordic handoff','chooser','confirm']);
   assert.equal(captures,1);assert.equal(session.backup,retained);
   await ui.elements.get('save-bluetooth-update-backup').onclick();
   assert.deepEqual(ui.downloads.map(file=>file.json),[retained.json,retained.json]);

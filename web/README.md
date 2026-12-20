@@ -154,11 +154,14 @@ For a direct Bluetooth update, open this page in **Chrome or Edge on Windows or
 macOS**, or **Bluefy on iPhone or iPad**. On iPhone or iPad, tap **Open in
 Bluefy** to open the current page in the installed app, or **Get Bluefy** to
 open its [App Store listing](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055).
-On Android, use **Chrome**. **Update Firmware** can connect to the running
+On Android, use **Chrome**. Firefox lacks Web Bluetooth. Tap **Open in Chrome**
+or copy the link into Chrome. Only public firmware selections carry over.
+**Update Firmware** can connect to the running
 Companion, suggest its matching build, download its settings backup, and
-prepare the verified firmware file. The flasher sends `start ota` to compatible
-nRF52 Companion builds, or uses the Nordic Secure Buttonless DFU service when
-available. Older builds may require manual entry into update mode. Tap **Select
+prepare the verified firmware file. The flasher tries `start ota secure` first.
+On older nRF52 Companions that reject this command, it tries `start ota`
+or Nordic Secure Buttonless DFU. For manual entry on updated radios,
+use `start ota secure` to enable Secure DFU. Tap **Select
 Bluetooth bootloader** to open the chooser.
 Choose the exact **Hardware**, **Update**, and an nRF52 application build.
 For a local build, choose **Custom firmware** as the provider, select the
@@ -234,8 +237,8 @@ downloads without connecting the radio. Both use the same verified firmware.
 
 | Flashing method | Choose |
 | --- | --- |
-| Nordic's nRF Device Firmware Update app with standard OTAFIX 2.4.13 or later | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
-| USB serial, a Legacy Bluetooth client, or a Legacy-only bootloader | **USB serial / Legacy Bluetooth ZIP** starting with `legacy_` |
+| Nordic's Android app in dual-service mode (standard OTAFIX 2.4.13–2.4.20 or `start ota secure` on updated radios) | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
+| USB serial, Legacy Bluetooth, or `start ota` on updated MeshCore with standard OTAFIX 2.4.21 or later | **USB serial / Legacy Bluetooth ZIP** starting with `legacy_` |
 
 Drop an unsigned DFU ZIP or bootloader UF2 into the [DFU ZIP converter](./convert.html).
 The page loads the board list and checks files locally without connecting

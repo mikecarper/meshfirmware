@@ -19,6 +19,9 @@
       <div class="connect-controls"><button id="start-new-radio" class="primary" type="button" aria-describedby="new-radio-hint" hidden disabled data-lock>Flash a new device</button><button id="select-port" class="primary step-button" aria-label="Connect USB radio" data-lock><span class="usb-port-choice"><span id="select-port-label" class="action-label">Connect USB radio</span><small id="selected-port" hidden></small></span><span class="action-icon" aria-hidden="true">↗</span></button><a id="browser-status" class="tag" href="#console" title="Open the serial console and operation log">Checking Web Serial…</a><button id="connect-bluetooth" class="secondary" type="button" aria-describedby="bluetooth-status" data-lock hidden>Connect via Bluetooth</button>
         <a id="open-bluefy" class="button primary" href="bluefy://open?url=https%3A%2F%2Fmikecarper.github.io%2Fmeshfirmware%2F" hidden>Open in Bluefy</a>
         <a id="get-bluefy" class="button secondary" href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055" hidden>Get Bluefy</a>
+        <a id="open-chrome" class="button primary" hidden>Open in Chrome</a>
+        <button id="copy-chrome" class="secondary" type="button" hidden>Copy link</button>
+        <input id="chrome-link" aria-label="Link to open in Chrome" readonly hidden>
       </div>
       <div id="wireless-update" class="usb-workflow-help" hidden>
         <div id="wireless-dfu-step" role="status" aria-live="polite" hidden>
@@ -337,7 +340,7 @@
                 <button id="download-nordic-zip" type="button" data-lock>Nordic app ZIP (Secure DFU)</button>
                 <button id="download-legacy-zip" type="button" class="secondary" data-lock>USB serial / Legacy Bluetooth ZIP</button>
               </div>
-              <p class="hint">Use the Nordic app ZIP with standard OTAFIX 2.4.13 or later. For older Legacy-only radios, use the Legacy ZIP even in the Nordic app. Back up your settings before flashing.</p>
+              <p class="hint">With updated MeshCore and OTAFIX 2.4.21 or later, use the Legacy ZIP for <code>start ota</code> or the Secure ZIP for <code>start ota secure</code>. On 2.4.13–2.4.20, Nordic’s Android app prefers Secure. Back up settings first.</p>
               <a id="dfu-font-license" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Read the display font license</a>
             </div>
             <div class="manual-download-actions">

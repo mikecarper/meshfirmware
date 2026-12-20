@@ -355,10 +355,14 @@ for (const [mode,title] of [
         }
         case 66: {
           const command=decoder.decode(frame.subarray(1));
-          if(command==='start ota')window.dfuRequested=true;
+          if(command==='start ota'||command==='start ota secure'){
+            window.dfuRequested=true;
+            (window.dfuCommands??=[]).push(command);
+          }
           const reply=command==='version'?`Companion ${result.activated?version:'v1.18.0.2'} (protocol 14, build 13-Nov-2026)`
             :command==='get bootloader.ver'?(selfUpdate&&!result.activated?'> v0.11.0-OTAFIX2.4.16':savedCustom?'OTAFIX2.4.15':trial||selfUpdate||currentBootloader?'OTAFIX2.4.17':'Unknown command')
-            :command==='start ota'&&(protectedPage||selfUpdate)?'OK - Bluetooth DFU scheduled'
+            :command==='start ota secure'&&selfUpdate?'OK - Secure Bluetooth DFU scheduled'
+            :command==='start ota'&&protectedPage?'OK - Bluetooth DFU scheduled'
             :command==='ota slots'&&trial?`DUALBOOT1 active=A a=${result.activated&&window.healthyTrial?imageHash.slice(0,8):'11223344'} b=${result.activated&&!window.healthyTrial?imageHash.slice(0,8):'-'}`:'Unknown command';
           send([29,...encoder.encode(reply)]);break;
         }
@@ -589,6 +593,7 @@ for (const [mode,title] of [
     await select.waitFor({timeout:5000}).catch(async err=>{throw Error(err.message+' '+await page.locator('#notice').textContent());});
     assert.match(await select.textContent(),/Select T1KE_DFU/);
     assert.equal(await page.evaluate(()=>window.dfuRequested),true);
+    assert.deepEqual(await page.evaluate(()=>window.dfuCommands),['start ota secure']);
     await select.click();
     const verifyBootloader=page.locator('#flash-progress-reconnect.next-action');
     await verifyBootloader.waitFor({timeout:8000});
@@ -656,6 +661,7 @@ for (const [mode,title] of [
   assert.equal(await page.evaluate(()=>window.dfuRequested),true);
   assert.equal(await page.evaluate(()=>window.dfuFixture.connections),0);
   if(protectedPage){
+    assert.deepEqual(await page.evaluate(()=>window.dfuCommands),['start ota secure','start ota']);
     assert.equal(await page.evaluate(()=>window.checkedProtectedPage),true);
     assert.equal(await page.locator('#wireless-dfu-step').isVisible(),false);
     assert.equal(await page.locator('#connect-bluetooth').isVisible(),false);
@@ -1237,6 +1243,45 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     assert.equal(await page.locator('#install-mode-update').isChecked(), true);
     assert.equal(await page.locator('#install-mode-install').isChecked(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    verifyTraffic();
+  }
+});
+
+test('Android offers Chrome and a clean copy link only when Web Bluetooth is unavailable', async t => {
+  const address = new URL('https://mikecarper.github.io/meshfirmware/?hardware=LilyGo+T-Echo&private=omit-me#flasher');
+  for(const bluetooth of [false,true]){
+    const {page,verifyTraffic}=await openSite(t,address);
+    await page.setViewportSize({width:375,height:740});
+    await page.addInitScript(bluetooth=>{
+      delete Navigator.prototype.serial;
+      delete Navigator.prototype.bluetooth;
+      Object.defineProperties(navigator,{
+        userAgent:{value:'Mozilla/5.0 (Android 15; Mobile) Gecko/129.0 Firefox/129.0'},
+        clipboard:{value:{writeText:async text=>{window.copied=text;}}},
+      });
+      if(bluetooth)Object.defineProperty(navigator,'bluetooth',{value:{requestDevice(){}}});
+    },bluetooth);
+    await visit(page,address);
+    assert.equal(await page.isVisible('#connect-bluetooth'),bluetooth);
+    assert.equal(await page.isVisible('#select-port'),false);
+    assert.equal(await page.isVisible('#open-chrome'),!bluetooth);
+    assert.equal(await page.isVisible('#copy-chrome'),!bluetooth);
+    if(!bluetooth){
+      assert.match(await page.textContent('#step-guidance'),/Chrome/);
+      assert.equal(await page.getAttribute('#open-chrome','aria-current'),'step');
+      const intent=await page.getAttribute('#open-chrome','href');
+      assert.match(intent,/^intent:\/\/mikecarper\.github\.io\/meshfirmware\/.*#Intent;scheme=https;package=com\.android\.chrome;end$/);
+      assert.doesNotMatch(intent,/omit-me|private/);
+      await page.click('#copy-chrome');
+      const copied=await page.evaluate(()=>window.copied);
+      assert.equal(copied,intent.split('#')[0].replace('intent:','https:'));
+      assert.equal(new URL(copied).searchParams.get('hardware'),'LilyGo T-Echo');
+      await page.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw new Error('denied');};});
+      await page.click('#copy-chrome');
+      assert.ok(await page.isVisible('#chrome-link'));
+      assert.equal(await page.inputValue('#chrome-link'),copied);
+    }
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     verifyTraffic();
   }
 });
