@@ -21,8 +21,8 @@ function nrf({kind='application',metadata=true,endf=true,marker=block(),markerAt
   return {bytes:zipSync(files),files,payload,init,manifest,offset:markerAt};
 }
 function repack(fixture,mutate){const files=checkedZip(fixture.bytes),manifest=JSON.parse(text(files['manifest.json']));mutate(files,manifest);const entry=manifest.manifest[Object.keys(manifest.manifest).find(key=>key!=='dfu_version')],payload=files[entry.bin_file],init=files[entry.dat_file],d=v(init),at=10+d.getUint16(8,true)*2,crc=crc16(payload);d.setUint16(at,crc,true);if(entry.init_packet_data?.firmware_crc16!=null)entry.init_packet_data.firmware_crc16=crc;files['manifest.json']=encode(JSON.stringify(manifest));return zipSync(files);}
-function image({marker=block(),markerOffset=64,app=true,sha=true,endf=true,chip=9,split=false,embedded=null}={}){
-  const body=new Uint8Array(224).fill(3);if(app)v(body).setUint32(0,0xabcd5432,true);if(marker)body.set(marker,markerOffset);
+function image({marker=block(),markerOffset=64,app=true,sha=true,endf=true,chip=9,split=false,embedded=null,bodySize=224}={}){
+  const body=new Uint8Array(bodySize).fill(3);if(app)v(body).setUint32(0,0xabcd5432,true);if(marker)body.set(marker,markerOffset);
   if(embedded)body.set(embedded,150);
   const segments=split?[body.subarray(0,96),body.subarray(96)]:[body];let length=24+segments.reduce((n,b)=>n+8+b.length,0),check=Math.ceil((length+1)/16)*16-1;
   let bytes=new Uint8Array(check+1+(sha?32:0)),d=v(bytes);bytes[0]=0xe9;bytes[1]=segments.length;d.setUint16(12,chip,true);bytes[23]=+sha;let at=24,checksum=0xef;
@@ -123,4 +123,99 @@ test('merged application identity mismatch, encrypted app and malformed partitio
   const encrypted=merged();v(encrypted).setUint32(0x8000+32+28,1,true);unsupported('board-merged.bin',encrypted,/Encrypted/);
   const damaged=merged();damaged[0x8000+6]^=1;unsupported('board-merged.bin',damaged,/Partition/);
   const other=merged({pad:0x10000});other.set(image({marker:null}),0x20000);unsupported('board-merged.bin',other,/Multiple populated/);
+});
+
+const localMarker=encode('MCRDEFAULTS0002\0');
+function provisionFixture(limit=0xed000){
+  return repack(nrf({marker:localMarker}),(files)=>{
+    const body=files['firmware.bin'].slice(0,-56);
+    const layout=body.subarray(-24);
+    layout.set(encode('mOTALay1'));layout[8]=1;layout[9]=0;
+    v(layout).setUint16(10,24,true);v(layout).setUint32(12,0x26000,true);
+    v(layout).setUint32(16,limit,true);v(layout).setUint32(20,limit,true);
+    files['firmware.bin']=footer(body);
+  });
+}
+test('RDF2 keeps the entire LoRa base unchanged on nRF52 and ESP32 for different regional presets',()=>{
+  for(const [name,source,start] of [['app.zip',provisionFixture(),0],['app.bin',image({marker:localMarker}),0],
+      ['merged.bin',merged({app:image({marker:localMarker}),pad:128}),0x10000]]){
+    const nrf=name.endsWith('.zip');
+    const body=nrf?inspectFirmware(name,source).payload:source.subarray(start,start?source.length-128:source.length);
+    assert.deepEqual(inspectRadioDefaults(name,source).settings,disabled);
+    for(const frequencyHz of [869525000,869618000,910525000]){
+      const preset={...defaults,frequencyHz};
+      const custom=customizeRadioDefaults(name,source,preset);
+      const app=nrf?inspectFirmware(name,custom.bytes).payload:custom.bytes.subarray(start);
+      assert.deepEqual(app.subarray(0,body.length),body);
+      assert.deepEqual(inspectRadioDefaults(name,custom.bytes).settings,preset);
+      if(nrf)assert.deepEqual(endfIdentity(app),endfIdentity(body));
+      const record=app.subarray(body.length,body.length+64);
+      assert.equal(text(record.subarray(0,4)),'RDF2');
+      assert.deepEqual(record.subarray(4,12),body.subarray(-48,-40));
+      assert.equal(v(record).getUint32(60,true),crc32(record.subarray(0,60)));
+      assert.equal(v(record).getUint32(20,true),frequencyHz);
+      const changed=customizeRadioDefaults(name,custom.bytes,{...defaults,frequencyHz:868000000});
+      if(nrf)assert.equal(inspectFirmware(name,changed.bytes).payload.length,body.length+144);
+      else assert.equal(changed.bytes.length,custom.bytes.length);
+      assert.equal(inspectRadioDefaults(name,changed.bytes).settings.frequencyHz,868000000);
+      const reset=customizeRadioDefaults(name,changed.bytes,{enabled:false});
+      assert.deepEqual(inspectRadioDefaults(name,reset.bytes).settings,disabled);
+      if(nrf)assert.deepEqual(inspectFirmware(name,reset.bytes).payload,body);
+      else assert.deepEqual(reset.bytes,source);
+    }
+  }
+});
+test('RDF2 rejects damaged records, forged wrapper identity, missing layout and insufficient headroom',()=>{
+  const app=customizeRadioDefaults('app.bin',image({marker:localMarker}),defaults).bytes;
+  app[app.length-30]^=1;unsupported('app.bin',app,/checksum/);
+  const original=customizeRadioDefaults('app.zip',provisionFixture(),defaults).bytes;
+  const forged=repack({bytes:original},files=>{files['firmware.bin'][files['firmware.bin'].length-40]^=1;});
+  unsupported('app.zip',forged,/wrapper/);
+  const damaged=repack({bytes:original},files=>{
+    const bytes=files['firmware.bin'];
+    bytes[bytes.length-144]^=1;
+    files['firmware.bin']=footer(bytes.slice(0,-56));
+  });
+  unsupported('app.zip',damaged,/wrapper/);
+  unsupported('app.zip',nrf({marker:localMarker}).bytes,/layout/);
+  unsupported('app.zip',provisionFixture(0x26250),/space/);
+  const full=image({marker:localMarker,bodySize:0x10000-144});
+  assert.equal(0x10000-full.length,8);
+  unsupported('merged.bin',merged({app:full}),/partition space/);
+});
+test('RDF2 accepts a Companion routing ID of zero with a valid body hash and rejects records from other apps',()=>{
+  const companion=image({marker:localMarker});
+  v(companion).setUint32(companion.length-36,0,true);
+  const custom=customizeRadioDefaults('app.bin',companion,defaults);
+  assert.equal(inspectRadioDefaults('app.bin',custom.bytes).version,2);
+  const input=Buffer.from(custom.bytes),reset=customizeRadioDefaults('app.bin',input,disabled);
+  assert.deepEqual(reset.bytes,companion);
+  reset.bytes[0]^=1;
+  assert.equal(input[0],companion[0]);
+  const other=image({marker:localMarker,chip:5});
+  const swapped=new Uint8Array([...other,...custom.bytes.subarray(-64)]);
+  unsupported('app.bin',swapped,/binding/);
+  companion[companion.length-48]^=1;
+  unsupported('app.bin',companion,/EndF/);
+});
+test('nRF52 preset editing preserves font notices and rejects signed DFU even without signature metadata',()=>{
+  const notice=encode('Font license\n');
+  for(const source of [nrf().bytes,provisionFixture()]){
+    const files=checkedZip(source);
+    files['FONT-LICENSE.txt']=notice;
+    const result=customizeRadioDefaults('app.zip',zipSync(files),defaults);
+    assert.deepEqual(inspectFirmware('app.zip',result.bytes).fontLicense,notice);
+    const manifest=JSON.parse(text(files['manifest.json'])).manifest;
+    delete manifest.application.init_packet_data;
+    manifest.dfu_version=0.8;
+    files['manifest.json']=encode(JSON.stringify({manifest}));
+    const init=new Uint8Array(116),payload=files['firmware.bin'];
+    init.set(files['firmware.dat'].subarray(0,12));
+    v(init).setUint32(12,2,true);v(init).setUint32(16,payload.length,true);
+    init.set(hex(hash(payload)),20);
+    files['firmware.dat']=init;
+    const signed=zipSync(files);
+    assert.equal(inspectFirmware('app.zip',signed).dfuVersion,0.8);
+    unsupported('app.zip',signed,/Signed DFU/);
+  }
 });

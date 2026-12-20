@@ -62,7 +62,7 @@ import {checkRadioClock,syncRadioClock} from '../src/radio-clock.js';
 import {hashtagChannel} from '../src/wadamesh-contacts-settings.js';
 import {gzipSync} from 'node:zlib';
 import {unzipSync,zipSync} from 'fflate';
-import {crc16} from '../src/firmware.js';
+import {checkedZip,crc16} from '../src/firmware.js';
 import {readCurrentUf2} from '../src/current-uf2.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
 import {sameDfuProfile,dfuProfileVersion} from '../src/dfu-recovery.js';
@@ -408,6 +408,38 @@ function chooseRadioDefaults(ui){
 test('editable firmware defaults are inspected without opening USB or changing the validated source',async()=>{
   const ui=await radioDefaultsWorkbench();assert.equal(ui.elements.get('radio-defaults-editor').hidden,false);assert.equal(ui.elements.get('radio-defaults-enabled').checked,false);
   assert.equal(ui.evaluate('state.radioDefaults.sourceSha256'),firmwareHash(ui.context.originalImage));assert.equal(ui.evaluate('state.pkg.sha256'),firmwareHash(ui.context.originalImage));assert.deepEqual(ui.calls,[]);assert.match(ui.elements.get('radio-defaults-status').textContent,/supports editable/);
+});
+test('older builds can use USB to keep the release bytes, then switch back to embedded defaults',async()=>{
+  const ui=await radioDefaultsWorkbench(),usb=ui.elements.get('radio-defaults-usb');
+  chooseRadioDefaults(ui);
+  assert.equal(ui.elements.get('radio-defaults-usb-option').hidden,false);
+  usb.checked=true;usb.onchange();
+  await ui.elements.get('radio-defaults-apply').onclick();
+  assert.equal(ui.evaluate('state.radioDefaults.postFlashPlan.primary.frequencyHz'),910525000);
+  assert.deepEqual(ui.evaluate('state.pkg.payload'),ui.context.originalImage);
+  assert.equal(ui.evaluate('state.radioDefaults.provenance'),null);
+  assert.equal(ui.evaluate('state.postFlashSettingsApproval'),null);
+  await ui.elements.get('radio-defaults-load').onclick();
+  assert.equal(usb.checked,true);
+  usb.checked=false;usb.onchange();
+  await ui.elements.get('radio-defaults-apply').onclick();
+  assert.equal(ui.evaluate('state.radioDefaults.postFlashPlan'),null);
+  assert.notEqual(ui.evaluate('state.pkg.sha256'),firmwareHash(ui.context.originalImage));
+  assert.deepEqual(ui.calls,[]);
+});
+test('T114 application ZIP with a font notice opens in the radio editor and keeps its notice',async()=>{
+  const ui=workbench();await Promise.resolve();
+  const files=unzipSync(legacyZip(radioDefaultsImage(),'application'));
+  files['FONT-LICENSE.txt']=new TextEncoder().encode('Font notice');
+  Object.assign(ui.context,{hash:firmwareHash,checkedZip,inspectFirmware:inspectFirmwareBytes,archive:zipSync(files)});
+  await ui.evaluate('loadFirmware("Heltec_t114_repeater.zip",archive,{name:"Heltec_t114_repeater.zip",hardware:"Heltec T114",architecture:"nrf52"})');
+  assert.equal(ui.elements.get('archive-picker').hidden,true);
+  await ui.elements.get('radio-defaults-load').onclick();
+  assert.equal(ui.evaluate('state.radioDefaults.inspection.version'),1);
+  chooseRadioDefaults(ui);await ui.elements.get('radio-defaults-apply').onclick();
+  assert.deepEqual(ui.evaluate('state.pkg.fontLicense'),files['FONT-LICENSE.txt']);
+  assert.equal(ui.evaluate('state.radioDefaults.appliedSettings.frequencyHz'),910525000);
+  assert.deepEqual(ui.calls,[]);
 });
 test('applying defaults derives a new fully checked image with separate source provenance and invalidates earlier approvals',async()=>{
   const ui=await radioDefaultsWorkbench(),source=ui.context.originalImage.slice();ui.evaluate('state.plan={sha256:state.pkg.sha256};state.backupApproved={sha256:state.pkg.sha256};');chooseRadioDefaults(ui);

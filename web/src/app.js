@@ -191,8 +191,11 @@ async function applyQueuedRadioSettings(link,device,expected,port,generation,mc,
   log(postFlashSettingsStatus());
   if($('flash-progress-dialog').open){$('flash-progress-advice').textContent=postFlashSettingsStatus();$('flash-progress-advice').hidden=false;}
 }
+function useFactoryDefaults(inspection){
+  return inspection?.supported===true&&!(inspection.version===1&&$('radio-defaults-usb').checked);
+}
 function syncRadioDefaultsControls(){
-  const draft=state.radioDefaults,locked=radioDefaultsLocked(),supported=radioSettingsAvailable(),editable=draft?.inspection?.supported===true;
+  const draft=state.radioDefaults,locked=radioDefaultsLocked(),supported=radioSettingsAvailable(),editable=useFactoryDefaults(draft?.inspection);
   $('radio-defaults').hidden=wadameshSelected();
   $('radio-defaults-load').disabled=state.busy||locked||(!state.pkg&&!$('artifact').value);
   $('radio-defaults-editor').hidden=!supported;
@@ -202,7 +205,10 @@ function syncRadioDefaultsControls(){
   for(const id of ['media-mesh-preset','media-mesh-cross',...mediaMeshFields])$(id).disabled=state.busy||locked||!supported||(mediaMeshFields.includes(id)&&$('media-mesh-preset').value!=='custom');
   $('media-mesh-cross').disabled ||= $('media-mesh-preset').value!=='custom';
   $('media-mesh-custom').hidden=$('media-mesh-preset').value!=='custom';
-  $('radio-defaults-enable-label').textContent=editable?'Customize factory defaults inside this firmware':'Set primary radio after flashing';
+  const legacy=draft?.inspection?.version===1;
+  $('radio-defaults-usb-option').hidden=!legacy||!$('radio-defaults-enabled').checked;
+  $('radio-defaults-usb').disabled=state.busy||locked||!supported||$('radio-defaults-usb-option').hidden;
+  $('radio-defaults-enable-label').textContent=legacy?'Customize primary radio settings':editable?'Customize factory radio defaults':'Set primary radio after flashing';
   $('radio-defaults-preamble-label').textContent=editable?'Preamble symbols (0 = auto)':'Preamble symbols (blank = firmware default, 0 = auto)';
   $('radio-defaults-apply').disabled ||= !draft?.dirty;
   $('radio-defaults').classList.toggle('pending',!!draft?.dirty);
@@ -215,6 +221,7 @@ function syncRadioDefaultsControls(){
 }
 function fillRadioDefaults(settings){
   $('radio-defaults-enabled').checked=settings?.enabled===true;
+  $('radio-defaults-usb').checked=!!state.radioDefaults?.postFlashPlan?.primary;
   $('radio-defaults-frequency').value=settings?.enabled?String(settings.frequencyHz/1e6):'';
   $('radio-defaults-bandwidth').value=String(settings?.enabled?settings.bandwidthHz:125000);
   $('radio-defaults-sf').value=String(settings?.enabled?settings.spreadingFactor:7);
@@ -269,7 +276,11 @@ async function inspectSelectedRadioDefaults(){
   const inspection=inspectRadioDefaults(draft.name,draft.bytes);draft.inspection=inspection;
   fillRadioDefaults(draft.appliedSettings||inspection.settings);
   if(!inspection.supported&&!draft.appliedSettings)$('radio-defaults-preamble').value='';
-  $('radio-defaults-status').textContent=inspection.supported?(draft.provenance?'Custom defaults are included. Saved settings still take precedence.':'This build supports editable factory defaults. MediaMesh settings are applied after flashing.'):radioSettingsAvailable()?'This image stays unchanged. Selected settings will be applied over USB after startup verification.':(inspection.reason||'This component cannot configure application radio settings.');
+  const status=$('radio-defaults-status');
+  if(draft.postFlashPlan?.primary)status.textContent='Primary radio settings queued for USB after startup verification.';
+  else if(!inspection.supported)status.textContent=radioSettingsAvailable()?'This image stays unchanged. Selected settings will be applied over USB after startup verification.':(inspection.reason||'This component cannot configure application radio settings.');
+  else if(draft.provenance)status.textContent='Custom defaults are included. Saved settings still take precedence.';
+  else status.textContent=inspection.version===2?'Factory presets keep the LoRa update base unchanged.':'This build supports editable factory defaults. Embedding a preset changes the LoRa update base.';
   if(radioSettingsAvailable()){
     if(!state.radioPresets){
       $('radio-preset-status').textContent='Loading community radio presets… (up to 5 seconds)';
@@ -307,7 +318,7 @@ async function applyRadioDefaults(){
   const enabled=$('radio-defaults-enabled').checked;
   const frequencyMHz=enabled?number('radio-defaults-frequency'):0,frequencyHz=Math.round(frequencyMHz*1e6);
   if(enabled&&(!Number.isFinite(frequencyMHz)||Math.abs(frequencyHz/1e6-frequencyMHz)>1e-9))fail('Frequency supports a whole number of Hz (up to six decimal places in MHz).');
-  const editable=draft.inspection.supported;
+  const editable=useFactoryDefaults(draft.inspection);
   const settings={enabled,frequencyHz,bandwidthHz:enabled?number('radio-defaults-bandwidth'):0,spreadingFactor:enabled?number('radio-defaults-sf'):0,codingRate:enabled?number('radio-defaults-cr'):0,preambleSymbols:enabled?(!editable&&$('radio-defaults-preamble').value.trim()===''?null:number('radio-defaults-preamble')):0,txPowerDbm:enabled&&$('radio-defaults-power').value.trim()!==''?number('radio-defaults-power'):null};
   const preset=$('media-mesh-preset').value,cross=$('media-mesh-cross').value;
   const mediaMesh=preset==='custom'?{preset,cross,frequencyHz:Math.round(number('media-mesh-frequency')*1e6),bandwidthHz:number('media-mesh-bandwidth'),spreadingFactor:number('media-mesh-sf'),codingRate:number('media-mesh-cr'),mode:$('media-mesh-mode').value,preambleSymbols:number('media-mesh-preamble')}:{preset,cross};
@@ -4572,7 +4583,8 @@ async function loadFirmware(name, bytes, item = null,{allowModeSync=true}={}) {
   $('image-name').textContent = 'No image loaded'; $('image-kind').textContent = '—'; $('image-size').textContent = '—'; $('image-sha').textContent = ''; $('expert-fields').hidden = true;
   if (/\.zip$/i.test(name)) {
     const entries = checkedZip(bytes,{maxEntries:8192,maxExpanded:512<<20,directoryOnly:true});
-    if (!entries.some(e=>e.name==='manifest.json') || entries.length!==3) {
+    const dfuInventory=entries.length===3||(entries.length===4&&entries.some(e=>e.name==='FONT-LICENSE.txt'));
+    if (!entries.some(e=>e.name==='manifest.json') || !dfuInventory) {
       const candidates=entries.filter(e=>/\.(?:bin|zip|uf2)$/i.test(e.name) && e.length>0 && e.length<(32<<20));
       if (!candidates.length) fail('No firmware images in this release archive.');
       state.archive=bytes;state.archiveContext={...(item?{hardware:item.hardware,erase:item.erase||[],bootloader:item.bootloader||[]}:{}),allowModeSync:syncCustomMode}; $('archive-entry').replaceChildren(...candidates.map(e=>new Option(e.name,e.name))); $('archive-picker').hidden=false;
@@ -5428,6 +5440,7 @@ $('show-older-builds').onchange=()=>operation(async()=>{
 $('artifact').onchange = () => operation(async()=>{await clearFirmwareSelection({catalogChange:true});updateDownload();updateFirmwareSelectionSummary();controls();});
 $('radio-defaults-load').onclick=()=>operation(inspectSelectedRadioDefaults);
 $('radio-defaults-apply').onclick=()=>operation(applyRadioDefaults);
+$('radio-defaults-usb').onchange=editRadioDefaults;
 $('radio-preset').onchange=chooseRadioPreset;
 $('radio-defaults-download').onclick=()=>operation(async()=>{const draft=state.radioDefaults;if(!draft?.provenance||!draft.customizedBytes||draft.dirty||hash(draft.customizedBytes)!==state.pkg?.sha256)fail('Apply valid defaults before saving the customized firmware.');download('custom-defaults-'+draft.name,draft.customizedBytes);notice('Customized firmware download started. This does not flash the radio.');});
 for(const id of ['radio-defaults-enabled',...radioDefaultsFields,'media-mesh-preset','media-mesh-cross',...mediaMeshFields]){const edited=()=>{if(id==='media-mesh-preset')selectMediaMesh('media-mesh-preset','media-mesh-cross');if(radioDefaultsFields.includes(id))$('radio-preset').value='custom';editRadioDefaults();};$(id).onchange=edited;$(id).oninput=edited;}

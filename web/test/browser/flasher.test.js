@@ -151,6 +151,39 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
+test('radio presets keep the LoRa base intact in a downloaded V2 application ZIP', {timeout:20000}, async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  const payload=Buffer.alloc(1024),tail=payload.length-56;
+  payload.write('MCRDEFAULTS0002',128);
+  payload.write('mOTALay1',tail-24);
+  payload.set([1,16,24,0],tail-16);
+  payload.writeUInt32LE(0x26000,tail-12);
+  payload.writeUInt32LE(0xed000,tail-8);
+  payload.writeUInt32LE(0xed000,tail-4);
+  payload.write('EndF',tail);payload.writeUInt32LE(tail,tail+4);
+  createHash('sha256').update(payload.subarray(0,tail)).digest().copy(payload,tail+8,0,8);
+  payload.writeUInt32LE(0x01130001,tail+16);payload.write('Heltec_t114',tail+24);
+  await visit(page);
+  await page.locator('#firmware-choices > summary').click();
+  await page.locator('#provider').selectOption('Custom');
+  await page.locator('#firmware-file').setInputFiles({
+    name:'preset.zip',mimeType:'application/zip',buffer:Buffer.from(legacyZip(payload,'application'))
+  });
+  await page.locator('#advanced-options > summary').click();
+  await page.locator('#radio-defaults > summary').click();
+  await page.locator('#radio-defaults-load').click();
+  await page.locator('#radio-defaults-enabled').check();
+  assert.ok(await page.locator('#radio-defaults-usb-option').isHidden());
+  await page.locator('#radio-defaults-frequency').fill('869.525');
+  await page.locator('#radio-defaults-apply').click();
+  const {bytes,name}=await downloadFrom(page,'#radio-defaults-download');
+  const result=Buffer.from(nrfPackage(name,bytes).payload);
+  assert.deepEqual(result.subarray(0,payload.length),payload);
+  assert.equal(result.subarray(payload.length,payload.length+4).toString(),'RDF2');
+  assert.equal(result.readUInt32LE(payload.length+20),869525000);
+  verifyTraffic();
+});
+
 // Check the viewport before a Playwright click can scroll the button itself.
 async function expectActionNearTop(page,id){
   await page.waitForFunction(id=>{

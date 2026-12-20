@@ -566,9 +566,19 @@ command or require a separate compilation for each settings combination.
 
 These are **factory defaults**, used on a fresh install or factory reset.
 Normal updates keep existing saved settings when using the embedded block.
+On builds marked `MCRDEFAULTS0002`, the browser adds an installer record
+after the ordinary application. The device saves the primary preset locally
+for firmware factory resets. This keeps the LoRa update base identical across
+presets on the same build. A full flash erase or filesystem format removes
+the saved preset. On earlier `MCRDEFAULTS0001` builds, embedding a preset
+changes the application hash and requires a matching update base. To keep
+the original firmware on these builds, select **Apply over USB after flashing**
+when choosing your preset.
+
 If the application image cannot be edited, the same controls queue the selected
 primary-radio settings for USB application after flashing instead. This
-explicit post-flash choice replaces those saved radio values, not every setting.
+explicit post-flash choice replaces only those saved radio values.
+USB-only changes, including MediaMesh, are cleared by a firmware factory reset.
 Values must match the radio and
 region; firmware validates the tuple against its radio capabilities. A blank
 TX power uses the compiled power default for embedded factory settings and

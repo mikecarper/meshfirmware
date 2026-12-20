@@ -360,6 +360,7 @@
             <p id="radio-preset-location" class="hint" role="status" aria-live="polite">The flasher uses approximate IP location to suggest presets when this control comes into view.</p>
             <p id="radio-preset-status" class="hint" role="status" aria-live="polite">Community presets from api.meshcore.nz, or enter custom values.</p>
             <label><input id="radio-defaults-enabled" type="checkbox" autocomplete="off" data-lock> <span id="radio-defaults-enable-label">Customize primary radio settings</span></label>
+            <label id="radio-defaults-usb-option" hidden><input id="radio-defaults-usb" type="checkbox" autocomplete="off" data-lock> Apply over USB after flashing to keep the LoRa update base unchanged</label>
             <div class="radio-defaults-fields">
               <div><label for="radio-defaults-frequency">Frequency (MHz)</label><input id="radio-defaults-frequency" type="number" min="150" max="2500" step="0.000001" placeholder="For example 910.525" data-lock></div>
               <div><label for="radio-defaults-bandwidth">Bandwidth (kHz)</label><select id="radio-defaults-bandwidth" data-lock><option value="7800">7.8</option><option value="10400">10.4</option><option value="15600">15.6</option><option value="20800">20.8</option><option value="31250">31.25</option><option value="41700">41.7</option><option value="62500">62.5</option><option value="125000" selected>125</option><option value="250000">250</option><option value="500000">500</option></select></div>
