@@ -34,6 +34,8 @@ test('other exact USB groups include factory/current source aliases and exclude 
     ['239a:00da', ['Elecrow ThinkNode M1', 'Elecrow ThinkNode M3', 'Elecrow ThinkNode M6', 'LilyGo T-Echo Lite', 'LilyGo T-Echo Card', 'LilyGo T-Impulse Plus nRF52840']],
     ['2886:0044', ['Seeed Studio Xiao nRF52 WIO', 'Ikoka Handheld nRF E22 30 dBm', 'Ikoka Nano', 'Ikoka Stick', 'SolarXiao', 'Seeed Studio SenseCAP Solar']],
     ['2886:0045', ['Seeed Studio Xiao nRF52 WIO']],
+    ['2886:0064', ['Seeed Studio Xiao nRF52 WIO', 'Ikoka Handheld nRF E22 30 dBm', 'Ikoka Nano', 'Ikoka Stick', 'SolarXiao']],
+    ['2886:0065', ['Seeed Studio Xiao nRF52 WIO', 'Ikoka Handheld nRF E22 30 dBm', 'Ikoka Nano', 'Ikoka Stick', 'SolarXiao']],
     ['2886:0057', ['Seeed Studio SenseCAP T1000-E', 'Seeed SenseCAP MeshTracker X1']],
     ['2886:1667', ['Seeed Studio Wio Tracker L1 Pro', 'Seeed Studio Wio Tracker L1 E-Ink', 'Seeed WioTracker L1 1W']],
     ['4251:8695', ['UnitEng Nano G2 Ultra']],

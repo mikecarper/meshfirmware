@@ -25,6 +25,9 @@ const usbCandidates = new Map([
   ['239a:00da', {hardware: ['Elecrow ThinkNode M1', 'Elecrow ThinkNode M3', 'Elecrow ThinkNode M6', 'LilyGo T-Echo Lite', 'LilyGo T-Echo Card', 'LilyGo T-Impulse Plus nRF52840'], profiles: ['thinknode_m1', 'thinknode_m3', 'thinknode_m6', 'pca10056', 'lilygo_techo_lite', 'lilygo_techo_card', 'lilygo_t_impulse_plus']}],
   ['2886:0044', {hardware: [...xiaoHardware, 'Seeed Studio SenseCAP Solar'], profiles: ['xiao_nrf52840_ble', 'sensecap_solar_p1']}],
   ['2886:0045', {hardware: ['Seeed Studio Xiao nRF52 WIO'], profiles: ['xiao_nrf52840_ble_sense']}],
+  // Factory Plus IDs identify the module, not the carrier or radio variant.
+  ['2886:0064', {hardware: xiaoHardware, profiles: ['xiao_nrf52840_ble']}],
+  ['2886:0065', {hardware: xiaoHardware, profiles: ['xiao_nrf52840_ble']}],
   ['2886:0057', {hardware: ['Seeed Studio SenseCAP T1000-E', 'Seeed SenseCAP MeshTracker X1'], profiles: ['t1000_e', 'meshtracker_x1']}],
   ['2886:1667', {hardware: ['Seeed Studio Wio Tracker L1 Pro', 'Seeed Studio Wio Tracker L1 E-Ink', 'Seeed WioTracker L1 1W'], profiles: ['wio_tracker_l1']}],
   ['4251:8695', {hardware: ['UnitEng Nano G2 Ultra'], profiles: ['nano_g2_ultra']}],
