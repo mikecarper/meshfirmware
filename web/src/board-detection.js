@@ -130,7 +130,7 @@ const recoveryUsb2412=new Map([
   ['239a:00da',['lilygo_techo_lite','pca10056','thinknode_m1','thinknode_m3','thinknode_m6']],
 ]);
 const recoveryUsbWithX1=new Map([...recoveryUsb2412,['2886:0057',['t1000_e','meshtracker_x1']]]);
-// The 2.4.20 archive has one shared XIAO profile and no separate Sense bridge.
+// The 2.4.20 and 2.4.21 archives have one shared XIAO profile and no separate Sense bridge.
 const recoveryUsb2420=new Map(recoveryUsbWithX1);
 recoveryUsb2420.delete('2886:0045');
 // The OTAFIX manifest stores the board's UF2 VID/PID as one word.
@@ -144,6 +144,7 @@ const recoveryUsb=new Map([
   ['v0.11.0-OTAFIX2.4.13',recoveryUsbWithX1],
   ['v0.11.0-OTAFIX2.4.14',recoveryUsbWithX1],
   ['v0.11.0-OTAFIX2.4.20',recoveryUsb2420],
+  ['v0.11.0-OTAFIX2.4.21',recoveryUsb2420],
 ]);
 const recoveryVolumes=new Map([
   ['GAT562BOOT',['gat562']],['MESHPOCKET',['heltec_mesh_pocket']],['HT-n5262G',['heltec_t096']],

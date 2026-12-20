@@ -13,7 +13,7 @@ import {espSlotChoices} from './esp-slots.js';
 import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions, isPreviewVersion, latestStableFirmwareVersion } from './catalog.js';
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
-import { chooseSecureDfuDevice, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from './secure-ble-dfu.js';
+import { chooseSecureDfuDevice, chooseDfuModeDevice, requestDfuMode, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from './secure-ble-dfu.js';
 import { nordicApplicationZip, nordicReleaseZip, prepareCustomBootloader, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget, resolveDfuProfile } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
@@ -630,6 +630,8 @@ function revealPanel(id) {
 }
 function openLinkedPanel() {
   const id=window.location?.hash?.slice(1);
+  // Leave visibility to the browser capability and connection checks.
+  if(id==='bluetooth-dfu-modes')$('bluetooth-dfu-modes').open=true;
   // Only known tool links are expanded; arbitrary fragments are not selectors.
   if(['firmware-choices','backups','console','capabilities','advanced-options','esp32-boot-loop','reader-books','pet-tracking','check-uf2'].includes(id))revealPanel(id);
 }
@@ -1552,6 +1554,7 @@ function updateBluetoothControls(){
   const bluetoothHandoff=!state.port&&state.wirelessDraft?.method==='bluetooth'&&
     ((!!bluetoothDfuHandoff()&&!state.wirelessDraft.interrupted)||(!connected&&canVerifyWireless()));
   $('connect-bluetooth').hidden=!navigator.bluetooth?.requestDevice||bluetoothHandoff;
+  $('bluetooth-dfu-modes').hidden=!navigator.bluetooth?.requestDevice||!!state.port||connected||locked;
   $('connect-bluetooth').disabled ||= locked&&!connected;
   $('connect-bluetooth').textContent=connected?'Disconnect Bluetooth':'Connect via Bluetooth';
   $('bluetooth-hardware').hidden=!board?.hardware||$('hardware').value===board.hardware||!Array.from($('hardware').options).some(option=>option.value===board.hardware);
@@ -1895,7 +1898,7 @@ async function updateOverSecureBluetooth() {
   try { device = await chooseSecureDfuDevice(navigator.bluetooth, target.deviceName); }
   catch (error) {
     if (error.name !== 'NotFoundError') throw error;
-    notice(`No bootloader selected. Disconnect other apps, use start ota secure on supported radios and choose ${target.deviceName}. A Legacy-only bootloader requires the Nordic DFU app.`);
+    notice(`No bootloader selected. Disconnect other apps and choose ${target.deviceName}. If already in Legacy DFU, use Request Secure DFU under Switch Bluetooth DFU mode. On a running radio, try start ota secure.`);
     return;
   }
   clearBluetoothRecovery();
@@ -3298,6 +3301,27 @@ function showBluetoothBootOptions(device, info) {
       }
     }, {scrollNextStep:false, resumeWorkflow:false});
   }
+}
+
+for (const mode of ['secure','legacy']) {
+  $('request-'+mode+'-dfu').onclick=()=>operation(async()=>{
+    const result=$('dfu-mode-status');
+    const label=mode==='secure'?'Secure DFU':'Legacy DFU';
+    let device;
+    result.textContent='Choose the Bluetooth bootloader.';
+    try {
+      device=await chooseDfuModeDevice();
+      clearBluetoothRecovery();
+      result.textContent='Checking '+(device.name||'the bootloader')+'...';
+      const changed=await requestDfuMode(device,mode);
+      const next=mode==='secure'?'Select the bootloader again in the flasher.':'Select the bootloader in the Nordic app.';
+      result.textContent=(changed?label+' request accepted. Wait for the radio to reappear. ':label+' is already available. ')+next;
+    } catch(error) {
+      result.textContent=!device&&error?.name==='NotFoundError'
+        ?'No bootloader selected. Disconnect other apps and try again.'
+        :error?.message||'Could not confirm the mode change. Reconnect and check the radio.';
+    }
+  },{scrollNextStep:false,resumeWorkflow:false});
 }
 
 $('read-dfu-diagnostics').onclick=()=>operation(async()=>{

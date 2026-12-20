@@ -859,6 +859,46 @@ for (const [mode,title] of [
   verifyTraffic(local?['07'+'00'.repeat(15),'18'.repeat(16)]:[]);
 });
 
+test('switch Bluetooth DFU either way before choosing firmware', {timeout:15000}, async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  await page.addInitScript(()=>{
+    const device=new EventTarget(), control=new EventTarget();
+    let dual=false, next=null, cancel=true;
+    window.modeWrites=[];
+    control.startNotifications=async()=>{};
+    control.writeValueWithResponse=async bytes=>{
+      window.modeWrites.push([...bytes]);
+      next=bytes[1]===0xab;
+      control.value=new DataView(Uint8Array.of(0x10,0xd7,1).buffer);
+      control.dispatchEvent(new Event('characteristicvaluechanged'));
+    };
+    device.gatt={
+      async connect(){this.connected=true;return this;},
+      async getPrimaryService(uuid){
+        if(uuid.startsWith('00001530'))return {getCharacteristic:async()=>control};
+        if(dual)return {};
+        throw new DOMException('Absent','NotFoundError');
+      },
+      disconnect(){this.connected=false;dual=next??dual;next=null;},
+    };
+    Object.defineProperty(navigator,'bluetooth',{value:{async requestDevice(){
+      if(cancel){cancel=false;return null;}
+      return device;
+    }}});
+  });
+  await visit(page,new URL('#bluetooth-dfu-modes',site));
+  assert.equal(await page.locator('#bluetooth-dfu-modes').evaluate(details=>details.open),true);
+  for(const [mode,message] of [
+    ['secure',/No bootloader selected/],['secure',/Secure DFU request accepted/],
+    ['secure',/Secure DFU is already available/],['legacy',/Legacy DFU request accepted.*Nordic app/],
+  ]){
+    await page.locator('#request-'+mode+'-dfu').click();
+    await page.locator('#dfu-mode-status').filter({hasText:message}).waitFor({timeout:3000});
+  }
+  assert.deepEqual(await page.evaluate(()=>window.modeWrites),[[0xd7,0xab],[0xd7,0x72]]);
+  verifyTraffic();
+});
+
 test('closing the Bluetooth picker explains how to retry without showing a raw Bluefy error', {timeout:10000}, async t=>{
   const {page,verifyTraffic}=await openSite(t);
   await page.addInitScript(()=>{

@@ -124,6 +124,16 @@
         <p id="bluetooth-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
         <div class="inline-actions"><button id="bluetooth-hardware" class="secondary" type="button" data-lock hidden>Use detected hardware</button></div>
       </div>
+      <details id="bluetooth-dfu-modes" hidden>
+        <summary>Switch Bluetooth DFU mode</summary>
+        <p>Already in Bluetooth DFU? Disconnect other apps, then choose your bootloader. Use Secure for this flasher or a Nordic Secure ZIP. Use Legacy for an original Legacy ZIP in the Nordic app.</p>
+        <div class="inline-actions">
+          <button id="request-secure-dfu" type="button" class="secondary" data-lock>Request Secure DFU</button>
+          <button id="request-legacy-dfu" type="button" class="secondary" data-lock>Request Legacy DFU</button>
+        </div>
+        <p class="hint">Requires OTAFIX 2.4.21 or later. Applies to one session. No firmware is installed and signing requirements stay the same.</p>
+        <p id="dfu-mode-status" role="status" aria-live="polite"></p>
+      </details>
       <details id="iphone-bluetooth-help" hidden>
         <summary>How to flash over Bluetooth</summary>
         <fieldset>
@@ -136,7 +146,7 @@
             <li>Check the proposed version and tap <strong>Update firmware</strong>. The flasher downloads your settings backup and requests update mode.</li>
             <li>If prompted, select the named Bluetooth bootloader. Keep Bluefy open until the transfer finishes.</li>
           </ol>
-          <p>For a Legacy-only bootloader, use the board's original Legacy application ZIP with Nordic's <a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">nRF Device Firmware Update</a> app. Disconnect the flasher from the radio first.</p>
+          <p>In Legacy mode, try <strong>Request Secure DFU</strong> under <strong>Switch Bluetooth DFU mode</strong>. If unavailable, use the board's original Legacy application ZIP with Nordic's <a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">nRF Device Firmware Update</a> app. Disconnect the flasher from the radio first.</p>
         </fieldset>
       </details>
       <p id="new-radio-hint" class="hint" hidden>Flash another device, or optionally verify the previous radio’s startup.</p>

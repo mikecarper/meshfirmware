@@ -154,9 +154,9 @@ for(const version of ['2.4.13','2.4.14']) test(`${version} recovery distinguishe
   assert.equal(detectRecoveryProfile({...current,profiles:reviewedProfiles}).profile,null);
   assert.equal(detectRecoveryProfile({...current,tag:'v0.11.0-OTAFIX2.4.15',installedIdentity:'X1'}).profile,null);
 });
-test('2.4.20 recovery requires all 28 profiles and leaves shared RAK USB IDs ambiguous',()=>{
+for(const version of ['2.4.20','2.4.21']) test(version+' recovery requires all 28 profiles and leaves shared RAK USB IDs ambiguous',()=>{
   const profiles=[...reviewedProfiles.filter(p=>p.id!=='xiao_nrf52840_ble_sense'),{id:'meshtracker_x1',installedIdentity:'X1INT_DFU'}];
-  const current={profiles,tag:'v0.11.0-OTAFIX2.4.20',usbInfo:usb(0x239a,0x0029)};
+  const current={profiles,tag:'v0.11.0-OTAFIX'+version,usbInfo:usb(0x239a,0x0029)};
   assert.equal(detectRecoveryProfile(current).profile,null);
   assert.equal(detectRecoveryProfile({...current,installedIdentity:'3401A'}).profile,'wiscore_rak3401_auto');
   assert.equal(detectRecoveryProfile({...current,installedIdentity:'4631A'}).profile,'wiscore_rak4631_auto');

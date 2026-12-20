@@ -3,6 +3,9 @@ import { claimGatt, releaseGatt } from './radio-bluetooth.js';
 import { diagnosticText, lastFailure, recoveryInfo, dfuProfile, dfuProfileVersion, dfuImage, sameDfuProfile } from './dfu-recovery.js';
 
 const serviceUuid = '0000fe59-0000-1000-8000-00805f9b34fb';
+const legacyServiceUuid = '00001530-1212-efde-1523-785feabcd123';
+const legacyControlUuid = '00001531-1212-efde-1523-785feabcd123';
+const otafixMode = 0xd7;
 const controlUuid = '8ec90001-f315-4f60-9fb8-838830daea50';
 const packetUuid = '8ec90002-f315-4f60-9fb8-838830daea50';
 const create = 1, setPrn = 2, checksum = 3, execute = 4, select = 6;
@@ -17,17 +20,25 @@ const fastPacketError = cause => Object.assign(
   new Error('This Bluetooth connection needs smaller firmware packets.', { cause }), { code: fastPacketCode },
 );
 
-export async function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth, expectedName) {
+export function chooseSecureDfuDevice(bluetooth = globalThis.navigator?.bluetooth, expectedName) {
+  // Some scan responses supply the expected board name before the service list.
+  // open() always verifies the live Secure DFU service before sending commands.
+  const filters = [{ services: [serviceUuid] }];
+  if (expectedName) filters.push({ name: expectedName });
+  return chooseDfuDevice(bluetooth, { filters });
+}
+
+export function chooseDfuModeDevice(bluetooth = globalThis.navigator?.bluetooth) {
+  // Both OTAFIX modes advertise Legacy. Ask for FE59 access to check the live mode.
+  return chooseDfuDevice(bluetooth, { filters: [{ services: [legacyServiceUuid] }], optionalServices: [serviceUuid] });
+}
+
+async function chooseDfuDevice(bluetooth, options) {
   if (!bluetooth?.requestDevice) throw new Error('Open the flasher in Chrome or Edge on Windows or macOS, or in Bluefy on iPhone.');
   // Bluefy can dismiss a picker with numeric code 2 or no device. Normalize
   // only chooser outcomes here so later GATT errors still reach the caller.
   try {
-    // The scan response can supply the DFU name before the service list.
-    // Match only the expected board name as an alternative. open() always
-    // verifies the live Secure DFU service before sending any commands.
-    const filters = [{ services: [serviceUuid] }];
-    if (expectedName) filters.push({ name: expectedName });
-    const selected = await bluetooth.requestDevice({ filters });
+    const selected = await bluetooth.requestDevice(options);
     if (selected) return selected;
   } catch (error) {
     if (!['NotFoundError','AbortError'].includes(error?.name) && String(error?.message ?? error).trim() !== '2') throw error;
@@ -54,6 +65,12 @@ class SecureDfuLink {
     };
     this.onNotify = event => {
       const value = event.target.value;
+      if (this.pending?.op === otafixMode) {
+        if (value?.byteLength !== 3 || value.getUint8(0) !== 0x10 || value.getUint8(1) !== otafixMode) {
+          return this.fail(new Error('Unexpected Bluetooth DFU mode response.'));
+        }
+        return this.pending.resolve(value.getUint8(2));
+      }
       if (!value || value.byteLength < 3 || value.getUint8(0) !== 0x60) return this.fail(new Error('Malformed Bluetooth DFU response.'));
       const op = value.getUint8(1), status = value.getUint8(2);
       // Older OTAFIX versions respond with Nordic's OP_CODE_NOT_SUPPORTED.
@@ -117,11 +134,11 @@ class SecureDfuLink {
     }
   }
 
-  async open({ diagnosticsOnly = false, discoveredService } = {}) {
+  async connect(alreadyConnected = false) {
     claimGatt(this);
     this.device.addEventListener('gattserverdisconnected', this.onDisconnect);
-    if (diagnosticsOnly && discoveredService) return this.openControl(discoveredService,true);
-    const server = await this.bounded(async () => {
+    if (alreadyConnected) return;
+    return this.bounded(async () => {
       const connected = await this.device.gatt.connect();
       if (this.closed) {
         releaseGatt(this, connected);
@@ -129,24 +146,33 @@ class SecureDfuLink {
       }
       return connected;
     });
-    let service;
+  }
+
+  async secureService(server) {
     try {
-      service = await this.bounded(() => server.getPrimaryService(serviceUuid));
+      return await this.bounded(() => server.getPrimaryService(serviceUuid));
     } catch (error) {
       if (error?.name !== 'NotFoundError') throw error;
-      throw new Error('Secure DFU service not found. Wait for the bootloader and select it again. For Legacy DFU, use the Nordic DFU app.', { cause: error });
+      return null;
     }
+  }
+
+  async open({ diagnosticsOnly = false, discoveredService } = {}) {
+    const existing = diagnosticsOnly && discoveredService;
+    const server = await this.connect(!!existing);
+    const service = existing || await this.secureService(server);
+    if (!service) throw new Error('Secure DFU service not found. Use Request Secure DFU under Switch Bluetooth DFU mode. For Legacy DFU, use the Nordic DFU app.');
     return this.openControl(service,diagnosticsOnly);
   }
 
-  async openControl(service,diagnosticsOnly) {
-    this.control = await this.bounded(() => service.getCharacteristic(controlUuid));
+  async openControl(service,diagnosticsOnly,uuid = controlUuid) {
+    this.control = await this.bounded(() => service.getCharacteristic(uuid));
     this.writeControl = (this.control.writeValueWithResponse || this.control.writeValue)?.bind(this.control);
     if (!diagnosticsOnly) {
       this.packet = await this.bounded(() => service.getCharacteristic(packetUuid));
       this.writePacket = (this.packet.writeValueWithoutResponse || this.packet.writeValue)?.bind(this.packet);
     }
-    if (!this.writeControl || (!diagnosticsOnly && !this.writePacket)) throw new Error('The browser cannot write to this Secure DFU service.');
+    if (!this.writeControl || (!diagnosticsOnly && !this.writePacket)) throw new Error('The browser cannot write to this Bluetooth DFU service.');
     this.control.addEventListener('characteristicvaluechanged', this.onNotify);
     await this.bounded(() => this.control.startNotifications());
     // Retry only after the full DFU channel was established.
@@ -254,6 +280,26 @@ class SecureDfuLink {
     this.device.removeEventListener('gattserverdisconnected', this.onDisconnect);
     this.control?.removeEventListener('characteristicvaluechanged', this.onNotify);
     releaseGatt(this);
+  }
+}
+
+// Only the Legacy control point is common to both modes. No DFU object or
+// packet is sent. The bootloader consumes the request when close() disconnects.
+export async function requestDfuMode(device, mode) {
+  if (mode !== 'secure' && mode !== 'legacy') throw new Error('Unknown Bluetooth DFU mode.');
+  const link = new SecureDfuLink(device);
+  try {
+    const server = await link.connect();
+    const legacy = await link.bounded(() => server.getPrimaryService(legacyServiceUuid));
+    const secure = await link.secureService(server);
+    if (!!secure === (mode === 'secure')) return false;
+    await link.openControl(legacy, true, legacyControlUuid);
+    const status = await link.request([otafixMode, mode === 'secure' ? 0xab : 0x72], 3, {waitMs: 6000});
+    if (status === 3) throw new Error(`This bootloader cannot switch modes over Bluetooth. Update OTAFIX or run "start ota ${mode}" from a supported MeshCore radio.`);
+    if (status !== 1) throw new Error('The bootloader declined the mode change. Finish any active transfer first.');
+    return true;
+  } finally {
+    link.close();
   }
 }
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32 } from '../src/firmware.js';
-import { chooseSecureDfuDevice, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from '../src/secure-ble-dfu.js';
+import { chooseSecureDfuDevice, chooseDfuModeDevice, requestDfuMode, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from '../src/secure-ble-dfu.js';
 
 const command = Uint8Array.from({ length: 75 }, (_, n) => n + 1);
 const image = Uint8Array.from({ length: 1300 }, (_, n) => (n * 31) & 255);
@@ -269,6 +269,74 @@ test('chooser filters on Secure DFU and leaves the radio untouched', async () =>
   const denied=new DOMException('Bluetooth permission denied','NotAllowedError');
   await assert.rejects(chooseSecureDfuDevice({requestDevice:async()=>{throw denied;}}),error=>error===denied);
   await assert.rejects(chooseSecureDfuDevice({requestDevice:async()=>{throw new DOMException('Cancelled','AbortError');}}),{name:'NotFoundError'});
+});
+
+const legacyService = '00001530-1212-efde-1523-785feabcd123';
+const legacyControl = '00001531-1212-efde-1523-785feabcd123';
+
+function modeRadio(dual, reply = [0x10,0xd7,1]) {
+  const radio = new Radio();
+  radio.gatt.getPrimaryService = async uuid => {
+    if (uuid === service) {
+      if (dual instanceof Error) throw dual;
+      if (!dual) throw new DOMException('Absent', 'NotFoundError');
+      return {};
+    }
+    assert.equal(uuid, legacyService);
+    return {getCharacteristic: async id => {
+      assert.equal(id, legacyControl);
+      return radio.control;
+    }};
+  };
+  radio.request = bytes => {
+    assert.ok(radio.listening);
+    radio.operations.push([...bytes]);
+    if (!reply) return radio.gatt.disconnect();
+    radio.control.value = new DataView(Uint8Array.from(reply).buffer);
+    radio.control.dispatchEvent(new Event('characteristicvaluechanged'));
+  };
+  return radio;
+}
+
+test('mode picker finds Legacy-only radios and requests FE59 access for live discovery', async () => {
+  const radio = modeRadio(false);
+  assert.equal(await chooseDfuModeDevice({requestDevice: async options => {
+    assert.deepEqual(options, {filters:[{services:[legacyService]}], optionalServices:[service]});
+    return radio;
+  }}), radio);
+  await assert.rejects(chooseDfuModeDevice({requestDevice:async()=>null}), {name:'NotFoundError'});
+});
+
+test('each mode uses one Legacy control request, skips the current mode and never sends firmware', async () => {
+  for (const dual of [false,true]) {
+    const radio = modeRadio(dual);
+    assert.equal(await requestDfuMode(radio, dual?'secure':'legacy'), false);
+    assert.deepEqual(radio.operations, []);
+    assert.equal(radio.gatt.connected, false);
+    assert.equal(await requestDfuMode(radio, dual?'legacy':'secure'), true);
+    assert.deepEqual(radio.operations, [[0xd7,dual?0x72:0xab]]);
+    assert.deepEqual(radio.packetWrites, []);
+    assert.equal(radio.gatt.connected, false);
+  }
+  const denied = modeRadio(new DOMException('Denied','SecurityError'));
+  await assert.rejects(requestDfuMode(denied,'secure'), {name:'SecurityError'});
+  await assert.rejects(requestDfuMode(denied,'invalid'), /Unknown/);
+  assert.deepEqual(denied.operations, []);
+});
+
+test('a mode change needs an exact positive reply, including on old or busy radios', async () => {
+  for (const [reply,error] of [
+    [[0x10,0xd7,3],/cannot switch.*start ota secure/], [[0x10,0xd7,6],/active transfer/],
+    [[0x60,0xd7,1],/Unexpected/], [[0x10,0x07,1],/Unexpected/],
+    [[0x10,0xd7],/Unexpected/], [[0x10,0xd7,1,0],/Unexpected/], [null,/disconnected/],
+  ]) {
+    const radio = modeRadio(false,reply);
+    await assert.rejects(requestDfuMode(radio,'secure'),error);
+    assert.equal(radio.gatt.connected, false);
+    assert.equal(radio.operations.length, 1);
+    assert.deepEqual(radio.packetWrites, []);
+  }
+  await assert.rejects(requestDfuMode(modeRadio(true,[0x10,0xd7,3]),'legacy'),/cannot switch.*start ota legacy/);
 });
 
 test('a scan missing the service can match the exact DFU name, then must pass live service discovery', async () => {

@@ -4,7 +4,7 @@ import {assessBootloaderVersion} from './bootloader-version.js';
 import {profileId, resolveDfuProfile} from './secure-ble-package.js';
 import {dfuProfileVersion} from './dfu-recovery.js';
 
-// Reviewed normal-release INFO_UF2 identities (2.4.15 through 2.4.20) and the
+// Reviewed normal-release INFO_UF2 identities (2.4.15 through 2.4.21) and the
 // storage byte reported by 2.4.16 D4. An ID here identifies a loader only.
 // Never promote it to an application board or use carrier count to break ties.
 const identities = [
@@ -53,7 +53,7 @@ export function reportedLoader(report, usb = null) {
 }
 
 // Both INFO_UF2 formats must refer to the same reviewed stable releases.
-const fileVersions = new Map([15, 16, 17, 18, 19, 20].flatMap(patch => {
+const fileVersions = new Map([15, 16, 17, 18, 19, 20, 21].flatMap(patch => {
   const version = '2.4.' + patch;
   const hex = patch.toString(16).toUpperCase().padStart(2, '0');
   return [['v0.11.0-OTAFIX' + version, version], ['BL_0x0204' + hex + 'FF', version]];
