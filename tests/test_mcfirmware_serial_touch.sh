@@ -8,7 +8,7 @@ script="$repo_root/mcfirmware.sh"
 extract_function() {
 	awk -v signature="$1() {" '$0 == signature { capture=1 } capture { print } capture && $0 == "}" { exit }' "$script"
 }
-for name in no_sudo_mode trigger_nrf52_1200_touch describe_nrf52_dfu_package wait_for_selected_nrf52_port \
+for name in no_sudo_mode trigger_nrf52_1200_touch describe_nrf52_dfu_package meshcore_embedded_bootloader_notice wait_for_selected_nrf52_port \
 	run_nrf52_dfu_package_buttonless; do
 	definition="$(extract_function "$name")"
 	[[ "$definition" == "$name() {"* ]]
@@ -27,6 +27,23 @@ preferred_flash_serial_port() { printf '%s\n' "$1"; }
 nrf52_serial_port_access() { return 0; }
 nrf52_selected_by_id_path() { printf '%s\n' "$link"; }
 resolve_meshcore_serial_touch_tool() { printf '%s\n' "$repo_root/tools/meshcore_serial_touch.py"; }
+python3 - "$tmp_dir/app.zip" <<'PY'
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    app = {"bin_file": "firmware.bin", "dat_file": "firmware.dat"}
+    archive.writestr("manifest.json", json.dumps({"manifest": {"application": app}}))
+    archive.writestr("firmware.bin", b"application")
+    archive.writestr("firmware.dat", b"data")
+PY
+description="$(describe_nrf52_dfu_package "$tmp_dir/app.zip")"
+[[ "$description" == *"writes only the application"* && "$description" != *"no bootloader"* ]]
+notice="$(meshcore_embedded_bootloader_notice solarxiao_30S_repeater-with-bootloader-2.4.13-full-ota-v1.19.0.1.zip)"
+[[ "$notice" == *"OTAFIX 2.4.13"* && "$notice" == *"90 seconds"* ]]
+[[ "$notice" == *"get bootloader.ver"* && "$notice" == *"ota bootloader embedded status"* ]]
+[[ -z "$(meshcore_embedded_bootloader_notice solarxiao_30S_repeater-full-ota-v1.19.0.1.zip)" ]]
+[[ -z "$(meshcore_embedded_bootloader_notice /tmp/test-with-bootloader-2.4.13-dir/ordinary.zip)" ]]
+echo 'PASS: serial transfer and subsequent embedded bootloader installation are distinct'
+
 pipx() {
 	printf '%s\n' "$*" >> "$log"
 	python3 - "$snapshot" "$mode" <<'PY'

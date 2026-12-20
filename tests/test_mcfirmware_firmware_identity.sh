@@ -86,6 +86,32 @@ pick_matching_device "usb-Station_G2x" devices
 [[ "$MATCH" == "UnitEng Station G2" && "$MATCH_IDX" -eq 6 ]]
 echo "PASS: Station G2 fallback follows its current menu position"
 
+radio_devices=(
+	"GAT-IoT GAT562 30s"
+	"LilyGo T-Impulse Plus nRF52840"
+	"Seeed Studio Xiao nRF52 WIO"
+)
+usb_xiao="usb-Seeed_XIAO_nRF52840_61234-if00"
+for identity in "$usb_xiao" "XIAO Plus nRF52840" "SolarXiao+ 30S $usb_xiao" "30S" "Plus"; do
+	if pick_matching_device "$identity" radio_devices; then
+		echo "FAIL: '$identity' incorrectly selected $MATCH" >&2
+		exit 1
+	fi
+	[[ -z "$MATCH" && "$MATCH_IDX" -eq -1 ]]
+done
+radio_devices+=("SolarXiao")
+for identity in "SolarXiao+ 30S $usb_xiao" "SolarXiao 30S" "solarxiao_33S_repeater"; do
+	pick_matching_device "$identity" radio_devices
+	[[ "$MATCH" == "SolarXiao" && "$MATCH_IDX" -eq 4 ]]
+done
+for identity in "T-Impulse Plus" "usb-LilyGo_T_Impulse_Plus_nRF52840_123-if00"; do
+	pick_matching_device "$identity" radio_devices
+	[[ "$MATCH" == "LilyGo T-Impulse Plus nRF52840" && "$MATCH_IDX" -eq 2 ]]
+done
+pick_matching_device "GAT562 30S" radio_devices
+[[ "$MATCH" == "GAT-IoT GAT562 30s" ]]
+echo "PASS: XIAO, T-Impulse and GAT562 need distinct model evidence"
+
 # These names previously selected an earlier generic menu entry because the
 # matcher returned on its first one-word tail match. Exact names must always
 # select themselves regardless of menu order.

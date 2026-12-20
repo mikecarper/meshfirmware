@@ -30,6 +30,17 @@ from a complete `INFO_UF2.TXT` identity and the selected firmware catalog.
 Check the physical board. Shared, unknown and conflicting identities require
 manual selection. Firmware selection hints never authorize a bootloader write.
 
+For **SolarXiao**, choose **Keymind Cascade** and then **SolarXiao**. Confirm
+the 30S or 33S variant on the hardware. Linux can use the running firmware's
+board name or a verified MeshCore record in `CURRENT.UF2`. Several boards
+share the USB name `XIAO nRF52840`.
+
+For MeshCore `-with-bootloader-` builds, serial DFU writes the application.
+Keep the radio powered and idle for at least 90 seconds after startup.
+MeshCore checks whether it can install the bundled bootloader. Run
+`get bootloader.ver` to see the installed version and
+`ota bootloader embedded status` to check the installer.
+
 ## Update an nRF52 bootloader
 
 Back up settings first. Choose **2. Update bootloader** and keep the radio

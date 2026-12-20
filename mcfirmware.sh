@@ -2427,7 +2427,7 @@ describe_nrf52_dfu_package() {
 import json, sys
 r = json.loads(sys.argv[1])
 if r.get("application_only") is True:
-    print("Application-only DFU package: no bootloader or SoftDevice image is included.")
+    print("Serial DFU writes only the application. MeshCore handles any embedded bootloader after startup.")
 else:
     print("DFU package components: " + ", ".join(r["components"]) + ".")
 ' "$output"
@@ -3707,6 +3707,10 @@ contains_word() {
 
 is_good_tail() {
   local t="$1"
+  # A chip, product suffix or radio module alone can match unrelated boards.
+  case "$t" in
+    nrf52|nrf52832|nrf52833|nrf52840|plus|30s|33s) return 1 ;;
+  esac
   # reject empty, short (<3), all digits/underscores, or mostly numeric like "1_6"
   [[ -n "$t" ]] || return 1
   (( ${#t} >= 3 )) || return 1
@@ -4129,8 +4133,8 @@ pick_matching_device() {
 		core="$base"
 		core=$( printf '%s' "$core" | sed -E "s/\b($VENDORLIST)\b_?//g; s/__+/_/g; s/^_+//; s/_+$//")
 		core=$( printf '%s' "$core" | sed -E "s/(^|_)($RADIOLIST)(_|$)/\1\3/g" )
-		core=$( printf '%s' "$core" | sed -E 's/__+/_/g; s/^_+//; s/_+$//' ) # tidy underscores
-		#echo "$core"
+		# Keep "T-Impulse Plus" as a model, without matching every nRF52840.
+		core=$( printf '%s' "$core" | sed -E 's/__+/_/g; s/^_+//; s/_+$//; s/_nrf52(832|833|840)?$//' )
 
 		[[ -z "$core" ]] && core="$base"
 
@@ -8513,6 +8517,47 @@ fast_detect_esp32_meshcore_identity() {
 }
 
 
+solarxiao_from_current_uf2() {
+	# Several carriers share the XIAO USB identity. Release builds can omit
+	# .pio paths, but retain a MeshCore EndF record for the installed app.
+	python3 -I - "$1" <<'PY'
+import hashlib, re, struct, sys
+
+with open(sys.argv[1], "rb") as f:
+    data = f.read(2 * 1024 * 1024 + 1)
+if not data or len(data) % 512:
+    sys.exit(1)
+start = struct.unpack_from("<I", data, 12)[0]
+family = struct.unpack_from("<I", data, 28)[0]
+if start not in (0x1000, 0x27000) or family not in (0x28860044, 0xADA52840):
+    sys.exit(1)
+app = bytearray()
+blocks = len(data) // 512
+for i in range(blocks):
+    address = start + i * 256
+    header = struct.unpack_from("<8I", data, 512 * i)
+    if (header != (0x0A324655, 0x9E5D5157, 0x2000, address, 256, i, blocks, family)
+            or struct.unpack_from("<I", data, 512 * i + 508)[0] != 0x0AB16F30):
+        sys.exit(1)
+    if 0x27000 <= address < 0xF4000:
+        app.extend(data[512 * i + 32:512 * i + 288])
+
+# A previous installation can leave old strings beyond the active image.
+for match in re.finditer(rb"EndF", app):
+    pos = match.start()
+    if not pos or pos + 56 > len(app):
+        continue
+    size, digest, version, target, model = struct.unpack_from("<I8sII32s", app, pos + 4)
+    model = model.rstrip(b"\0")
+    if (size == pos and version and target
+            and model in (b"solarxiao_30S", b"solarxiao_33S", b"solarxiao_400M33S")
+            and hashlib.sha256(app[:pos]).digest()[:8] == digest):
+        print(model.decode("ascii"))
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 nrf52_device_from_uf2_volume() {
 	local mount=$1 image="$1/CURRENT.UF2" info="$1/INFO_UF2.TXT"
 	local identity source vid='' pid=''
@@ -8521,6 +8566,10 @@ nrf52_device_from_uf2_volume() {
 		return 1
 	fi
 	if [[ -s "$image" ]]; then
+		if identity="$(solarxiao_from_current_uf2 "$image" 2>/dev/null)"; then
+			printf '%s\n' "$identity"
+			return 0
+		fi
 		if identity="$(detect_device_from_fw "$image")" && [[ -n "$identity" && "$identity" != unknown ]]; then
 			printf '%s\n' "$identity"
 			return 0
@@ -8783,6 +8832,13 @@ detect_device_from_fw() {
   v="$(LC_ALL=C grep -aom1 -P '\.pio/libdeps/\K[^/\n]{1,100}' "$f" 2>/dev/null || true)"
   [[ -z "$v" ]] && v="$(extract_name_from_firmware "$f")"
   printf '%s\n' "${v:-unknown}"
+}
+
+meshcore_embedded_bootloader_notice() {
+	local name="${1##*/}"
+	[[ "$name" =~ -with-bootloader-([0-9]+(\.[0-9]+){1,3})(-|\.zip$) ]] || return 0
+	echo "This build is labeled for embedded OTAFIX ${BASH_REMATCH[1]}. Keep the radio powered and idle for at least 90 seconds after startup."
+	echo "MeshCore checks compatibility before installing. Verify with 'get bootloader.ver' and 'ota bootloader embedded status'."
 }
 
 meshcore_bluetooth_usb_notice() {
@@ -9197,6 +9253,7 @@ else
 		! run_radio_cli verify-app --serial "$NRF52_RUNTIME_SERIAL"; then
 		echo "Application startup has not been verified; confirm the selected radio returns normally."
 	fi
+	meshcore_embedded_bootloader_notice "$DOWNLOADED_FILE"
 	meshcore_bluetooth_usb_notice "$DEVICE" "${ROLE:-}" "$DOWNLOADED_FILE"
 fi
 

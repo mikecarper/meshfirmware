@@ -17,7 +17,7 @@ extract_function() {
 
 for function_name in normalize_usb_serial_identity nrf52_usb_path_stem \
 	usb_block_device_identity_rank usb_block_device_matches_identity \
-	scan_and_maybe_mount nrf52_device_from_uf2_volume detect_device_from_fw \
+	scan_and_maybe_mount solarxiao_from_current_uf2 nrf52_device_from_uf2_volume detect_device_from_fw \
 	extract_name_from_firmware; do
 	definition="$(extract_function "$function_name")"
 	[[ "$definition" == "${function_name}() {"* ]] || {
@@ -117,6 +117,25 @@ printf '.pio/libdeps/RAK_4631_companion_radio_full/source.cpp\0' >"$tower_mount/
 [[ "$(volume_hint)" == RAK_4631_companion_radio_full ]]
 : >"$tower_mount/CURRENT.UF2"
 echo "PASS: empty metadata offers manual selection and historical firmware readback still identifies a board"
+
+# Split the EndF record across two UF2 blocks and retain a stale model string.
+python3 - "$tower_mount/CURRENT.UF2" <<'PY'
+import hashlib, struct, sys
+body = b"solarxiao_33S".ljust(244, b"\0")
+endf = struct.pack("<4sI8sII32s", b"EndF", len(body), hashlib.sha256(body).digest()[:8],
+                   0x01130001, 0xb38ebf22, b"solarxiao_30S")
+image = (body + endf).ljust(512, b"\xff")
+with open(sys.argv[1], "wb") as f:
+    for i in range(2):
+        f.write(struct.pack("<8I256s220xI", 0x0A324655, 0x9E5D5157, 0x2000,
+                            0x27000 + 256*i, 256, i, 2, 0x28860044,
+                            image[i*256:(i+1)*256], 0x0AB16F30))
+PY
+[[ "$(volume_hint)" == solarxiao_30S ]]
+printf 'x' | dd of="$tower_mount/CURRENT.UF2" bs=1 seek=32 conv=notrunc status=none
+expect_manual
+: >"$tower_mount/CURRENT.UF2"
+echo "PASS: only an intact SolarXiao application identity can distinguish the shared XIAO module"
 
 write_info 0.11.0 RAK4631 4631A
 run_radio_cli() {
