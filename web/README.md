@@ -225,13 +225,30 @@ checks the board and image but cannot verify who built a local file.
   existing backup. Recovery bridges and signed-only templates have separate
   controls in Advanced options.
 
-For the Nordic app workflow, connect the running nRF52 Companion, select its
-Bluetooth or Full Companion build under **Update**, and click **Download
-Bluetooth update ZIP**. The flasher checks the file against the release or
-mirror digest. Disconnect the radio in the flasher, then open the ZIP in
-Nordic's **nRF Device Firmware Update** app and select the same radio. The
-Companion must expose Legacy DFU and have a compatible bootloader. Chrome and
-Edge block websites from accessing the Legacy DFU service.
+### Download an nRF52 application ZIP
+
+Under **Choose firmware manually**, select the exact board, role and build.
+Open **Advanced options & troubleshooting** and then **Manual downloads**.
+Supported MeshCore and Keymind Cascade builds offer two
+downloads without connecting the radio. Both use the same verified firmware.
+
+| Flashing method | Choose |
+| --- | --- |
+| Nordic's nRF Device Firmware Update app with standard OTAFIX 2.4.13 or later | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
+| USB serial, a Legacy Bluetooth client, or a Legacy-only bootloader | **USB serial / Legacy Bluetooth ZIP** starting with `legacy_` |
+
+Keep the ZIP intact. Standard OTAFIX accepts either format without a signing
+key on its matching service. If Nordic reports `INVALID OBJECT` on standard
+OTAFIX, check that you chose the Nordic app ZIP. For USB drag-and-drop, use
+the board's UF2.
+
+T114 builds with the MeshFontProduction9 font include `FONT-LICENSE.txt`
+in both packages. You can also [read the display font license](https://github.com/mikecarper/MeshCore/blob/d63a64a0e78b73d9cebd18dea7265203cf554960/licenses/MeshNotoCondensed-OFL.txt).
+
+With a running Companion connected over Bluetooth, **Download Bluetooth
+update ZIP** uses its reported bootloader version to select the format.
+Disconnect the flasher before opening the ZIP in the Nordic app. Back up
+your settings before flashing.
 
 For supported ESP32 radios running Keymind Full Companion, connect over USB
 or Bluetooth and select the matching build under **Update**. On iPhone and

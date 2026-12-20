@@ -99,7 +99,7 @@ export function checkedZip(bytes, { maxEntries = 256, maxExpanded = 64 << 20, di
 
 export function nrfPackage(name, bytes) {
   if (bytes.length > 4 << 20) fail('Legacy DFU ZIP exceeds 4 MiB.');
-  const files = checkedZip(bytes, { maxEntries: 3, maxExpanded: 2 << 20 });
+  const files = checkedZip(bytes, { maxEntries: 4, maxExpanded: 2 << 20 });
   if (!files['manifest.json'] || files['manifest.json'].length > 65536) fail('DFU manifest missing or too large.');
   const manifest = JSON.parse(text(files['manifest.json'])).manifest;
   const kinds = { application: 4, bootloader: 2, softdevice_bootloader: 3, softdevice: 1 };
@@ -107,6 +107,15 @@ export function nrfPackage(name, bytes) {
   const keys = Object.keys(manifest).filter(k => k !== 'dfu_version');
   if (keys.length !== 1 || !Object.hasOwn(kinds,keys[0])) fail('DFU must contain exactly one application, bootloader, or combined component.');
   const kind = keys[0], entry = manifest[kind];
+  // MeshCore adds the font notice to ST7789 application ZIPs. Keep it
+  // separate so the DFU manifest can never select it as firmware or init.
+  const fontLicense = files['FONT-LICENSE.txt'];
+  if (fontLicense) {
+    if (kind !== 'application' || !fontLicense.length || fontLicense.length > 16384 ||
+        fontLicense.includes(0)) fail('Invalid DFU font notice.');
+    new TextDecoder('utf-8', {fatal:true}).decode(fontLicense);
+    delete files['FONT-LICENSE.txt'];
+  }
   if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.bin_file!=='string' || typeof entry.dat_file!=='string' || entry.bin_file === entry.dat_file || [entry.bin_file,entry.dat_file].includes('manifest.json') || !Object.hasOwn(files,entry.bin_file) || !Object.hasOwn(files,entry.dat_file) || Object.keys(files).length !== 3) fail('Invalid DFU inventory.');
   const payload = files[entry.bin_file], init = files[entry.dat_file];
   if (!payload?.length || payload.length > 900 * 1024 || payload.length % 4 || !init || init.length < 12) fail('Invalid DFU payload or DAT length/alignment.');
@@ -132,6 +141,7 @@ export function nrfPackage(name, bytes) {
   }
   const eraseEvidence = nrfEraseIntent(name,payloadHash,[entry.bin_file,entry.dat_file]), erase = !!eraseEvidence;
   const pkg={ name, architecture: 'nrf52', kind, mode: kinds[kind], dfuVersion, payload, init, sdSize, blSize, appSize, sha256: hash(bytes), payloadHash, initHash: hash(init), erase, eraseEvidence, boardIdentity:payloadBoardIdentity(payload),firmwareIdentity:endfIdentity(payload),destructive: kind !== 'application' || erase, warnings: [...(erase?['This is an erase/wipe application. Its application-type DFU manifest does NOT make it a non-destructive update. It erases stored identity/settings and must be followed by the intended firmware.']:[]),...(kind!=='application'?['This replaces the bootloader and/or SoftDevice. A wrong target can invalidate the application or require physical SWD recovery; a logical backup cannot recover the bootloader.']:[]),'Browser APIs cannot prove physical identity across a DFU reconnect. Explicitly select the same device.', 'DFU completion does not verify application startup.'] };
+  if (fontLicense) pkg.fontLicense=fontLicense;
   pkg.metadataHash=nrfMetadataHash(pkg); return pkg;
 }
 

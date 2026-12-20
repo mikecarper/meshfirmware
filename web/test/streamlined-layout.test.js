@@ -143,13 +143,16 @@ test('manual file downloads stay in Advanced',()=>{
   const advanced=get('advanced-options'),browse=get('firmware-files'),download=get('download-selected-build'),manual=get('manual-downloads');
   const row=browse.parent;assert.ok(hasClass(row,'manual-download-actions'));assert.equal(download.parent,row);assert.ok(inside(row,advanced));
   assert.equal(manual.tag,'details');assert.ok(!has(manual,'open'));assert.deepEqual(closedAncestors(browse),[manual,advanced]);
-  assert.match(html.slice(manual.start).split('</summary>')[0],/Manual downloads — optional/);
+  assert.match(html.slice(manual.start).split('</summary>')[0],/Manual downloads \(optional\)/);
+  const nordic=get('download-nordic-zip'),legacy=get('download-legacy-zip');
+  assert.ok(inside(nordic,manual)&&inside(legacy,manual)&&nordic.start<legacy.start);
+  assert.ok(has(get('dfu-downloads'),'hidden'));
   const copy=html.slice(manual.start).split('</p>')[0];assert.match(copy,/Not needed to flash on this page/);assert.match(copy,/keep it zipped/);assert.match(copy,/Do not drag folders onto the radio/);
   assert.ok(browse.start>get('artifact-choice-hint').start&&browse.start<get('prepare').start,'File links should follow the selector before numbered preparation');
   assert.equal(browse.tag,'a');assert.equal(download.tag,'a');assert.ok(!has(browse,'hidden'));assert.ok(has(download,'hidden'),'No exact file can be downloaded before one is selected');assert.ok(!has(download,'href'));
   const destination=new URL(browse.attrs.href);assert.equal(destination.href,'https://mikecarper.github.io/MeshCore/firmware_picker/#firmware-picker-1-results');assert.equal(destination.search,'','The initial public link must not contain device data');
   for(const link of [browse,download]){assert.equal(link.attrs.target,'_blank');assert.deepEqual(link.attrs.rel.split(/\s+/).sort(),['noopener','noreferrer']);assert.ok(hasClass(link,'text-link'));assert.ok(!hasClass(link,'step-button'));assert.ok(!has(link,'data-lock'),'Public browsing must not be gated by USB access');assert.ok(!link.children.some(node=>hasClass(node,'action-number')));}
-  assert.match(html.slice(browse.start).split('</a>')[0],/>Firmware files ↗$/);assert.match(html.slice(download.start).split('</a>')[0],/>Download selected build ↗$/);
+  assert.match(html.slice(browse.start).split('</a>')[0],/>Firmware files &#8599;$/);assert.match(html.slice(download.start).split('</a>')[0],/>Download selected build &#8599;$/);
   assert.ok(inside(get('download-firmware'),get('image-details')),'The existing fallback download must remain in image details');
 });
 

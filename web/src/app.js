@@ -14,7 +14,7 @@ import { getCatalog, catalogProvider, catalogItemKey, httpsUrl, compareVersions,
 import { MeshCore, backupCommonCli, verifyBackup, sealBackup, parseBackup, enterCompanionBinary, detectMeshCore, detectMeshCoreCompanion, backupSummary, cleanCliReply, companionBackupProof } from './meshcore.js';
 import { chooseBluetoothRadio, RadioBluetoothLink } from './radio-bluetooth.js';
 import { chooseSecureDfuDevice, readDfuRecovery, bootBluetoothApplication, uploadSecureDfu } from './secure-ble-dfu.js';
-import { nordicApplicationZip, prepareCustomBootloader, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget, resolveDfuProfile } from './secure-ble-package.js';
+import { nordicApplicationZip, nordicReleaseZip, prepareCustomBootloader, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget, resolveDfuProfile } from './secure-ble-package.js';
 import { detectMeshtasticBluetooth } from './meshtastic.js';
 import { chooseRippleUsbDevice, captureRippleUsb } from './ripple-usb.js';
 import { ripplePayload, addRippleSdFiles, rippleSavedFilesZip, restoreRippleIdentity, wadameshIdentityImport } from './ripple-backup.js';
@@ -1548,7 +1548,7 @@ function updateBluetoothControls(){
   $('download-bluetooth-update').disabled ||= !item||!!loadedBluetoothBootloader();
   $('bluetooth-update-status').textContent=nrfCompanion
     ?(item?'Use Update over Bluetooth with a Secure DFU bootloader, or download the ZIP for the Nordic DFU app.':'Choose a Bluetooth or Full Companion build under Update.')
-    :'Connect a supported nRF52 Companion over Bluetooth to download its update ZIP.';
+    :'Use Manual downloads to choose a ZIP, or connect a running nRF52 Companion to identify its bootloader.';
   const wireless = selectedSecureBleItem();
   $('secure-bluetooth-update').hidden = !navigator.bluetooth?.requestDevice || !wireless ||
     (!!state.wirelessDraft&&!bluetoothDfuHandoff(wireless)&&!canResumeBluetooth(wireless));
@@ -2100,18 +2100,42 @@ async function captureBluetoothBackup({downloadFile=true}={}){
 $('connect-bluetooth').onclick=()=>operation(connectBluetoothRadio);
 $('backup-bluetooth').onclick=()=>operation(captureBluetoothBackup);
 
+async function verifiedApplicationDownload(item,device,isCurrent){
+  let proof;
+  notice('Downloading and checking the selected firmware...');
+  const bytes=await boundedFetch(item.url,{expectedSha256:item.sha256||'',onVerified:result=>{proof=result.sha256;}});
+  if(!isCurrent())fail('The radio or firmware changed during the download.');
+  if(!proof||hash(bytes)!==proof)fail('This release has no verified download available for DFU.');
+  const pkg=inspectFirmware(item.name,bytes);
+  if(pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.erase||pkg.destructive)fail('DFU downloads require an application-only nRF52 ZIP.');
+  const check=assessFirmwareBoard({pkg,hardware:item.hardware,device,items:state.items});
+  if(check.status==='mismatch')fail(check.reason);
+  return {pkg,bytes};
+}
+
+function manualDfuItem(){
+  const index=$('artifact').value;
+  const item=/^(0|[1-9]\d*)$/.test(index)?state.items[Number(index)]:null;
+  return item?.architecture==='nrf52'&&['Keymind Cascade','MeshCore'].includes(item.provider)&&
+    matchesCatalogInstallMode(item,'update')&&secureBleTarget(item.bootloaderInfo)?item:null;
+}
+async function downloadDfuZip(nordic){
+  const item=manualDfuItem();
+  if(!item)fail('Choose the exact nRF52 application build first.');
+  const {pkg,bytes}=await verifiedApplicationDownload(item,null,()=>manualDfuItem()===item);
+  const name=nordic?item.name.replace(/\.zip$/i,'-secure-dfu.zip'):'legacy_'+item.name;
+  download(name,nordic?nordicReleaseZip(pkg,item.bootloaderInfo):bytes,'application/zip');
+  notice(nordic?'Open the Secure DFU ZIP in the Nordic app on standard OTAFIX 2.4.13 or later.'
+    :'Use the Legacy ZIP for USB serial or Legacy Bluetooth DFU.');
+}
+for(const [id,nordic] of [['download-nordic-zip',true],['download-legacy-zip',false]]){
+  $(id).onclick=()=>operation(()=>downloadDfuZip(nordic),{scrollNextStep:false,resumeWorkflow:false});
+}
+
 async function downloadBluetoothUpdate(){
   const item=bluetoothUpdateItem(),session=state.bluetooth;
   if(!item)fail('Connect the intended nRF52 Companion and choose its exact Bluetooth-capable Update build.');
-  let proof;
-  notice('Downloading and checking the selected Companion firmware…');
-  const bytes=await boundedFetch(item.url,{expectedSha256:item.sha256||'',onVerified:result=>{proof=result.sha256;}});
-  if(state.bluetooth!==session||bluetoothUpdateItem()!==item)fail('The Bluetooth radio or firmware changed during the download.');
-  if(!proof||hash(bytes)!==proof)fail('This release has no verified download available for Bluetooth DFU.');
-  const pkg=inspectFirmware(item.name,bytes);
-  if(pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.mode!==4||pkg.erase||pkg.destructive)fail('Bluetooth update downloads require an application-only nRF52 ZIP.');
-  const check=assessFirmwareBoard({pkg,hardware:item.hardware,device:session.device,items:state.items});
-  if(check.status==='mismatch')fail(check.reason);
+  const {pkg,bytes}=await verifiedApplicationDownload(item,session.device,()=>state.bluetooth===session&&bluetoothUpdateItem()===item);
   const secure=nordicApplicationZip(pkg,item.bootloaderInfo,session.device.bootloaderVersion);
   download(secure?item.name.replace(/\.zip$/i,'-secure-dfu.zip'):item.name,secure||bytes,'application/zip');
   notice(`Downloaded the ${secure?'Secure':'Legacy'} DFU ZIP. Disconnect here, then open the ZIP in the Nordic DFU app and choose the same Companion.`);
@@ -5132,7 +5156,16 @@ function updateDownload() {
   if(releaseUrl)$('firmware-release-notes').href=releaseUrl;
   else $('firmware-release-notes').removeAttribute('href');
   $('firmware-files').href=links.browseUrl;$('firmware-files').title=links.detail;
-  $('download-selected-build').hidden=!links.downloadUrl;
+  const dfu=!!links.downloadUrl&&!!manualDfuItem();
+  $('dfu-downloads').hidden=!dfu;
+  const fontSource=dfu&&item.provider==='Keymind Cascade'&&item.bootloaderInfo.profile==='heltec_t114'&&
+    ['repeater','roomServer','sensor'].includes(item.role)&&
+    /^SOURCE - https:\/\/github\.com\/mikecarper\/MeshCore\/tree\/(d63a64a0e78b73d9cebd18dea7265203cf554960)$/m.exec(item.releaseNotes);
+  $('dfu-font-license').hidden=!fontSource;
+  if(fontSource)$('dfu-font-license').href=`https://github.com/mikecarper/MeshCore/blob/${fontSource[1]}/licenses/MeshNotoCondensed-OFL.txt`;
+  else $('dfu-font-license').removeAttribute('href');
+  $('manual-download-hint').hidden=dfu;
+  $('download-selected-build').hidden=!links.downloadUrl||dfu;
   if(links.downloadUrl){$('download-selected-build').href=links.downloadUrl;$('download-selected-build').removeAttribute('aria-disabled');}
   else{$('download-selected-build').removeAttribute('href');$('download-selected-build').setAttribute('aria-disabled','true');}
   syncSelectionLink();

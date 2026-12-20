@@ -9,6 +9,13 @@ const official={project:'MeshCore',provider:'MeshCore',hardware:'Seeed Studio Se
 const provider={...official,provider:'Keymind Cascade',role:'companionFull',version:'v1.18.0.1',name:'keymind.zip',url:'https://example.test/keymind.zip',erase:[],bootloader:[]};
 const snapshot=items=>({generatedAt:'2026-10-27T00:00:00Z',items,warnings:[]});
 
+test('a Tracker Pro room server linked from the stock 30S list stays on the Tracker Pro only',()=>{
+  const tracker={...official,hardware:'GAT-IoT GAT562 Tracker',role:'roomServer',name:'GAT562_Mesh_Tracker_Pro_room_server-v1.19.0-a292187.zip'};
+  const wrong={...tracker,hardware:'GAT-IoT GAT562 30s'};
+  const kit={...wrong,name:'GAT562_30S_Mesh_Kit_room_server-v1.19.0.zip'};
+  assert.deepEqual(validateCatalog(snapshot([wrong,tracker,kit])).items.map(i=>i.name),[tracker.name,kit.name]);
+});
+
 test('missing provider utilities inherit only exact official board/architecture matches without replacing firmware metadata',()=>{
   const before=JSON.stringify(provider),items=inheritOfficialUtilities([official,{...official,role:'repeater'},provider]);
   assert.deepEqual(items[2],{...provider,erase:[erase],bootloader:[boot]});assert.equal(JSON.stringify(provider),before);

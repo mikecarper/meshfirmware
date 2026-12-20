@@ -66,7 +66,7 @@ import {crc16} from '../src/firmware.js';
 import {readCurrentUf2} from '../src/current-uf2.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
 import {sameDfuProfile,dfuProfileVersion} from '../src/dfu-recovery.js';
-import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile,profileId} from '../src/secure-ble-package.js';
+import {nordicApplicationZip,nordicReleaseZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile,profileId} from '../src/secure-ble-package.js';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const source=(await readFile(new URL('../src/app.js',import.meta.url),'utf8')).replace(/^import .*;\r?$/gm,'');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
@@ -119,7 +119,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
     prepareLocalBackupDownloads:()=>undefined,requestLocalBackupDownload:async()=>false,
     companionBackupProof:archive=>({publicKey:archive.payload.publicKey})});
   if(verifySavedBackup)context.verifyBackup=verifySavedBackup;
-  Object.assign(context,{chooseSecureDfuDevice,sameDfuProfile,nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile});
+  Object.assign(context,{chooseSecureDfuDevice,sameDfuProfile,nordicApplicationZip,nordicReleaseZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile});
   Object.assign(context,dualBoot);
   Object.assign(context,bluetoothSlots);
   context.petPanel=()=>({controls(){}});
@@ -4171,6 +4171,59 @@ test('a MeshCore Bluetooth backup survives selecting USB DFU and applies only to
   assert.equal(ui.evaluate('state.backupApproved.port'),ui.port);
   assert.equal(ui.evaluate('verificationRecord(pkg).publicKey'),ui.device.publicKey);
   assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','bluetooth-backup','chooser']);
+});
+
+async function manualDfuWorkbench(){
+  const ui=workbench();
+  await Promise.resolve();
+  const name='GAT562_30S_Mesh_Kit_repeater-v1.19.0-a292187.zip';
+  const item={...v4Item,name,hardware:'GAT-IoT GAT562 30s',version:'v1.19.0',architecture:'nrf52',action:'flash',
+    url:'https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.19.0/'+name,
+    bootloaderInfo:{profile:'gat562',deviceName:'GAT562_DFU',url:'https://example.test/gat562_bootloader_s140_6.1.1.zip'}};
+  const payload=new Uint8Array(64),view=new DataView(payload.buffer);
+  view.setUint32(0,0x20020000,true);
+  view.setUint32(4,0x26009,true);
+  const bytes=legacyZip(payload,'application'),saved=[];
+  Object.assign(ui.context,{inventory:[item],hash:firmwareHash,inspectFirmware:inspectFirmwareBytes,assessFirmwareBoard,
+    boundedFetch:async(url,{onVerified})=>{assert.equal(url,item.url);onVerified({sha256:firmwareHash(bytes)});return bytes;},
+    download:(filename,data,type)=>saved.push({filename,data,type})});
+  ui.evaluate('state.items=inventory;filterCatalog();$("artifact").value="0";updateDownload();');
+  return {ui,item,payload,bytes,saved};
+}
+
+test('manual Nordic and Legacy downloads use the same application without a connected radio',async()=>{
+  const {ui,item,payload,bytes,saved}=await manualDfuWorkbench();
+  assert.equal(ui.elements.get('dfu-downloads').hidden,false);
+  assert.equal(ui.elements.get('download-selected-build').hidden,true);
+  for(const id of ['download-nordic-zip','download-legacy-zip'])await ui.elements.get(id).onclick();
+  assert.equal(saved.length,2,ui.elements.get('notice').textContent);
+  assert.match(saved[0].filename,/-secure-dfu\.zip$/);
+  assert.deepEqual(unzipSync(saved[0].data)['firmware.bin'],payload);
+  assert.equal(saved[1].filename,'legacy_'+item.name);
+  assert.deepEqual(saved[1].data,bytes);
+  assert.equal(ui.evaluate('state.pkg'),null);
+  assert.deepEqual(ui.calls,[]);
+  for(const override of [{bootloaderInfo:null},{name:'R_recovery.zip'},{name:'app-with-bootloader-2.4.13.zip'}]){
+    ui.context.inventory=[{...item,...override}];
+    ui.evaluate('state.items=inventory;updateDownload();');
+    assert.equal(ui.elements.get('dfu-downloads').hidden,true);
+    assert.equal(ui.elements.get('download-selected-build').hidden,false);
+  }
+});
+
+test('manual downloads refuse stale selections and unverified bytes',async()=>{
+  const {ui,bytes,saved}=await manualDfuWorkbench();
+  ui.context.boundedFetch=async()=>bytes;
+  await ui.elements.get('download-legacy-zip').onclick();
+  assert.match(ui.elements.get('notice').textContent,/verified download/);
+  ui.context.boundedFetch=async(_url,{onVerified})=>{
+    onVerified({sha256:firmwareHash(bytes)});
+    ui.elements.get('artifact').value='';
+    return bytes;
+  };
+  await ui.elements.get('download-nordic-zip').onclick();
+  assert.match(ui.elements.get('notice').textContent,/changed during/);
+  assert.deepEqual(saved,[]);
 });
 
 async function bluetoothDownloadWorkbench({verified=true,packageFields={}}={}){

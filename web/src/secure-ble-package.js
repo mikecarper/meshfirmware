@@ -111,16 +111,23 @@ function securePacket(image, target, version, type) {
 // only verified unsigned applications on known standard dual-service releases.
 export function nordicApplicationZip(pkg, info, installed) {
   const version = assessBootloaderVersion(installed, '2.4.12');
-  const target = secureBleTarget(info);
   if (version.status !== 'newer' || !/OTAFIX\d+\.\d+\.\d+$/i.test(version.reported) ||
-      !target || pkg.dfuVersion !== 0.5) return null;
-  const {command, image} = prepareUnsignedSecureDfu(pkg, target);
+      !secureBleTarget(info) || pkg.dfuVersion !== 0.5) return null;
+  return nordicReleaseZip(pkg, info);
+}
+
+// Explicit file export also works without a connected radio. Never infer
+// the installed bootloader version from the version offered in the catalog.
+export function nordicReleaseZip(pkg, info) {
+  if (pkg.dfuVersion !== 0.5) fail('Expected an unsigned Legacy application ZIP.');
+  const {command, image} = prepareUnsignedSecureDfu(pkg, secureBleTarget(info));
   const application = {bin_file:'firmware.bin', dat_file:'firmware.dat'};
   return zipSync({
     'manifest.json': new TextEncoder().encode(JSON.stringify({manifest:{application}})),
     'firmware.bin': image,
     'firmware.dat': command,
-  }, {level:0});
+    ...(pkg.fontLicense ? {'FONT-LICENSE.txt':pkg.fontLicense} : {}),
+  }, {level:0, mtime:new Date(1980, 0, 1)});
 }
 
 // OTAFIX publishes a combined Legacy ZIP. Secure self-update may send only

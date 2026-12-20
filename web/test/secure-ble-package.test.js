@@ -1,12 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { unzipSync } from 'fflate';
-import { nordicApplicationZip, prepareCustomBootloader, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
+import { unzipSync, zipSync } from 'fflate';
+import { nordicApplicationZip, nordicReleaseZip, prepareCustomBootloader, prepareSecureBootloader, prepareUnsignedSecureDfu, secureBleTarget } from '../src/secure-ble-package.js';
 import {crc32,hash,inspectFirmware} from '../src/firmware.js';
-import {trackerBootloader} from './fixtures/legacy-dfu.js';
+import {legacyZip,trackerBootloader} from './fixtures/legacy-dfu.js';
 
 const info = {profile:'heltec_t096',deviceName:'T096_DFU',url:'https://example.test/heltec_t096_bootloader_s140_6.1.1.zip'};
 const target = secureBleTarget(info);
+test('T114 application ZIP keeps its font notice outside the Bluetooth payload',()=>{
+  const board={profile:'heltec_t114',deviceName:'T114_DFU',url:'https://example.test/heltec_t114_bootloader_s140_6.1.1.zip'};
+  const {payload}=application(),original=legacyZip(payload,'application');
+  const notice=new TextEncoder().encode('MeshFontProduction9\nSIL Open Font License\n');
+  const files=unzipSync(original);
+  const parse=extra=>inspectFirmware('Heltec_t114_repeater.zip',zipSync({...files,...extra}));
+  const pkg=parse({'FONT-LICENSE.txt':notice}),converted=nordicReleaseZip(pkg,board);
+  const unpacked=unzipSync(converted);
+  assert.deepEqual(converted,nordicReleaseZip(pkg,board));
+  assert.deepEqual(unpacked['FONT-LICENSE.txt'],notice);
+  assert.deepEqual(unpacked['firmware.bin'],payload);
+  assert.deepEqual(unpacked['firmware.dat'],unzipSync(nordicReleaseZip(parse({}),board))['firmware.dat']);
+  for(const extra of [{'extra.bin':payload},{'FONT-LICENSE.txt':Uint8Array.of(0)},
+      {'FONT-LICENSE.txt':new Uint8Array(16385).fill(65)},{'FONT-LICENSE.txt':notice,'extra.txt':notice}])
+    assert.throws(()=>parse(extra),/inventory|font notice|entry count/);
+  assert.throws(()=>nordicReleaseZip({...pkg,dfuVersion:0.8},board),/unsigned Legacy/);
+  assert.throws(()=>nordicReleaseZip(pkg,null),/selected OTAFIX board/);
+});
 test('Nordic downloads preserve application bytes and select a ZIP for the installed services', () => {
   const pkg = {...application(), dfuVersion:0.5};
   for (const version of ['v0.11.0-OTAFIX2.4.13', 'OTAFIX2.4.16']) {

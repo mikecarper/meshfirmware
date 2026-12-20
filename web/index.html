@@ -327,7 +327,26 @@
         <label id="merged-companion-backup-option" class="hint" hidden><input id="merged-companion-backup" type="checkbox" data-lock> Save a full backup and restore settings after the merged install</label>
         <label id="older-builds-option" class="hint" hidden><input id="show-older-builds" type="checkbox" data-lock> Show older hardware-specific builds</label>
         <p id="older-builds-hint" class="hint" hidden>Unified firmware replaces separate storage and serial-port builds. Ethernet uses full sensors by default. Older files remain available for existing installations.</p>
-        <div class="firmware-file-links"><button id="copy-selection-link" class="secondary" type="button" aria-describedby="selection-link-status" disabled>Copy selection link</button><details id="manual-downloads" class="manual-downloads"><summary>Manual downloads — optional</summary><p class="hint">Not needed to flash on this page. If you choose a ZIP on this page, keep it zipped. Do not drag folders onto the radio.</p><div class="manual-download-actions"><a id="firmware-files" class="text-link" href="https://mikecarper.github.io/MeshCore/firmware_picker/#firmware-picker-1-results" target="_blank" rel="noopener noreferrer">Firmware files ↗</a><a id="download-selected-build" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Download selected build ↗</a></div></details></div><p id="selection-link-status" class="hint" role="status" aria-live="polite"></p><div id="selection-link-fallback" class="selection-link-fallback" hidden><label for="selection-link-text">Copy this selection link</label><textarea id="selection-link-text" rows="3" readonly spellcheck="false" aria-describedby="selection-link-status"></textarea></div>
+        <div class="firmware-file-links"><button id="copy-selection-link" class="secondary" type="button" aria-describedby="selection-link-status" disabled>Copy selection link</button>
+          <details id="manual-downloads" class="manual-downloads">
+            <summary>Manual downloads (optional)</summary>
+            <p id="manual-download-hint" class="hint">Not needed to flash on this page. If you choose a ZIP on this page, keep it zipped. Do not drag folders onto the radio.</p>
+            <div id="dfu-downloads" hidden>
+              <p class="hint">Choose your flashing method. Both ZIPs contain the same app and need no signing key on standard OTAFIX. Keep the ZIP intact.</p>
+              <div class="manual-download-actions">
+                <button id="download-nordic-zip" type="button" data-lock>Nordic app ZIP (Secure DFU)</button>
+                <button id="download-legacy-zip" type="button" class="secondary" data-lock>USB serial / Legacy Bluetooth ZIP</button>
+              </div>
+              <p class="hint">Use the Nordic app ZIP with standard OTAFIX 2.4.13 or later. For older Legacy-only radios, use the Legacy ZIP even in the Nordic app. Back up your settings before flashing.</p>
+              <a id="dfu-font-license" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Read the display font license</a>
+            </div>
+            <div class="manual-download-actions">
+              <a id="firmware-files" class="text-link" href="https://mikecarper.github.io/MeshCore/firmware_picker/#firmware-picker-1-results" target="_blank" rel="noopener noreferrer">Firmware files &#8599;</a>
+              <a id="download-selected-build" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Download selected build &#8599;</a>
+            </div>
+          </details>
+        </div>
+        <p id="selection-link-status" class="hint" role="status" aria-live="polite"></p><div id="selection-link-fallback" class="selection-link-fallback" hidden><label for="selection-link-text">Copy this selection link</label><textarea id="selection-link-text" rows="3" readonly spellcheck="false" aria-describedby="selection-link-status"></textarea></div>
         <details id="radio-defaults" class="radio-defaults">
           <summary>Radio &amp; MediaMesh settings · optional</summary>
           <p id="radio-settings-method" class="hint">Editable builds can carry factory defaults. Other builds receive settings over USB after startup verification. MediaMesh settings are applied after flashing.</p>

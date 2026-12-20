@@ -53,6 +53,9 @@ export function combineProviderItems(items) {
   const seen=new Set();
   return items.flatMap(source=>{
     const provider=catalogProvider(source.provider),hardware=canonicalHardware(source.hardware),item=provider===source.provider&&hardware===source.hardware?source:{...source,provider,hardware};
+    // Stock Room Server metadata also lists the Tracker Pro image under
+    // the 30S. The two share an OTAFIX profile, but use different apps.
+    if(provider==='MeshCore'&&hardware==='GAT-IoT GAT562 30s'&&/^GAT562_Mesh_Tracker_Pro_/i.test(item.name))return [];
     // Compare all metadata, not just the download URL: distinct historical
     // profiles, exact-target restrictions and utility hints must survive.
     const key=catalogItemKey(item);if(seen.has(key))return [];seen.add(key);return [item];
