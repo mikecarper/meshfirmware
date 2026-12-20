@@ -64,7 +64,7 @@ export function secureBleTarget(info) {
   const stack = stacks.get(version);
   if (!stack) return null;
   const hardwareVersion = profileId(info.profile);
-  return {...stack, hardwareVersion, deviceName: info.deviceName};
+  return {...stack, stackVersion:version, hardwareVersion, deviceName: info.deviceName};
 }
 
 function varint(value) {
@@ -126,13 +126,16 @@ export function nordicApplicationZip(pkg, info, installed) {
 // the installed bootloader version from the version offered in the catalog.
 export function nordicReleaseZip(pkg, info, {fullLayout = false} = {}) {
   if (pkg.dfuVersion !== 0.5) fail('Expected an unsigned Legacy application ZIP.');
-  const {command, image} = applicationPacket(pkg, secureBleTarget(info), fullLayout ? 0xf4000 : 0xea000);
-  const application = {bin_file:'firmware.bin', dat_file:'firmware.dat'};
+  return nordicPacketZip(applicationPacket(pkg, secureBleTarget(info), fullLayout ? 0xf4000 : 0xea000), pkg.fontLicense);
+}
+
+export function nordicPacketZip({command, image, component = 'application'}, fontLicense) {
+  const entry = {bin_file:'firmware.bin', dat_file:'firmware.dat'};
   return zipSync({
-    'manifest.json': new TextEncoder().encode(JSON.stringify({manifest:{application}})),
+    'manifest.json': new TextEncoder().encode(JSON.stringify({manifest:{[component]:entry}})),
     'firmware.bin': image,
     'firmware.dat': command,
-    ...(pkg.fontLicense ? {'FONT-LICENSE.txt':pkg.fontLicense} : {}),
+    ...(fontLicense ? {'FONT-LICENSE.txt':fontLicense} : {}),
   }, {level:0, mtime:new Date(1980, 0, 1)});
 }
 
@@ -141,7 +144,7 @@ export function nordicReleaseZip(pkg, info, {fullLayout = false} = {}) {
 export function prepareSecureBootloader(pkg, info) {
   if (!info?.version || !/^[a-f0-9]{64}$/.test(info.sha256) || pkg?.sha256 !== info.sha256)
     fail('Expected the verified OTAFIX bootloader ZIP for this board.');
-  return bootloaderPacket(pkg, info, info.version).packet;
+  return imagePacket(combinedBootloader(pkg), info, info.version).packet;
 }
 
 // The combined ZIP replaces S140 over USB. Only the bootloader portion
@@ -151,29 +154,45 @@ const stackDigests = new Map([
   [0x123, 'fbd42f29af8f95309e7aaef9f60994e4749526c3e0c08cb30a8bf44bbda78663'],
 ]);
 
+export function checkS140(stack, target) {
+  if (!stack || hash(stack) !== stackDigests.get(target.fwid))
+    fail('The ZIP does not contain the expected S140 SoftDevice for this board.');
+}
+
 export function prepareCustomBootloader(pkg, info, transport) {
   if (!['usb','bluetooth'].includes(transport) || pkg?.dfuVersion !== 0.5 || pkg.erase || /^(R_|S_)/i.test(pkg.name))
     fail('Choose a standard OTAFIX bootloader ZIP. Recovery and signed-only builds use separate tools.');
-  const result = bootloaderPacket(pkg, info, null);
-  const {image, target} = result.packet;
+  const result = standardBootloaderImage(combinedBootloader(pkg), info);
+  if (transport === 'usb') checkS140(pkg.payload.subarray(0,pkg.sdSize), result.packet.target);
+  return result;
+}
+
+// A standalone DFU image must pass the same checks as the bootloader part
+// of a local combined ZIP. USB installation still requires a combined ZIP.
+export function standardBootloaderImage(source, info) {
+  const result = imagePacket(source, info, null);
+  const {image} = result.packet;
   const view = new DataView(image.buffer, image.byteOffset, image.length);
   if (!matchesOtafixBoardId(info.profile, view.getUint32(image.length-56,true)))
     fail('The bootloader USB identity does not match this board profile.');
   const flags = new TextDecoder('latin1').decode(image);
   if (/R_0x[0-9a-f]{8}|DFUPK256|S_v[0-9]+\./i.test(flags))
     fail('Recovery and signed-only builds use separate tools. Choose the standard OTAFIX ZIP.');
-  if (transport === 'usb' && hash(pkg.payload.subarray(0,pkg.sdSize)) !== stackDigests.get(target.fwid))
-    fail('The ZIP does not contain the expected S140 SoftDevice for this board. No firmware was sent.');
   return result;
 }
 
-function bootloaderPacket(pkg, info, expectedVersion) {
-  const target = secureBleTarget(info);
-  if (!target || pkg?.architecture !== 'nrf52' || pkg.kind !== 'softdevice_bootloader' || pkg.mode !== 3 ||
+function combinedBootloader(pkg) {
+  if (pkg?.architecture !== 'nrf52' || pkg.kind !== 'softdevice_bootloader' || pkg.mode !== 3 ||
       !pkg.sdSize || pkg.blSize !== 0xa000 || pkg.sdSize + pkg.blSize !== pkg.payload.length) {
     fail('Expected the verified OTAFIX bootloader ZIP for this board.');
   }
-  const image = Uint8Array.from(pkg.payload.subarray(pkg.sdSize));
+  return pkg.payload.subarray(pkg.sdSize);
+}
+
+function imagePacket(source, info, expectedVersion) {
+  const target = secureBleTarget(info);
+  if (!target || source.length !== 0xa000) fail('Expected the 40 KiB OTAFIX bootloader for this board.');
+  const image = Uint8Array.from(source);
   const bytes = new DataView(image.buffer, image.byteOffset, image.length);
   const read = offset => bytes.getUint32(offset, true);
   const m = image.length - 76, ext = m + 44, version = read(ext + 12);

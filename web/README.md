@@ -237,16 +237,23 @@ downloads without connecting the radio. Both use the same verified firmware.
 | Nordic's nRF Device Firmware Update app with standard OTAFIX 2.4.13 or later | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
 | USB serial, a Legacy Bluetooth client, or a Legacy-only bootloader | **USB serial / Legacy Bluetooth ZIP** starting with `legacy_` |
 
-Already have an application ZIP? Open the [DFU ZIP converter](./convert.html)
-from the flasher menu and drop in your file. It converts between unsigned
-Legacy and OTAFIX Secure DFU in either direction. The page loads the online
-board list and checks the ZIP locally. It uses the package and application
-identity when available. If only the filename suggests a board, confirm the
-profile before downloading. No radio connection or file upload is needed.
+Drop an unsigned DFU ZIP or bootloader UF2 into the [DFU ZIP converter](./convert.html).
+The page loads the board list and checks files locally without connecting
+to a radio or uploading your file.
 
-The converter keeps the application bytes, version and font notice intact.
-It cannot convert signed, bootloader, stack, or erase packages. Use the
-output on the same board. Legacy metadata cannot encode a Secure hardware ID.
+- **Applications** convert between Legacy and OTAFIX Secure DFU with the
+  same image, version and font notice. Confirm the profile if prompted.
+- **Standard OTAFIX bootloaders** support both formats. Secure DFU sends
+  only the bootloader. It requires a matching board, installed S140 and an
+  older standard OTAFIX receiver running 2.4.16 or later.
+- **Meshtastic, Adafruit 0.9.2 and oltaco 2.3 bootloaders** support Legacy
+  DFU only. The converter recognizes published nRF52840 images by SHA-256.
+  It can rebuild a combined ZIP from a supported UF2 or bootloader-only ZIP.
+
+The converter verifies S140 6.1.1 or 7.3.0 and retrieves it from the site's
+release mirror when missing. Always use the exact board. Legacy metadata
+cannot encode a Secure hardware ID. Back up settings before flashing.
+Signed, recovery, standalone SoftDevice and erase packages are unsupported.
 
 Keep the ZIP intact. Standard OTAFIX accepts either format without a signing
 key on its matching service. If Nordic reports `INVALID OBJECT` on standard

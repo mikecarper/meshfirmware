@@ -10,7 +10,7 @@ import {BOOTLOADER_REPOSITORY} from '../../src/bootloader-catalog.js';
 import {nrfPackage} from '../../src/firmware.js';
 import {slipDecode} from '../../src/serial.js';
 import {publicFromPrivate,sealBackup} from '../../src/meshcore.js';
-import {legacyZip,trackerBootloader} from '../fixtures/legacy-dfu.js';
+import {bootloaderUf2,legacyZip,trackerBootloader} from '../fixtures/legacy-dfu.js';
 import {heltecReport, loaderSnapshot} from '../fixtures/loader-selection.js';
 
 const dist = new URL('../../dist/', import.meta.url);
@@ -1926,6 +1926,30 @@ test('built radio check uses read-only serial commands and shares only support f
   verifyTraffic();
 });
 
+
+test('standalone ZIP converter identifies a bootloader and refuses an unverified stack', async t => {
+  const {page,verifyTraffic} = await openSite(t);
+  await page.setViewportSize({width:375, height:740});
+  await page.route('**/firmware/index.json', route => route.fulfill({json:{schemaVersion:1,entries:[],warnings:[]}}));
+  await page.goto(new URL('convert.html', site).href);
+  await page.waitForFunction(() => !document.querySelector('#zip').disabled);
+  const {image} = trackerBootloader();
+  await page.setInputFiles('#zip', {name:'my-private-loader.uf2', mimeType:'application/octet-stream', buffer:bootloaderUf2(image)});
+  await page.waitForSelector('#rebuild');
+  assert.ok(await page.isHidden('#manual'));
+  assert.match(await page.textContent('#rebuild'), /S140 7\.3\.0/);
+  const secure = await downloadFrom(page,'#save');
+  assert.equal(secure.name,'t1000_e_bootloader-OTAFIX2.4.17-secure-dfu.zip');
+  await page.setInputFiles('#zip', {name:secure.name, mimeType:'application/zip', buffer:secure.bytes});
+  await page.waitForFunction(() => document.querySelector('#input-format').textContent === 'Nordic Secure DFU');
+  assert.ok(await page.isHidden('#rebuild'));
+  assert.match(await page.textContent('#save'), /Legacy ZIP with S140 7\.3\.0/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.click('#save');
+  await page.waitForFunction(() => /unavailable/.test(document.querySelector('#status').textContent));
+  assert.ok(await page.isEnabled('#save'));
+  verifyTraffic(['my-private-loader',secure.name]);
+});
 
 test('standalone ZIP converter downloads both directions locally without a radio', async t => {
   const {page, context, verifyTraffic} = await openSite(t);

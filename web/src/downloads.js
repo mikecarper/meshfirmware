@@ -171,7 +171,7 @@ function unpackMirror(gzip,entry){
 
 // Mirrored bytes still pass through the ordinary firmware/container/board
 // validators. This helper never opens USB, authorizes a write or uses a proxy.
-export async function fetchFirmwareBytes(url,{expectedSha256='',fetchImpl=fetch,mirrorBase=defaultMirrorBase,historicalMirrorBase=defaultHistoricalMirrorBase,pageOrigin=globalThis.location?.origin,onVerified}={}){
+export async function fetchFirmwareBytes(url,{expectedSha256='',fetchImpl=fetch,mirrorBase=defaultMirrorBase,historicalMirrorBase=defaultHistoricalMirrorBase,pageOrigin=globalThis.location?.origin,onVerified,mirrorOnly=false}={}){
   const source=https(url).href,utility=publicEraseUtility(source);
   if(typeof fetchImpl!=='function')throw error('A firmware download fetch function is required.','url');
   if(onVerified!=null&&typeof onVerified!=='function')throw error('The verified-download callback must be a function.','url');
@@ -210,6 +210,7 @@ export async function fetchFirmwareBytes(url,{expectedSha256='',fetchImpl=fetch,
     if(at!==entry.size||hash(result)!==entry.sha256)throw error('Reassembled firmware mirror SHA-256 does not match the complete release asset.');
     return verified(result,entry.sha256);
   }
+  if(mirrorOnly)throw error('The verified package is unavailable on this site. Reload the page and try again.');
   const bytes=await boundedDownload(source,{fetchImpl,...(utility?{maxBytes:utility.size,expectedSize:utility.size}:{})});
   if(expected&&hash(bytes)!==expected)throw error('Published SHA-256 does not match the downloaded firmware.','hash');
   return expected?verified(bytes,expected):bytes;

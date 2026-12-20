@@ -24,9 +24,10 @@ export function trackerBootloader(version=0x020411ff) {
   return {image,zip:Buffer.from(zip)};
 }
 
-export function legacyZip(payload, kind, sizes = {}, {softDeviceId=0xb6} = {}) {
+export function legacyZip(payload, kind, sizes = {}, {softDeviceId=0xb6, revision=0xffff} = {}) {
   const dat = Uint8Array.of(0x52, 0, 0xff, 0xff, 0, 0, 0, 0, 1, 0, 0xb6, 0, 0, 0);
   const header = new DataView(dat.buffer);
+  header.setUint16(2, revision, true);
   header.setUint16(10, softDeviceId, true);
   header.setUint16(12, crc16(payload), true);
   return zipSync({
@@ -36,4 +37,17 @@ export function legacyZip(payload, kind, sizes = {}, {softDeviceId=0xb6} = {}) {
       manifest: {dfu_version: 0.5, [kind]: {bin_file: 'app.bin', dat_file: 'app.dat', ...sizes}}
     }))
   });
+}
+
+export function bootloaderUf2(image) {
+  const count = Math.ceil(image.length / 256);
+  const bytes = Buffer.alloc(count * 512, 0xff);
+  for (let i = 0; i < count; i++) {
+    const offset = i * 512;
+    [0x0a324655,0x9e5d5157,0x2000,0xf4000 + i * 256,256,i,count,0xd663823c]
+      .forEach((value, field) => bytes.writeUInt32LE(value, offset + field * 4));
+    bytes.set(image.subarray(i * 256, i * 256 + 256), offset + 32);
+    bytes.writeUInt32LE(0x0ab16f30, offset + 508);
+  }
+  return bytes;
 }

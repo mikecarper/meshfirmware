@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {zipSync, unzipSync} from 'fflate';
 import {hash, nrfPackage} from '../src/firmware.js';
-import {inspectDfuZip, maxZipBytes} from '../src/dfu-zip-converter.js';
-import {legacyZip, trackerBootloader} from './fixtures/legacy-dfu.js';
+import {inspectDfuZip, loadS140, maxZipBytes} from '../src/dfu-zip-converter.js';
+import {bootloaderUf2, legacyZip, trackerBootloader} from './fixtures/legacy-dfu.js';
 
 const profiles = ['gat562','heltec_t114','t1000_e'].map((id,i) => ({
-  id, label:id, deviceName:id + '_DFU',
+  id, label:id, deviceName:id === 't1000_e' ? 'T1KE_DFU' : id + '_DFU',
   files:{zip:{url:id + '_s140_' + (i === 2 ? '7.3.0' : '6.1.1') + '.zip'}},
 }));
 const items = profiles.map(({id}) => ({project:'MeshCore', architecture:'nrf52', action:'flash',
@@ -56,7 +56,55 @@ test('a filename is only a suggestion, a ZIP digest identifies the board, and th
   assert.throws(() => identified.convert('heltec_t114'), /exact/);
 });
 
-test('damaged, signed, erase, combined and unknown packets never yield a converted ZIP', () => {
+test('bootloader-only ZIP and UF2 identify the same board and emit a bootloader command', () => {
+  const {image} = trackerBootloader();
+  const zip = legacyZip(image, 'bootloader', {}, {softDeviceId:0x123, revision:52840});
+  const source = inspect(zip, 'heltec_t114.zip');
+  assert.equal(source.detected.id, 't1000_e');
+  assert.equal(source.version, '2.4.17');
+  assert.equal(source.stack, null);
+  assert.throws(() => source.convert('heltec_t114'), /exact/);
+  const secure = source.convert('t1000_e');
+  assert.deepEqual(inspect(bootloaderUf2(image), 'file.uf2').convert('t1000_e'), secure);
+  const files = unzipSync(secure);
+  const {manifest} = JSON.parse(new TextDecoder().decode(files['manifest.json']));
+  assert.deepEqual(Object.keys(manifest), ['bootloader']);
+  assert.deepEqual(Buffer.from(files[manifest.bootloader.bin_file]), image);
+  const reverse = inspect(secure);
+  assert.equal(reverse.secure, true);
+  assert.match(reverse.outputName, /t1000_e.*2\.4\.17_s140_7\.3\.0\.zip$/);
+  assert.throws(() => reverse.convert('t1000_e'), /S140/);
+  assert.throws(() => reverse.convert('t1000_e', new Uint8Array(152728)), /S140/);
+  files['firmware.dat'][15] ^= 1;
+  assert.throws(() => inspect(zipSync(files)), /metadata/);
+});
+
+test('unrecognized or damaged bootloaders and wrong release stacks are rejected', async () => {
+  const {image,zip} = trackerBootloader();
+  const uf2 = bootloaderUf2(image);
+  for (const [offset,value] of [[12,0x26000],[28,0xada52840],[32,0],[512+12,0xf4000]]) {
+    const bad = Buffer.from(uf2);
+    bad.writeUInt32LE(value,offset);
+    assert.throws(() => inspect(bad,'file.uf2'));
+  }
+  assert.throws(() => inspect(bootloaderUf2(Buffer.alloc(39000)), 'update-wiscore_rak3401_bootloader-2.6.3_nosd.uf2'), /Unrecognized/);
+  assert.throws(() => inspect(legacyZip(image, 'bootloader', {}, {revision:52840})), /SoftDevice/);
+  for (const name of ['R_loader.uf2','S_loader.uf2']) assert.throws(() => inspect(uf2,name), /unsupported/);
+  const source = inspect(uf2,'loader.uf2');
+  const {detected} = source;
+  const sha256 = hash(zip);
+  const donor = {...detected, zip:{...detected.zip, name:'donor.zip', size:zip.length, sha256}};
+  await assert.rejects(loadS140(donor, async (url,options) => {
+    assert.equal(url, detected.zip.url);
+    assert.deepEqual(options, {expectedSha256:sha256,mirrorOnly:true});
+    return zip;
+  }), /S140/);
+  await assert.rejects(loadS140(detected, async () => zip), /verify/);
+  image[512] ^= 1;
+  assert.throws(() => inspect(bootloaderUf2(image),'loader.uf2'), /checksum/);
+});
+
+test('damaged, signed, erase and unknown packets never yield a converted ZIP', () => {
   const raw = original(), secure = inspect(raw).convert('gat562');
   for (const name of ['erase.zip','app-with-bootloader-2.4.zip','app.uf2']) assert.throws(() => inspect(raw,name));
   assert.throws(() => inspect(trackerBootloader().zip), /unsigned/);

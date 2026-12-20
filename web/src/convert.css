@@ -12,4 +12,5 @@ main.converter { max-width: 730px; padding-top: clamp(20px, 5vh, 52px); }
 .converter dt { color: #53657a; }
 .converter dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .converter #board { width: 100%; margin-bottom: 16px; }
-.converter #save { width: 100%; justify-content: center; font-size: 16px; }
+.converter #save, .converter #rebuild { width: 100%; justify-content: center; font-size: 16px; }
+.converter #rebuild { margin-top: 10px; }

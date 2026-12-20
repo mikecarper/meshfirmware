@@ -36,6 +36,12 @@ function workbench(f=fixture(),{index=f.index,asset=f.gzip,direct=f.raw,indexRes
   return {calls,fetchImpl,get:(url=source,extra={})=>fetchFirmwareBytes(url,{fetchImpl,mirrorBase:base,pageOrigin:base.origin,...extra})};
 }
 
+test('mirror-only requests never fall back to a third-party download', async () => {
+  const {get,calls} = workbench();
+  await assert.rejects(get(alternate,{mirrorOnly:true}), /unavailable/);
+  assert.deepEqual(calls.map(call => call.url), [new URL('index.json',base).href]);
+});
+
 test('verified same-origin mirror bytes download automatically with no direct GitHub request',async()=>{
   const f=fixture(),w=workbench(f);const result=await w.get(source,{expectedSha256:f.entry.sha256});
   assert.deepEqual(result,f.raw);assert.deepEqual(w.calls.map(call=>call.url),[new URL('index.json',base).href,new URL(f.entry.path,base).href]);
