@@ -127,7 +127,7 @@ echo 'PASS: risky Pi topology warns but cannot change a non-interactive host'
 
 # These bootloaders may have no mounted drive or explicit DFU product string.
 # Keep every entry point aligned with the exact OTAFIX board identities.
-for usb_id in 2886:0044 2886:0045 2886:0057 2886:1667 239a:0029 239a:002a 239a:0071 239a:00b3 239a:00da; do
+for usb_id in 2886:0044 2886:0045 2886:0057 2886:0064 2886:0065 2886:1667 239a:0029 239a:002a 239a:0071 239a:00b3 239a:00da; do
 	printf '%s\n' "${usb_id%:*}" > "${controller}/usb1/1-1.2/idVendor"
 	printf '%s\n' "${usb_id#*:}" > "${controller}/usb1/1-1.2/idProduct"
 	printf '%s\n' 'USB Device' > "${controller}/usb1/1-1.2/product"

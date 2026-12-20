@@ -124,6 +124,18 @@ mock_properties[ID_VENDOR_ID]="2886"
 mock_properties[ID_MODEL_ID]="0045"
 assert_classifier "exact selected XIAO Sense serial-only DFU 2886:0045 is accepted" 0
 
+for pid in 0064 0065; do
+	reset_usb_properties
+	mock_properties[ID_VENDOR_ID]="2886"
+	mock_properties[ID_MODEL_ID]="$pid"
+	assert_classifier "exact XIAO Plus DFU 2886:$pid is accepted" 0
+	mock_identity_match=0
+	assert_classifier "different radio with XIAO Plus PID $pid is rejected" 1
+	mock_identity_match=1
+	mock_properties[ID_MODEL_ID]="8${pid:1}"
+	assert_classifier "running XIAO Plus application is rejected" 1
+done
+
 reset_usb_properties
 mock_properties[ID_VENDOR_ID]="2886"
 mock_properties[ID_MODEL_ID]="0057"

@@ -113,15 +113,15 @@ run_radio_cli() {
     fi
     launcher="$(cat <<'PY_OTAFIX_UF2'
 import concurrent.futures, hashlib, pathlib, runpy, sys, tempfile, urllib.request
-base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/d9c0c504e4fcc3a4b0316c90a93d1f46696e6b10/tools/'
+base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/813e5d7ee017183397fa7662306128adfd3cde1b/tools/'
 pins = {
     'radio_cli.py': '476891b86cdd78d4046430fcbf557ce07f3e1bdd00fefd10afa9ed0603366a03',
-    'radio_usb.py': '92170b667664db6d6d7e9924d64c1dc50d16dad1a7667277aba54f369432e716',
+    'radio_usb.py': '29617b8ce9f13cb1afd3a77b3ef6676200ef8e047abe36c3e46883a92aa6cd33',
     'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
     'radio_dfu.py': '81e61edb94de022588ca5c0a73a8397271629fa7365d0df1690a260be0a9cca0',
     'radio_hint.py': '386dd96c8ba0f8cccfb8a8b1ca6c19dcde99c5f4b44fb7ba1282d4abb50f691a',
     'otafix_uf2.py': '537510c70c7958e67309781ec2cb46ad45716c3a411090cb595bc78e07221246',
-    'otafix_boot_app.py': 'a8d1b2fc6825cfe8142ad70554a58154facc201eec7d4bbcb11d2c9e4627a3f6',
+    'otafix_boot_app.py': 'c01f77f5feb595d495165d065db44dc225b1e6fcc967b8c5952e38ab9ceb4f2e',
     'meshcore_backup.py': '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7',
     'meshcore_restore.py': 'a9afe04b321cfc34c3fedf03eaad094aec1b6ccf07bac62045dcb651e91265b9',
     'meshcore_usb_reset.py': '31d11f95f9155a51b66bb0f650b332f386cc5d74562d043969255a2900bc4656',
@@ -495,7 +495,7 @@ meshfirmware_classify_pi_usb_device() {
 	# accepting a vendor range: Seeed XIAO/T1000-E/Wio Tracker and Adafruit
 	# 239a-family boards including ProMicro/Keepteen and T-Echo/ThinkNode.
 	case "${vendor,,}:${product,,}" in
-		2886:0044|2886:0045|2886:0057|2886:1667|239a:0029|239a:002a|239a:0071|239a:00b3|239a:00da) echo dfu; return 0 ;;
+		2886:0044|2886:0045|2886:0057|2886:0064|2886:0065|2886:1667|239a:0029|239a:002a|239a:0071|239a:00b3|239a:00da) echo dfu; return 0 ;;
 	esac
 	if (( storage )); then
 		if (( node && bootloader )) \
@@ -726,7 +726,7 @@ MESHCORE_BACKUP_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmw
 MESHCORE_BACKUP_TOOL_VERSION="0.2.4"
 MESHCORE_BACKUP_TOOL_SHA256="5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7"
 OTAFIX_BOOT_APP_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/otafix_boot_app.py"
-OTAFIX_BOOT_APP_TOOL_SHA256="1749cfa5bd82526e04d7506f9bd47f093ee372f83deaf95282f248ac62b8b0c3"
+OTAFIX_BOOT_APP_TOOL_SHA256="c01f77f5feb595d495165d065db44dc225b1e6fcc967b8c5952e38ab9ceb4f2e"
 MESHCORE_USB_RESET_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/meshcore_usb_reset.py"
 MESHCORE_USB_RESET_TOOL_SHA256="31d11f95f9155a51b66bb0f650b332f386cc5d74562d043969255a2900bc4656"
 MESHCORE_ESP32_BOOTLOADER_TOOL_URL="https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/meshcore_esp32_bootloader.py"
@@ -2926,7 +2926,7 @@ nrf52_port_is_dfu_bootloader() {
 	# no DFU-like model text. Accept their exact bootloader VID:PIDs,
 	# but only after the selected by-id link and stable USB identity gates above.
 	# The running base-XIAO MeshCore application is 2886:8044 and must not take
-	# this path; 0044 and 0045 are the OTAFIX base/Sense bootloader products.
+	# this path. Factory Plus and Sense Plus use 0064 and 0065 in DFU.
 	# Likewise, the RAK3401 serial DFU endpoint is exactly 239a:002a (not the
 	# nearby 239a:802a product), and Heltec Mesh Node T1 OTAFIX is exactly
 	# 239a:0029 (not 239a:8029). HT-n5262 application firmware uses 239a:4405
@@ -2934,7 +2934,7 @@ nrf52_port_is_dfu_bootloader() {
 	vendor_id="$(udev_device_property "$port" ID_VENDOR_ID)"
 	product_id="$(udev_device_property "$port" ID_MODEL_ID)"
 	if [[ "${vendor_id,,}" == "2886" \
-		&& ( "${product_id,,}" == "0044" || "${product_id,,}" == "0045" ) ]]; then
+		&& "${product_id,,}" =~ ^00(44|45|64|65)$ ]]; then
 		return 0
 	fi
 	# Exact Seeed bootloader identities include XIAO/Sense, T1000-E, and the
@@ -8529,7 +8529,7 @@ if not data or len(data) % 512:
     sys.exit(1)
 start = struct.unpack_from("<I", data, 12)[0]
 family = struct.unpack_from("<I", data, 28)[0]
-if start not in (0x1000, 0x27000) or family not in (0x28860044, 0xADA52840):
+if start not in (0x1000, 0x27000) or family not in (0x28860044, 0x28860064, 0x28860065, 0xADA52840):
     sys.exit(1)
 app = bytearray()
 blocks = len(data) // 512

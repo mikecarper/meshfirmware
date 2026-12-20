@@ -60,7 +60,7 @@ $MESHCORE_BACKUP_TOOL_URL = "https://raw.githubusercontent.com/mikecarper/meshfi
 $MESHCORE_BACKUP_TOOL_VERSION = '0.2.4'
 $MESHCORE_BACKUP_TOOL_SHA256 = '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7'
 $OTAFIX_BOOT_APP_TOOL_URL = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/main/tools/otafix_boot_app.py'
-$OTAFIX_BOOT_APP_TOOL_SHA256 = '1749cfa5bd82526e04d7506f9bd47f093ee372f83deaf95282f248ac62b8b0c3'
+$OTAFIX_BOOT_APP_TOOL_SHA256 = 'c01f77f5feb595d495165d065db44dc225b1e6fcc967b8c5952e38ab9ceb4f2e'
 $MESHCORE_PARTITION_TOOL_URL = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/e0c6ee2dce3ef5a80d3560577ab703a98900336d/tools/meshcore_partition_expansion.py'
 $MESHCORE_PARTITION_TOOL_SHA256 = 'f91b2102865ef6a7378dd6a072d83895d972b17826cd5f1981bd98d2a13f2f64'
 $MESHCORE_PARTITION_TOOL_MANIFEST = 'meshcore_partition_expansion.json'
@@ -6953,7 +6953,7 @@ function Test-UsbIdentityIsNrf52Dfu {
 	# Seeed's CDC-only XIAO, XIAO Sense, T1000-E and Wio Tracker L1 bootloaders use plain
 	# product names without DFU/UF2 suffixes. These are exact bootloader IDs,
 	# matching mcfirmware.sh; their 0x80xx application IDs remain excluded.
-	return ($parentInstanceId -match '(?i)^USB\\VID_2886&PID_(0044|0045|0057|1667)\\')
+	return ($parentInstanceId -match '(?i)^USB\\VID_2886&PID_(0044|0045|0057|0064|0065|1667)\\')
 }
 
 function Assert-UsbIdentityIsNrf52Dfu {
@@ -8911,15 +8911,15 @@ function Invoke-RadioCli {
     }
     $launcher = @'
 import concurrent.futures, hashlib, pathlib, runpy, sys, tempfile, urllib.request
-base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/d9c0c504e4fcc3a4b0316c90a93d1f46696e6b10/tools/'
+base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/813e5d7ee017183397fa7662306128adfd3cde1b/tools/'
 pins = {
     'radio_cli.py': '476891b86cdd78d4046430fcbf557ce07f3e1bdd00fefd10afa9ed0603366a03',
-    'radio_usb.py': '92170b667664db6d6d7e9924d64c1dc50d16dad1a7667277aba54f369432e716',
+    'radio_usb.py': '29617b8ce9f13cb1afd3a77b3ef6676200ef8e047abe36c3e46883a92aa6cd33',
     'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
     'radio_dfu.py': '81e61edb94de022588ca5c0a73a8397271629fa7365d0df1690a260be0a9cca0',
     'radio_hint.py': '386dd96c8ba0f8cccfb8a8b1ca6c19dcde99c5f4b44fb7ba1282d4abb50f691a',
     'otafix_uf2.py': '537510c70c7958e67309781ec2cb46ad45716c3a411090cb595bc78e07221246',
-    'otafix_boot_app.py': 'a8d1b2fc6825cfe8142ad70554a58154facc201eec7d4bbcb11d2c9e4627a3f6',
+    'otafix_boot_app.py': 'c01f77f5feb595d495165d065db44dc225b1e6fcc967b8c5952e38ab9ceb4f2e',
     'meshcore_backup.py': '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7',
     'meshcore_restore.py': 'a9afe04b321cfc34c3fedf03eaad094aec1b6ccf07bac62045dcb651e91265b9',
     'meshcore_usb_reset.py': '31d11f95f9155a51b66bb0f650b332f386cc5d74562d043969255a2900bc4656',

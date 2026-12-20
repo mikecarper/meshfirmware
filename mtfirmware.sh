@@ -170,7 +170,7 @@ meshfirmware_classify_pi_usb_device() {
 	# accepting a vendor range: Seeed XIAO/T1000-E/Wio Tracker and Adafruit
 	# 239a-family boards including ProMicro/Keepteen and T-Echo/ThinkNode.
 	case "${vendor,,}:${product,,}" in
-		2886:0044|2886:0045|2886:0057|2886:1667|239a:0029|239a:002a|239a:0071|239a:00b3|239a:00da) echo dfu; return 0 ;;
+		2886:0044|2886:0045|2886:0057|2886:0064|2886:0065|2886:1667|239a:0029|239a:002a|239a:0071|239a:00b3|239a:00da) echo dfu; return 0 ;;
 	esac
 	if (( storage )); then
 		if (( node && bootloader )) \
