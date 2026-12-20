@@ -21,7 +21,7 @@ let siteFiles;
 
 before(async () => {
   const assets = await readdir(new URL('assets/', dist));
-  siteFiles = new Set(['index.html', 'catalog.json', 'reader/field-guides.json', ...assets.map(name => 'assets/' + name)]);
+  siteFiles = new Set(['index.html', 'convert.html', 'catalog.json', 'reader/field-guides.json', ...assets.map(name => 'assets/' + name)]);
   browser = await chromium.launch();
 });
 after(async () => { await browser?.close(); });
@@ -1924,4 +1924,36 @@ test('built radio check uses read-only serial commands and shares only support f
   await page.waitForFunction(() => /Radio state: DFU port/.test(document.getElementById('radio-report-text').value));
   assert.ok(await page.locator('#dfu-boot-menu').isHidden());
   verifyTraffic();
+});
+
+
+test('standalone ZIP converter downloads both directions locally without a radio', async t => {
+  const {page, context, verifyTraffic} = await openSite(t);
+  await page.setViewportSize({width:375, height:740});
+  await page.goto(new URL('convert.html', site).href);
+  await page.waitForFunction(() => !document.querySelector('#zip').disabled);
+  const image = Buffer.alloc(4096, 0x47);
+  image.writeUInt32LE(0x20030000);
+  image.writeUInt32LE(0x26011, 4);
+  const choose = (name,buffer) => page.setInputFiles('#zip', {name, mimeType:'application/zip', buffer});
+  await choose('private-test.zip', Buffer.from(legacyZip(image, 'application')));
+  await page.waitForSelector('#manual');
+  assert.ok(await page.isDisabled('#save'));
+  await page.selectOption('#board','gat562');
+  const secure = await downloadFrom(page,'#save');
+  assert.equal(secure.name,'private-test-secure-dfu.zip');
+  await choose(secure.name,secure.bytes);
+  await page.waitForFunction(() => document.querySelector('#input-format').textContent === 'Nordic Secure DFU');
+  assert.ok(await page.isHidden('#manual'));
+  assert.match(await page.textContent('#board-info'), /GAT562/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const legacy = await downloadFrom(page,'#save');
+  assert.equal(legacy.name,'legacy_private-test.zip');
+  assert.deepEqual(Buffer.from(nrfPackage(legacy.name, new Uint8Array(legacy.bytes)).payload),image);
+  await choose('broken.zip', Buffer.from('bad zip'));
+  await page.waitForSelector('#result', {state:'hidden'});
+  assert.ok(await page.isDisabled('#save'));
+  await context.setOffline(true);
+  await page.waitForFunction(() => /internet/.test(document.querySelector('#status').textContent));
+  verifyTraffic(['private-test','broken.zip']);
 });

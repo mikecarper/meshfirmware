@@ -81,6 +81,12 @@ const message = (field, value) => [field * 8 + 2, ...varint(value.length), ...va
 // The source package was already inspected by nrfPackage. Translate only its
 // CRC-only application header. Keep the original application bytes intact.
 export function prepareUnsignedSecureDfu(pkg, target) {
+  return applicationPacket(pkg, target, 0xea000);
+}
+
+// A file export can use the full 2.4.20 single-bank layout. Keep the
+// conservative settings boundary for direct transfers to older loaders.
+function applicationPacket(pkg, target, end) {
   if (!target || pkg?.architecture !== 'nrf52' || pkg.mode !== 4 || pkg.kind !== 'application' || pkg.erase || pkg.destructive) {
     fail('Bluetooth updates require an application ZIP for the selected OTAFIX board.');
   }
@@ -90,7 +96,7 @@ export function prepareUnsignedSecureDfu(pkg, target) {
   if (!count || init.byteLength !== 12 + count * 2) fail('Expected an unsigned Legacy application ZIP.');
   const ids = Array.from({length: count}, (_, i) => init.getUint16(10 + i * 2, true));
   if (!ids.includes(target.fwid) && !ids.includes(0xfffe)) fail('This application requires a different SoftDevice.');
-  if (image.length < 8 || (image.length % 4) || image.length > 0xea000 - target.base) fail('Application size exceeds the Bluetooth update layout.');
+  if (image.length < 8 || (image.length % 4) || image.length > end - target.base) fail('Application size exceeds the Bluetooth update layout.');
   const vectors = new DataView(image.buffer, image.byteOffset, image.byteLength);
   const sp = vectors.getUint32(0, true), reset = vectors.getUint32(4, true);
   if (sp <= 0x20000000 || sp > 0x20040000 || (sp % 8) || !(reset & 1) || reset < target.base || reset >= target.base + image.length) {
@@ -118,9 +124,9 @@ export function nordicApplicationZip(pkg, info, installed) {
 
 // Explicit file export also works without a connected radio. Never infer
 // the installed bootloader version from the version offered in the catalog.
-export function nordicReleaseZip(pkg, info) {
+export function nordicReleaseZip(pkg, info, {fullLayout = false} = {}) {
   if (pkg.dfuVersion !== 0.5) fail('Expected an unsigned Legacy application ZIP.');
-  const {command, image} = prepareUnsignedSecureDfu(pkg, secureBleTarget(info));
+  const {command, image} = applicationPacket(pkg, secureBleTarget(info), fullLayout ? 0xf4000 : 0xea000);
   const application = {bin_file:'firmware.bin', dat_file:'firmware.dat'};
   return zipSync({
     'manifest.json': new TextEncoder().encode(JSON.stringify({manifest:{application}})),

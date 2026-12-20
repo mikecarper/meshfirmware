@@ -237,6 +237,17 @@ downloads without connecting the radio. Both use the same verified firmware.
 | Nordic's nRF Device Firmware Update app with standard OTAFIX 2.4.13 or later | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
 | USB serial, a Legacy Bluetooth client, or a Legacy-only bootloader | **USB serial / Legacy Bluetooth ZIP** starting with `legacy_` |
 
+Already have an application ZIP? Open the [DFU ZIP converter](./convert.html)
+from the flasher menu and drop in your file. It converts between unsigned
+Legacy and OTAFIX Secure DFU in either direction. The page loads the online
+board list and checks the ZIP locally. It uses the package and application
+identity when available. If only the filename suggests a board, confirm the
+profile before downloading. No radio connection or file upload is needed.
+
+The converter keeps the application bytes, version and font notice intact.
+It cannot convert signed, bootloader, stack, or erase packages. Use the
+output on the same board. Legacy metadata cannot encode a Secure hardware ID.
+
 Keep the ZIP intact. Standard OTAFIX accepts either format without a signing
 key on its matching service. If Nordic reports `INVALID OBJECT` on standard
 OTAFIX, check that you chose the Nordic app ZIP. For USB drag-and-drop, use

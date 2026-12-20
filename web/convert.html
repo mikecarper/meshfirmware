@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="description" content="Convert unsigned nRF52 application ZIPs between Legacy and Nordic Secure DFU in your browser.">
+  <title>DFU ZIP converter - Mesh Firmware</title>
+  <link rel="stylesheet" href="./src/style.css">
+  <link rel="stylesheet" href="./src/convert.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="./"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 29V11l13 9 13-9v18M7 11l13-7 13 7M20 20v16"/></svg><span>mesh<span class="brand-light">firmware</span><small>USB FLASHER</small></span></a>
+    <nav aria-label="Tools"><a href="./">Flash firmware</a><a href="./convert.html" class="active" aria-current="page">DFU ZIP converter</a></nav>
+  </aside>
+  <main class="converter">
+    <h1>DFU ZIP converter</h1>
+    <p>Convert unsigned nRF52 applications between Legacy and Nordic Secure DFU. Your ZIP stays in this browser. No radio connection needed.</p>
+    <section class="card" aria-label="Convert a firmware ZIP">
+      <label id="drop" for="zip">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 3h12l6 6v20H7z M19 3v6h6 M11 18h10l-3-3 M21 23H11l3 3"/></svg>
+        <strong>Use your own ZIP</strong>
+        <span>Drop a file here or choose one below</span>
+        <input type="file" id="zip" accept=".zip,application/zip" disabled>
+      </label>
+      <p id="status" role="status" aria-live="polite">Loading the OTAFIX board list...</p>
+      <div id="result" hidden>
+        <dl>
+          <dt>Input</dt><dd id="input-format"></dd>
+          <dt>Application</dt><dd id="app-info"></dd>
+          <dt>Board</dt><dd id="board-info"></dd>
+          <dt>Output</dt><dd id="output-name"></dd>
+        </dl>
+        <div id="manual" hidden>
+          <label for="board">Confirm the OTAFIX board profile</label>
+          <select id="board"></select>
+        </div>
+        <p id="size-warning" hidden>This image needs OTAFIX 2.4.20 or later and may overwrite saved settings. Back up before flashing.</p>
+        <button class="primary" type="button" id="save" disabled>Download converted ZIP</button>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="guide">
+      <h2 id="guide">Which ZIP do I need?</h2>
+      <p><strong>Nordic Secure DFU</strong> works with the Nordic app on standard OTAFIX 2.4.13 and later.</p>
+      <p><strong>Legacy DFU</strong> works with USB serial and Legacy Bluetooth. Use the original UF2 for drag-and-drop.</p>
+      <p>Conversion keeps the same firmware and adds no signature. Signed packages, erase tools, bootloaders and Bluetooth stack updates are unsupported.</p>
+    </section>
+  </main>
+  <script type="module" src="./src/convert.js"></script>
+</body>
+</html>

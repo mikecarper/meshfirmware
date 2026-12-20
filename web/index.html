@@ -10,7 +10,7 @@
 <body>
   <aside class="sidebar">
     <a class="brand" href="#flasher"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 29V11l13 9 13-9v18M7 11l13-7 13 7M20 20v16"/></svg><span>mesh<span class="brand-light">firmware</span><small>USB FLASHER</small></span></a>
-    <nav aria-label="Tools"><a href="#flasher" class="active">Flash firmware</a><a href="#console">Serial console</a><a href="#nearby-scopes">Nearby scopes</a><a href="#pet-tracking">Pet tracking</a><a href="#reader-books">Reader books</a><a href="#backups">Backup &amp; restore</a><a href="#capabilities">Help</a><a href="https://mikecarper.github.io/MeshCore/">MeshCore docs</a></nav>
+    <nav aria-label="Tools"><a href="#flasher" class="active">Flash firmware</a><a href="#console">Serial console</a><a href="./convert.html">DFU ZIP converter</a><a href="#nearby-scopes">Nearby scopes</a><a href="#pet-tracking">Pet tracking</a><a href="#reader-books">Reader books</a><a href="#backups">Backup &amp; restore</a><a href="#capabilities">Help</a><a href="https://mikecarper.github.io/MeshCore/">MeshCore docs</a></nav>
   </aside>
   <main>
     <header class="page-header" id="flasher">
@@ -390,6 +390,7 @@
         <div>
         <details id="bluetooth-update">
           <summary>Bluetooth update ZIP for the Nordic app</summary>
+          <p class="hint">Already have a ZIP? <a href="./convert.html">Convert between Legacy and Secure DFU</a>.</p>
           <p id="bluetooth-update-status" class="usb-workflow-help" role="status" aria-live="polite"></p>
           <div class="inline-actions"><button id="download-bluetooth-update" class="secondary" type="button" data-lock>Download Bluetooth update ZIP</button><a href="https://apps.apple.com/us/app/nrf-device-firmware-update/id1624454660">Nordic DFU for iPhone</a><a href="https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu">Nordic DFU for Android</a></div>
         </details>
