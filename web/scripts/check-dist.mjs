@@ -2,7 +2,8 @@ import { readdir, readFile, lstat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import {verifyMirrorDirectory} from './mirror-boundary.mjs';
-const allowedRoot=new Set(['index.html','catalog.json','assets','python','validators','licenses','firmware','reader','THIRD_PARTY_NOTICES.txt','wireless-update-sw.js']);
+const pages=['index.html','convert.html'];
+const allowedRoot=new Set([...pages,'catalog.json','assets','python','validators','licenses','firmware','reader','THIRD_PARTY_NOTICES.txt','wireless-update-sw.js']);
 const fieldGuides='reader/field-guides.json';
 
 export async function verifyPublicArtifact(root=new URL('../dist/',import.meta.url)) {
@@ -31,9 +32,11 @@ export async function verifyPublicArtifact(root=new URL('../dist/',import.meta.u
   await walk(root);
   assert.ok(readerGuideFound,'Missing bundled Reader field guides.');
   const mirror=await verifyMirrorDirectory(new URL('firmware/',root));
-  const html=await readFile(new URL('index.html',root),'utf8');
-  assert.ok(!html.includes('localhost')&&!html.includes('127.0.0.1'),'Published app must not call a local helper.');
-  assert.ok(/Content-Security-Policy/.test(html),'Missing CSP.');
+  for(const page of pages) {
+    const html=await readFile(new URL(page,root),'utf8');
+    assert.ok(!html.includes('localhost')&&!html.includes('127.0.0.1'),`Local helper in ${page}`);
+    assert.ok(/Content-Security-Policy/.test(html),`Missing CSP in ${page}`);
+  }
   const expected=JSON.parse(await readFile(new URL('validators/integrity.json',root),'utf8'));
   assert.deepEqual(Object.keys(expected).sort(),['meshcore_backup.py','meshcore_partition_expansion.py']);
   return {count,mirror};
