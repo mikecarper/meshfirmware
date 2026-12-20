@@ -75,22 +75,22 @@ test('2.4.17 accepts the exact release tag and packed RAK4631 identity, keeping 
   const rak={model:'RAK4631',boardId:'4631A',version:'BL_0x020411FF',softDevice:'S140 0x00B6'};
   assert.deepEqual(fileLoader(rak,'239a:0029'),{id:'wiscore_rak4631_auto',version:'2.4.17',fwid:0xb6});
   assert.equal(fileLoader(rak,'239a:002a'),null);
-  for(const version of ['v0.11.0-OTAFIX2.4.20-preview.1','v0.11.0-OTAFIX2.4.22','R_0x020414FF','TEST_0x020414FF','BL_0x02041401','BL_0x020416FF'])
+  for(const version of ['v0.11.0-OTAFIX2.4.20-preview.1','v0.11.0-OTAFIX2.4.23','R_0x020414FF','TEST_0x020414FF','BL_0x02041401','BL_0x020417FF'])
     assert.equal(fileLoader({...rak,version},'239a:0029'),null,version);
   assert.equal(fileLoader({...info,model:'Seeed XIAO nRF52840',boardId:'nRF52840-SeeedXiaoSense-v1'},'2886:0045'),null);
 });
 
-test('2.4.21 recognizes tagged and packed releases and upgrades only older loaders',()=>{
-  const snapshot=loaderSnapshot('2.4.21');
-  for(const [version,packed] of [['2.4.18','BL_0x020412FF'],['2.4.19','BL_0x020413FF'],['2.4.20','BL_0x020414FF'],['2.4.21','BL_0x020415FF']]){
+test('2.4.22 recognizes tagged and packed releases and upgrades only older loaders',()=>{
+  const snapshot=loaderSnapshot('2.4.22');
+  for(const [version,packed] of [['2.4.18','BL_0x020412FF'],['2.4.19','BL_0x020413FF'],['2.4.20','BL_0x020414FF'],['2.4.21','BL_0x020415FF'],['2.4.22','BL_0x020416FF']]){
     const info={model:'HT-n5262G',boardId:'HT-n5262G',version:'v0.11.0-OTAFIX'+version,softDevice:'S140 0x00B6'};
     const loader=fileLoader(info,'239a:0071');
     assert.deepEqual(fileLoader({...info,version:packed},'239a:0071'),loader);
     assert.equal(loader.version,version);
     const match=selectLoader(snapshot,loader);
-    assert.equal(match.assessment.offerUpdate,version!=='2.4.21');
-    assert.equal(match.item.bootloaderInfo.version,'2.4.21');
-    assert.match(match.item.bootloaderInfo.url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.21_s140_6\.1\.1\.zip$/);
+    assert.equal(match.assessment.offerUpdate,version!=='2.4.22');
+    assert.equal(match.item.bootloaderInfo.version,'2.4.22');
+    assert.match(match.item.bootloaderInfo.url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.22_s140_6\.1\.1\.zip$/);
   }
 });
 
