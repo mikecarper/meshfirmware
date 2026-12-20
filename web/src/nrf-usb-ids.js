@@ -13,3 +13,17 @@ export const nrfDfuUsbIds=Object.freeze([
 // These are mode hints only. The matching DFU descriptors are listed above.
 // Meshtastic Muzi Base declares 239a:cafe in boards/muzi-base.json.
 export const nrfApplicationUsbIds=Object.freeze(['239a:8029','239a:802a','239a:cafe','2886:8044','2886:8045']);
+
+// MeshCore variants using boards/rak4631.json all embed this USB product,
+// even when getManufacturerName() and the EndF target identify another board.
+export const rakUsbProduct='WisCore RAK4631 Board';
+export const rakUsbTargets=[
+  // Application model, EndF family, catalog hardware
+  ['RAK 4631','RAK4631','RAK WisBlock / WisMesh (RAK 4631)'],
+  ['RAK WisMesh Tag','RAK_WisMesh_Tag','RAK WisMesh Tag'],
+  ['muzi works R1 Neo','R1Neo','Muzi Works R1 Neo'],
+  ['GAT562 30S Mesh Kit','GAT562_30S_Mesh_Kit','GAT-IoT GAT562 30s'],
+  ['GAT562 EVB Pro','GAT562_Mesh_EVB_Pro','GAT-IoT GAT562 EVB Pro'],
+  ['GAT562 Mesh Tracker Pro','GAT562_Mesh_Tracker_Pro','GAT-IoT GAT562 Tracker'],
+  ['GAT562 Mesh Watch 13','GAT562_Mesh_Watch13','GAT-IoT GAT562 Mesh Watch13'],
+];

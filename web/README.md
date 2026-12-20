@@ -270,10 +270,17 @@ asks whether to save the backup. Confirm that both connections belong to the
 same physical radio. After it restarts, select its new USB DFU port. The
 flasher keeps the backup decision for the final review.
 
-If a stock LilyGo T-Echo does not answer over USB, **Review & flash** offers
-to restart the selected radio into USB DFU without a backup. Cancel and
-connect over Bluetooth first if you want to save its settings. Use the
-physical Reset control if its DFU port does not appear.
+The USB name and product ID can change when a radio enters DFU. For example,
+a GAT562 can appear as **WisCore RAK4631 Board** (`239a:8029`) while running
+and **GAT562** (`239a:002a`) in DFU. Choose the physical GAT562 variant for
+both steps. Select its new port when prompted. This change alone is normal
+and needs no recovery bridge.
+
+If a recognized native nRF52 USB port opens but the app does not answer,
+select the physical board and its update build. **Review & flash** offers
+to restart the radio into USB DFU without a backup. Cancel and connect over
+Bluetooth first if you want to save its settings. Use the physical Reset
+control if its DFU port does not appear.
 
 Meshtastic Bluetooth reads the node's local hardware, firmware version and
 role. Use a Meshtastic client to export its settings, then use USB for firmware

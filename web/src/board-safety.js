@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import {nrfDfuUsbIds} from './nrf-usb-ids.js';
+import {nrfDfuUsbIds,rakUsbProduct} from './nrf-usb-ids.js';
 import {genericNrfEraseIntent} from './generic-nrf-erase.js';
 
 const digest = bytes => bytesToHex(sha256(bytes));
@@ -14,6 +14,9 @@ export function isKnownDfu(info = {}) {
 }
 
 export function rakFamily(value = '') {
+  // This exact USB product string also occurs in GAT562 and R1 Neo images.
+  // Require independent RAK evidence (model, OTA name or verified EndF).
+  if (String(value).trim().toLowerCase()===rakUsbProduct.toLowerCase()) return 'unknown';
   const text = String(value), rak3401 = /rak[\s_-]*3401/i.test(text), rak4631 = /rak[\s_-]*4631|wismesh[\s_-]*tag/i.test(text);
   return rak3401 && rak4631 ? 'ambiguous' : rak3401 ? 'rak3401' : rak4631 ? 'rak4631' : 'unknown';
 }

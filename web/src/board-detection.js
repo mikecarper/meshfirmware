@@ -2,6 +2,7 @@
 // Compare complete model strings. Do not strip vendors, suffixes, or revisions:
 // V4 and V4 R8 (or an internal/SD bootloader) are not interchangeable.
 import {canonicalHardware} from './hardware-aliases.js';
+import {rakUsbProduct,rakUsbTargets} from './nrf-usb-ids.js';
 const normalize=value=>typeof value==='string'&&value.length<=256?value.trim().toLowerCase().replace(/[\s_-]+/g,' '):'';
 const unique=values=>[...new Set(values)].sort();
 const pagerModel='LilyGo T-LoRa Pager';
@@ -38,8 +39,8 @@ const modelAliases=[
   ['Muzi Base Duo',['Muzi Works Base Duo']],
   ['Muzi Base',['Muzi Works Base Uno','Muzi Works Base Duo']],
   ['Muzi Base (radio not detected)',['Muzi Works Base Uno','Muzi Works Base Duo']],
-  ['RAK 4631',['RAK WisBlock / WisMesh (RAK 4631)']],
-  ['WisCore RAK4631 Board',['RAK WisBlock / WisMesh (RAK 4631)']],
+  ...rakUsbTargets.map(([model,,hardware])=>[model,[hardware]]),
+  [rakUsbProduct,rakUsbTargets.map(([,,hardware])=>hardware)],
   ['RAK 3401',['RAK WisMesh 1W Booster (3401 + 13302)']],
   ['RAK 3112',['RAK WisBlock 3112']],
   ['Seeed Xiao-nrf52',['Seeed Studio Xiao nRF52 WIO']],
@@ -61,10 +62,6 @@ const modelAliases=[
   ['Seeed SenseCAP Indicator ESP-NOW',['Seeed Studio SenseCAP Indicator ESP-NOW']],
   ['ProMicro DIY',['ProMicro nrf52 (faketec)']],
   ['Minewsemi',['Minewsemi ME25LS01']],
-  ['GAT562 30S Mesh Kit',['GAT-IoT GAT562 30s']],
-  ['GAT562 EVB Pro',['GAT-IoT GAT562 EVB Pro']],
-  ['GAT562 Mesh Tracker Pro',['GAT-IoT GAT562 Tracker']],
-  ['GAT562 Mesh Watch 13',['GAT-IoT GAT562 Mesh Watch13']],
   ['Heltec Mesh Solar',['Heltec MeshSolar / MeshTower']],
   ['LILYGO T-LoRa V2.1-1.6',['LilyGo LoRa32 V2.1_1.6']],
   ['LilyGo T-Impulse-Plus',['LilyGo T-Impulse Plus nRF52840']],
@@ -104,6 +101,7 @@ export function detectBoard({items=[],deviceModel='',radioChip='',usbInfo={}}={}
     const exact=available.filter(item=>names.has(normalize(canonicalHardware(item.hardware))));
     const matches=exact.length||aliases.has(model)?exact:available.filter(item=>item.bootloaderInfo?.hardwareId&&model===normalize(item.bootloaderInfo.hardwareId));
     const candidates=unique(matches.map(item=>canonicalHardware(item.hardware)));
+    if(model===normalize(rakUsbProduct))return {hardware:null,candidates,architecture:'nrf52',source:'shared-usb-product',reason:'Several nRF52 boards use the WisCore USB name. Select the physical board. Its DFU port can have a different name and product ID.'};
     if(sharedModels.has(model))return {hardware:null,candidates,source:'application-model',reason:'The older running model is shared by different hardware or firmware targets. Choose the exact target manually; filtering the catalog does not establish it.'};
     if(candidates.length===1)return {hardware:candidates[0],candidates,source:'application-model',reason:'Exact running-firmware model matched the catalog. This selects hardware only; it is not independent physical-board proof.'};
     return {hardware:null,candidates,source:'application-model',reason:candidates.length?'The reported model matches multiple catalog boards; choose the exact hardware manually.':'No complete exact catalog match for the reported model; choose hardware manually. Truncated or similar names are not guessed.'};

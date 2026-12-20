@@ -790,9 +790,10 @@ function updateReconnectCallout(){
   if(needed){
     const nrf=state.recovery||state.pkg?.architecture==='nrf52'||$('transport-mode').value==='nrf52';
     $('reconnect-detail').textContent=application?'The transfer finished, but startup is not verified yet. Click below and choose the same radio’s application USB port — not DFU/ROM. Verification starts automatically; it does not flash or reset the radio. The browser requires a fresh click if that interface needs permission.':nrf?'The radio restarted into DFU mode. Click below and select the same radio’s DFU USB port to continue.':'Click below and select the same radio’s returning USB bootloader port to continue. Keep USB and power connected.';
-    if(nrfPrepareNeedsPort)$('reconnect-detail').textContent=state.nrfPrepareResume.reviewAfterReconnect
+    if(nrfPrepareNeedsPort)$('reconnect-detail').textContent=(state.nrfPrepareResume.reviewAfterReconnect
       ?'Keep USB plugged in. Select the same radio\'s DFU port to open the final review.'
-      :'Keep USB plugged in. Select the same radio\'s DFU USB port; then choose Review & flash. Your backup decision is retained.';
+      :'Keep USB plugged in. Select the same radio\'s DFU USB port; then choose Review & flash. Your backup decision is retained.')+
+      ' The USB name and product ID can change in DFU.';
     $('select-port').setAttribute('aria-describedby','reconnect-detail');
   }else{
     $('select-port').removeAttribute('aria-describedby');
@@ -927,7 +928,7 @@ function nextFlasherControl(){
   }
   if(state.recovery?.phase==='reselect-dfu')return 'select-port';
   if(state.port&&state.nrfDfuPortRequired===state.port&&
-    !(canRestartTEchoApplication()&&(state.applicationProbeFailed||directFlashSelected()))&&
+    !(canRestartNrfApplication()&&(state.applicationProbeFailed||directFlashSelected()))&&
     !(state.installMode==='update'&&!directFlashSelected()&&matchingBluetoothBackup()))return 'select-port';
   if(isBootloaderInfo()&&!dfuIds.has(portId(state.port))&&!$('already-bootloader').checked)return 'select-port';
   if(state.migration?.uart&&!state.migration.settled&&!['writing','written'].includes(state.migration.phase))return 'wait-migration';
@@ -961,7 +962,7 @@ function updateNextAction(options){
   if(['hardware','role','artifact'].includes(id))$('firmware-choices').open=true;
   if(['finish','wait-migration'].includes(id))revealPanel('verification-options');
   if(id==='transport-mode')revealPanel('connection-options');
-  if(id==='select-port'&&state.port&&state.nrfDfuPortRequired===state.port)$('step-guidance').textContent=tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance();
+  if(id==='select-port'&&state.port&&state.nrfDfuPortRequired===state.port)$('step-guidance').textContent=nrfSoftwareDfuAdvice()||nrfDfuPortGuidance();
   if(id==='choose-erase-file'||id==='muzi-erase-usb') {
     $('firmware-choices').open=true;
     $('step-guidance').textContent='Choose a recovery option under Installation before preparing an erase.';
@@ -1178,7 +1179,7 @@ async function operation(callback,{scrollNextStep=true,resumeWorkflow=true,repor
       notice(`${error.message} `+(fresh?'Chunked retry cannot continue: use Discard ESP retry record, then explicitly inspect and authorize a fresh write/wipe. Any partition migration remains pending.':"Select the SAME physical radio's waiting ROM port without resetting, inspect the original image, then acknowledge a bounded chunked retry."),true);
     }else if(!state.verification&&error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true&&nrfApplicationUsbIds.includes(portId(state.port))){
       const bluetooth=navigator.bluetooth?.requestDevice?' Use Connect via Bluetooth to identify or back up a Bluetooth Companion.':'';
-      notice((tEchoSoftwareDfuAdvice()||nrfDfuPortGuidance())+bluetooth);
+      notice((nrfSoftwareDfuAdvice()||nrfDfuPortGuidance())+bluetooth);
     }else if(serialControlSignalError(error))notice(state.migration?'USB control failed during partition expansion. Keep power connected and use the migration recovery controls.':'USB control failed. Reconnect the cable and select the same radio again.',true);
     else notice(error.message || String(error),!error.backupApplicationRequired&&!(error.code==='APPLICATION_UNIDENTIFIED'&&error.usbSerialAvailable===true));
     if(nrfDfuDetail)$('nrf-dfu-help').scrollIntoView?.({behavior:'smooth',block:'start'});
@@ -2757,6 +2758,7 @@ async function readApplication(link,{verification=null,reportOnly=false,expected
   }
   const architectures=new Set(state.items.filter(i=>i.hardware===board.hardware).map(i=>i.architecture));
   if(board.hardware&&architectures.size===1)device.architecture=[...architectures][0];
+  else if(!device.architecture&&board.architecture==='nrf52')device.architecture='nrf52';
   device.bootloaderVersion=null;
   device.usbMode=null;
   device.usbModeStatus='unavailable';device.usbModeFallback=null;
@@ -3728,11 +3730,11 @@ async function ensureBackup() {
     if(answer!=='skip')fail('Cancelled before reset or flash.');
     if(state.port!==port||state.generation!==generation||state.pkg!==pkg||state.device!==device)fail('Selected device or firmware changed. Prepare again before continuing.');
     state.backupApproved={sha256:state.pkg?.sha256||'touch',port:state.port,publicKey:null,skipped:true,sourceFirmware:'meshtastic'};return;
-  } else if(canRestartTEchoApplication()&&state.applicationProbeFailed) {
-    const port=state.port,generation=state.generation,pkg=state.pkg;
-    const answer=await choose('Settings backup unavailable over USB','The T-Echo did not answer over USB. Cancel and connect the same Companion over Bluetooth to back it up, or restart the selected T-Echo into USB DFU now.',[['cancel','Cancel update'],['skip','Restart without backup']]);
+  } else if(canRestartNrfApplication()&&state.applicationProbeFailed) {
+    const port=state.port,generation=state.generation,pkg=state.pkg,hardware=selectedHardware();
+    const answer=await choose('Settings backup unavailable over USB',`USB did not identify the radio. Confirm the selected port belongs to your ${hardware}. Cancel and connect the same Companion over Bluetooth to back it up, or restart into USB DFU now. The USB name and product ID can change.`,[['cancel','Cancel update'],['skip','Restart without backup']]);
     if(answer!=='skip')fail('Preparation stopped before reset or flash.');
-    if(state.port!==port||state.generation!==generation||state.pkg!==pkg)fail('The selected radio or firmware changed. Review again.');
+    if(state.port!==port||state.generation!==generation||state.pkg!==pkg||selectedHardware()!==hardware||!canRestartNrfApplication())fail('The selected radio or firmware changed. Review again.');
     state.backupApproved={sha256:pkg.sha256,port,publicKey:null,skipped:true};
     return;
   }
@@ -3798,17 +3800,17 @@ function bluetoothBackupForUpdate(){
 function canUseBluetoothHandoff(){
   return !state.handoff&&(!directFlashSelected()||backupBeforeBootloaderWrite())&&nrfApplicationUsbIds.includes(portId(state.port))&&!!bluetoothBackupForUpdate();
 }
-function canRestartTEchoApplication(){
-  // Stock T-Echo's USB interface handles the Arduino DFU reset even when
-  // Companion is running over Bluetooth. This shared ID is only a mode hint.
-  if($('already-bootloader').checked||state.installMode!=='update'||continuingDeviceFlow()||state.device||currentNrfLastAttempt()||portId(state.port)!=='239a:8029'||canonicalHardware(selectedHardware())!=='LilyGo T-Echo')return false;
+function canRestartNrfApplication(){
+  // A BLE-only app can still expose native CDC for the 1200-baud restart.
+  // Only offer it after a target is chosen. DFU requires a new port selection.
+  if($('already-bootloader').checked||state.installMode!=='update'||continuingDeviceFlow()||state.device||currentNrfLastAttempt()||
+    !nrfApplicationUsbIds.includes(portId(state.port))||!selectedHardware()||!selectedNrfFirmware())return false;
   const pkg=state.pkg;
-  if(!pkg)return selectedNrfFirmware();
-  return pkg.architecture==='nrf52'&&pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.destructive&&!pkg.expert;
+  return !pkg||(pkg.kind==='application'&&pkg.mode===4&&!pkg.erase&&!pkg.destructive&&!pkg.expert);
 }
-function tEchoSoftwareDfuAdvice(){
-  return state.applicationProbeFailed&&portId(state.port)==='239a:8029'
-    ?'Select LilyGo T-Echo and its update build. Review & flash can restart it into USB DFU.'
+function nrfSoftwareDfuAdvice(){
+  return state.applicationProbeFailed&&state.installMode==='update'&&nrfApplicationUsbIds.includes(portId(state.port))
+    ?'Select your physical board and its update build. Review & flash can restart it into USB DFU. The USB name and product ID can change.'
     :'';
 }
 function nrfDfuPortGuidance(){
@@ -3955,8 +3957,9 @@ function verificationModelMatches(expected,device){
   // New Keymind firmware distinguishes these formerly shared model strings.
   // Accept that refinement only for the selected catalog target and the same
   // verified public identity, never by choosing one hidden/filtered variant.
-  const legacy=['Seeed Wio Tracker L1','Seeed SenseCAP Indicator'].includes(expected.model),target=canonicalHardware(expected.hardware||'');
-  return !!(legacy&&target&&/^[a-f0-9]{64}$/i.test(expected.publicKey||'')&&device.publicKey===expected.publicKey&&after.hardware===target&&before.candidates.includes(target));
+  const shared=before.source==='shared-usb-product'||['Seeed Wio Tracker L1','Seeed SenseCAP Indicator'].includes(expected.model);
+  const target=canonicalHardware(expected.hardware||'');
+  return !!(shared&&target&&/^[a-f0-9]{64}$/i.test(expected.publicKey||'')&&device.publicKey===expected.publicKey&&after.hardware===target&&before.candidates.includes(target));
 }
 function queueVerification(pkg,options){if(wadameshSelected()||state.plan?.writesBootSlot===false||state.plan?.writesBootSlot===null){clearVerification();return;}state.verification=verificationRecord(pkg,options);persistFlow('verification','meshfirmware.verifyApplication');}
 function completeNrfTransfer(pkg){
@@ -5734,13 +5737,13 @@ async function resolveNrfPortMode(pkg){
     }
   }
   if(!currentNrfLastAttempt()&&currentNrfApplication())return;
-  if(canRestartTEchoApplication()&&state.applicationProbeFailed&&!state.skipBackupForOperation)return;
-  if(state.skipBackupForOperation&&canRestartTEchoApplication()){
-    const answer=await choose('Restart the T-Echo into USB DFU?',
-      'Confirm that the selected USB port belongs to your T-Echo. Keep it plugged in while it restarts, then select its new DFU port. You’ll review the firmware before it’s written.',
+  if(canRestartNrfApplication()&&state.applicationProbeFailed&&!state.skipBackupForOperation)return;
+  if(state.skipBackupForOperation&&canRestartNrfApplication()){
+    const answer=await choose(`Restart the ${hardware} into USB DFU?`,
+      `Confirm that the selected USB port belongs to your ${hardware}. Keep it plugged in while it restarts, then select its new DFU port. Its name and product ID can change. You’ll review the firmware before it’s written.`,
       [['stop','Cancel'],['continue','Restart into USB DFU']]);
     assertCurrent();
-    if(answer!=='continue'||!canRestartTEchoApplication())fail('Preparation stopped before USB restart.');
+    if(answer!=='continue'||!canRestartNrfApplication())fail('Preparation stopped before USB restart.');
     return;
   }
   requireNrfDfuPort();
@@ -5796,8 +5799,11 @@ async function prepareRecoveryApplication(pkg,recovery){
   assertCurrent();
   const match=checkUsbApplication(pkg,info,recovery.hardware);
   if(!replacing&&recovery.returnProfile&&!sameDfuProfile(recovery.returnProfile,info))fail('The returning DFU profile changed. No application was sent.');
-  if(!match.hardware||match.id!==item.bootloaderInfo.profile)fail('Cannot confirm a unique matching DFU profile. No application was sent.');
+  if(match.id!==item.bootloaderInfo.profile)fail('Cannot confirm a matching DFU profile. No application was sent.');
+  // A shared profile can confirm the loader, never the specific carrier.
+  // Keep this manual even when the same USB interface comes back.
   const warning=(recovery.eraseComplete?'':'The previous erase was not confirmed. Stored data may remain. ')+
+    (match.hardware?'':`Several boards share this bootloader. Check that the physical board is ${recovery.hardware}. `)+
     'Confirm this is the same physical radio. Only the selected application will be sent. The erase will not be repeated.';
   if(!await confirm(replacing?'Replace the pending application?':'Continue without another erase?',
     recovery.hardware+'\n'+(replacing?recovery.name+' → ':'')+pkg.name+'\nSHA-256 '+pkg.sha256,warning,'APPLICATION ONLY'))return;
@@ -6088,7 +6094,13 @@ async function inspectDfuReturn(port,expected){
     return;
   }
   const match=info?.profile&&resolveDfuProfile(info.profile,state.bootloaderCatalog?.manifest,state.recoveryCatalog,state.items);
-  const compatible=match?.compatible&&match.hardware&&canonicalHardware(match.hardware)===canonicalHardware(expected.hardware||'');
+  // A shared DFU profile cannot select a board. It can corroborate the exact
+  // catalog item retained from this write for a new, manual review.
+  const item=state.item,target=canonicalHardware(expected.hardware||'');
+  const compatible=match?.compatible&&target&&(match.hardware?canonicalHardware(match.hardware)===target:
+    item?.project==='MeshCore'&&item.action==='flash'&&item.architecture==='nrf52'&&!item.local&&
+    state.items.includes(item)&&item.name===pkg?.name&&canonicalHardware(item.hardware)===target&&
+    item.bootloaderInfo?.profile===match.id);
   if(!compatible||!info.idle||info.low||info.profile.recovery||!ordinaryNrfApplication(pkg)||pkg.sha256!==expected.sha256||
      pkg.appSize>info.capacity||state.recovery||state.migration||state.espRecovery||state.plan){
     notice(detail+' Check the board, power and application build before retrying. No reset or write was sent.',true);

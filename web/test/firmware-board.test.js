@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {assessFirmwareBoard} from '../src/firmware-board.js';
+import {assessBoard} from '../src/board-safety.js';
+import {detectBoard} from '../src/board-detection.js';
 import {hash,inspectFirmware} from '../src/firmware.js';
 
 const encode=value=>new TextEncoder().encode(value);
@@ -21,6 +23,36 @@ function merged(identities){
   for(const [index,identity]of identities.entries()){const at=index*32,offset=0x10000+index*0x10000;table.fill(0,at,at+32);view.setUint16(at,0x50aa,true);view.setUint32(at+4,offset,true);view.setUint32(at+8,0x10000,true);table.set(encode('app'+index),at+12);table[at+3]=index;bytes.set(endf(identity.hardware,identity),offset);}
   bytes.set(table,0x8000);return inspectFirmware('custom.bin',bytes);
 }
+
+test('a shared WisCore USB product cannot override an exact application model or EndF family',()=>{
+  const product='WisCore RAK4631 Board';
+  for(const [model,tag,hardware,family] of [
+    ['GAT562 30S Mesh Kit','GAT562_30S_Mesh_Kit','GAT-IoT GAT562 30s','unknown'],
+    ['GAT562 EVB Pro','GAT562_Mesh_EVB_Pro','GAT-IoT GAT562 EVB Pro','unknown'],
+    ['GAT562 Mesh Tracker Pro','GAT562_Mesh_Tracker_Pro','GAT-IoT GAT562 Tracker','unknown'],
+    ['GAT562 Mesh Watch 13','GAT562_Mesh_Watch13','GAT-IoT GAT562 Mesh Watch13','unknown'],
+    ['muzi works R1 Neo','R1Neo','Muzi Works R1 Neo','unknown'],
+    ['RAK WisMesh Tag','RAK_WisMesh_Tag','RAK WisMesh Tag','rak4631'],
+    ['RAK 4631','RAK4631',rak4631,'rak4631'],
+  ]){
+    const inventory=[catalog(hardware),catalog(rak4631)];
+    const payload=encode(product+'\0'+model+'\0');
+    for(const pkg of [{...nrf(),payload,payloadHash:hash(payload)},nrf(tag)]){
+      const result=assessFirmwareBoard({pkg,hardware,device:device(model),items:inventory});
+      assert.equal(result.status,'match',model+' '+result.reason);
+      assert.deepEqual(result.payloadCandidates,[hardware]);
+      assert.equal(assessFirmwareBoard({pkg,hardware:rak3401,items}).status,'mismatch');
+    }
+    const pkg={...nrf(),payload,payloadHash:hash(payload)};
+    const board=assessBoard(pkg,{deviceModel:model,selectedHardware:hardware,usbText:product});
+    assert.equal(board.payloadFamily,family,model);
+    assert.equal(board.requiresOverride,false,model);
+  }
+  // A filtered catalog and a generic product alone must never establish RAK.
+  assert.equal(detectBoard({deviceModel:product,items:[catalog(rak4631)]}).hardware,null);
+  const payload=encode(product+'\0'),pkg={...nrf(),payload,payloadHash:hash(payload)};
+  assert.equal(assessFirmwareBoard({pkg,hardware:rak4631,device:device(product),items}).status,'unknown');
+});
 
 test('nRF52 byte identity matches an exact connected board without trusting the ZIP filename',()=>{
   const pkg=nrf('t1000e');pkg.name='wrong-rak3401-name.zip';

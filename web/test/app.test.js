@@ -66,7 +66,7 @@ import {crc16} from '../src/firmware.js';
 import {readCurrentUf2} from '../src/current-uf2.js';
 import {chooseSecureDfuDevice} from '../src/secure-ble-dfu.js';
 import {sameDfuProfile,dfuProfileVersion} from '../src/dfu-recovery.js';
-import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile} from '../src/secure-ble-package.js';
+import {nordicApplicationZip,prepareUnsignedSecureDfu,secureBleTarget,resolveDfuProfile,profileId} from '../src/secure-ble-package.js';
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const source=(await readFile(new URL('../src/app.js',import.meta.url),'utf8')).replace(/^import .*;\r?$/gm,'');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
@@ -1506,6 +1506,36 @@ test('a rejected RAK3401 final build can be replaced after explicit review witho
   assert.equal(ui.evaluate('state.recovery'),null);
 });
 
+async function gatRecoveryWorkbench(){
+  const ui=await rakRecoveryWorkbench(),hardware='GAT-IoT GAT562 30s',id='gat562',url='gat562_bootloader_s140_6.1.1.zip';
+  ui.context.pkg.name='GAT562_30S_Mesh_Kit_repeater.zip';
+  Object.assign(ui.context.rak,{hardware,name:ui.context.pkg.name,bootloaderInfo:{profile:id,url}});
+  ui.context.manifest.profiles.push({id,storage:'internal',files:{zip:{name:url}}});
+  ui.info.profile={hardwareVersion:profileId(id),fwid:0xb6,flags:0x81,recovery:false};
+  return ui;
+}
+
+test('shared GAT562 DFU can resume an explicitly confirmed application without another erase',async()=>{
+  for(const scenario of ['approved','declined','different-loader']){
+    const ui=await gatRecoveryWorkbench(),sent=[],tokens=[];
+    if(scenario==='different-loader')ui.info.profile={hardwareVersion:profileId('wiscore_rak3401_auto'),fwid:0xb6,flags:0xab,recovery:false};
+    ui.evaluate("state.plan=null;state.recovery={name:'previous.zip',sha256:'d'.repeat(64),hardware:rak.hardware,phase:'final',eraseComplete:false};controls()");
+    ui.context.confirm=async(_title,_detail,warning,token)=>{
+      tokens.push(token);
+      if(token==='APPLICATION ONLY')assert.match(warning,/Several boards.*GAT-IoT GAT562 30s/);
+      return scenario!=='declined';
+    };
+    ui.context.flashNrf=async(_,pkg,_progress,options)=>{
+      assert.equal(options.requireProfile,true);
+      options.checkProfile(ui.info.profile,ui.info);
+      sent.push(pkg.name);
+    };
+    await ui.elements.get('flash').onclick();
+    assert.equal(tokens.includes('APPLICATION ONLY'),scenario!=='different-loader',ui.elements.get('notice').textContent);
+    assert.deepEqual(sent,scenario==='approved'?[ui.context.pkg.name]:[],scenario+' '+ui.elements.get('notice').textContent);
+  }
+});
+
 test('application-only recovery cannot substitute a different radio, unsafe image, or stale consent',async()=>{
   for(const scenario of ['changed-port','changed-profile','different-hardware','wrong-softdevice','too-large','silent','declined','eraser','bundle','timeout-then-recover']){
     const ui=await rakRecoveryWorkbench(),sent=[],tokens=[];
@@ -1541,9 +1571,9 @@ test('application-only recovery cannot substitute a different radio, unsafe imag
   }
 });
 
-test('a RAK3401 returning to DFU after an application write gets diagnostics, never a second erase or automatic launch',async()=>{
-  for(const scenario of ['image','missing','low','busy','different','loop','match','mismatch','eraser']){
-    const ui=await rakRecoveryWorkbench(),sent=[];
+test('a radio returning to DFU gets diagnostics, never a second erase or automatic launch',async()=>{
+  for(const scenario of ['image','missing','low','busy','different','loop','match','mismatch','eraser','shared','shared-wrong-item']){
+    const ui=scenario.startsWith('shared')?await gatRecoveryWorkbench():await rakRecoveryWorkbench(),sent=[];
     ui.evaluate("state.plan.erasePkg=null;state.plan.installMode=state.installMode='update';state.backup={captured:true};");
     ui.context.confirm=async()=>true;
     ui.context.flashNrf=async(link,pkg)=>{
@@ -1552,6 +1582,7 @@ test('a RAK3401 returning to DFU after an application write gets diagnostics, ne
     };
     ui.context.readUsbLoader=async port=>{
       assert.equal(port,ui.port);
+      if(scenario==='shared-wrong-item')ui.evaluate('state.item={...rak,hardware:"GAT-IoT GAT562 Tracker"};state.items=[state.item]');
       const info={...ui.info,low:scenario==='low',bootLoop:scenario==='loop',idle:scenario!=='busy'};
       if(scenario==='missing')info.available=[];
       if(scenario==='different')info.profile={...info.profile,hardwareVersion:2};
@@ -1562,7 +1593,7 @@ test('a RAK3401 returning to DFU after an application write gets diagnostics, ne
     };
     await ui.elements.get('flash').onclick();
     await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(sent,['RAK_3401_repeater.zip']);
+    assert.deepEqual(sent,[ui.context.pkg.name]);
     assert.match(ui.elements.get('notice').textContent,/returned to DFU/);
     assert.equal(ui.evaluate('state.backup.captured'),true);
     if(scenario==='match'){
@@ -1572,7 +1603,7 @@ test('a RAK3401 returning to DFU after an application write gets diagnostics, ne
     }
     if(scenario==='mismatch')assert.match(ui.elements.get('notice').textContent,/differ from/);
     if(scenario==='eraser')assert.match(ui.elements.get('notice').textContent,/factory erase utility is still installed/);
-    if(['low','busy','different','match'].includes(scenario)){
+    if(['low','busy','different','match','shared-wrong-item'].includes(scenario)){
       assert.equal(ui.evaluate('state.plan'),null);
       assert.ok(ui.evaluate('state.verification'));
     }else{
@@ -2373,6 +2404,25 @@ test('a real startup check accepts new Wio E-Ink reporting after a legacy-model 
   ui.context.detectMeshCore=async()=>({model:'Seeed Wio Tracker L1 E-Ink',publicKey:ui.context.expected.publicKey,role:'common-cli',version:'v1.18.0.1'});
   ui.context.SerialLink=class{async open(){ui.calls.push('open');}async close(){ui.calls.push('close');}async command(command){ui.calls.push(command);return command==='ver'?'MeshCore v1.18.0.1':'Unknown command';}};
   await ui.elements.get('verify-app').onclick();assert.equal(ui.evaluate('state.verification'),null);assert.equal(ui.evaluate('state.finishedFirmware.verified'),true);assert.match(ui.elements.get('notice').textContent,/Application startup verified/);assert.deepEqual(ui.calls,['open','get bootloader.ver','ota slots','ver','close']);
+});
+
+test('GAT562 startup verification accepts the specific model on a returning application port only for the same node',async()=>{
+  for(const scenario of ['same','other-key','other-board']){
+    const ui=workbench();await Promise.resolve();
+    const model='GAT562 30S Mesh Kit',hardware='GAT-IoT GAT562 30s',key='11'.repeat(32);
+    const payload=new TextEncoder().encode('WisCore RAK4631 Board\0'+model+'\0GAT562_OTA\0');
+    ui.context.assessBoard=assessBoard;
+    ui.context.pkg=fakePackage({name:'GAT562_30S_Mesh_Kit_repeater.zip',mode:4,payload,payloadHash:firmwareHash(payload)});
+    ui.context.inventory=[t114MeshtasticItem({hardware,role:'repeater',name:ui.context.pkg.name}),t114MeshtasticItem({hardware:'GAT-IoT GAT562 Tracker'})];
+    ui.context.previous={model:'WisCore RAK4631 Board',publicKey:key,architecture:'nrf52'};
+    ui.evaluate('state.items=inventory;state.item=inventory[0];state.pkg=pkg;state.device=previous;queueVerification(pkg);state.device=null;');
+    ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x8029});
+    ui.context.detectMeshCore=async()=>({model:scenario==='other-board'?'GAT562 Mesh Tracker Pro':model,publicKey:scenario==='other-key'?'22'.repeat(32):key,role:'common-cli',version:'v1.18.0.1'});
+    serialMock(ui);
+    await ui.elements.get('select-port').onclick();
+    assert.equal(ui.evaluate('state.verification===null'),scenario==='same',ui.elements.get('notice').textContent);
+    assert.match(ui.elements.get('notice').textContent,scenario==='same'?/Application startup verified/:scenario==='other-key'?/public identity differs/:/model differs/);
+  }
 });
 
 test('successful startup replaces pre-flash Meshtastic, downgrade and reset-pending messages without changing the selected image',async()=>{
@@ -4827,9 +4877,9 @@ test('a matching Bluetooth backup resumes preparation on the chosen DFU port wit
   assert.deepEqual(ui.calls,['bluetooth-chooser','bluetooth-open','chooser','confirm-restart','touch','choose-dfu','confirm-flash']);
 });
 
-async function tEchoWithoutBackupWorkbench(){
-  const name='LilyGo_T-Echo_companion_radio_full-v1.18.0.2.zip';
-  const item=t114MeshtasticItem({hardware:'LilyGo T-Echo',name});
+async function nativeNrfWithoutBackupWorkbench(hardware='LilyGo T-Echo',target='LilyGo_T-Echo'){
+  const name=target+'_companion_radio_full-v1.18.0.2.zip';
+  const item=t114MeshtasticItem({hardware,name});
   const ui=workbench({productionDefaults:true,catalogPromise:Promise.resolve({items:[item],warnings:[],generatedAt:new Date().toISOString()})});
   await new Promise(resolve=>setImmediate(resolve));
   serialMock(ui);
@@ -4838,7 +4888,7 @@ async function tEchoWithoutBackupWorkbench(){
   ui.context.captureBackup=async()=>assert.fail('Skip backup must bypass application backups');
   ui.context.flashNrf=async()=>assert.fail('DFU preparation cannot write firmware');
   await ui.elements.get('select-port').onclick();
-  assert.match(ui.elements.get('notice').textContent,/LilyGo T-Echo.*Review & flash.*restart it into USB DFU/);
+  assert.match(ui.elements.get('notice').textContent,/physical board.*Review & flash.*restart it into USB DFU/);
   ui.elements.get('hardware').value=item.hardware;
   await ui.elements.get('hardware').onchange();
   ui.elements.get('artifact').value='0';
@@ -4852,12 +4902,45 @@ async function tEchoWithoutBackupWorkbench(){
   return ui;
 }
 
+test('GAT562 switches from WisCore 8029 to serial DFU 002a and retains the chosen update',async()=>{
+  const hardware='GAT-IoT GAT562 30s',model='GAT562 30S Mesh Kit';
+  const ui=await nativeNrfWithoutBackupWorkbench(hardware,'GAT562_30S_Mesh_Kit');
+  const payload=new TextEncoder().encode('WisCore RAK4631 Board\0'+model+'\0GAT562_OTA\0');
+  Object.assign(ui.context.pkg,{payload,payloadHash:firmwareHash(payload),appSize:payload.length});
+  Object.assign(ui.context,{assessBoard,assessFirmwareBoard});
+  ui.context.choose=async(title)=>{assert.match(title,/GAT562 30s/);return 'continue';};
+  ui.context.touch1200=async(port,mode)=>{assert.equal(port,ui.port);assert.equal(mode,'nrf52');ui.calls.push('touch');ui.serialEvents.disconnect({port});};
+  await ui.elements.get('flash').onclick();
+  assert.equal(ui.evaluate('state.nrfPrepareResume.pkg'),ui.context.pkg);
+  assert.match(ui.elements.get('reconnect-detail').textContent,/name and product ID can change/);
+  // Selecting the application again must leave the pending review intact.
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.evaluate('state.plan'),null);
+  assert.equal(ui.evaluate('state.nrfPrepareResume.pkg'),ui.context.pkg);
+  const dfu={getInfo:()=>({usbVendorId:0x239a,usbProductId:0x002a})};
+  ui.context.navigator.serial.requestPort=async()=>dfu;
+  const tokens=[];
+  ui.context.confirm=async(_title,_detail,_warning,token)=>{tokens.push(token);return token!=='FLASH';};
+  await ui.elements.get('select-port').onclick();
+  assert.equal(ui.evaluate('state.plan.port'),dfu);
+  assert.equal(ui.evaluate('selectedHardware()'),hardware);
+  assert.deepEqual(tokens,['FLASH UNVERIFIED BOARD','FLASH']);
+  assert.equal(ui.calls.filter(call=>call==='touch').length,1);
+  ui.context.model=model;
+  ui.evaluate('state.device={model,publicKey:"11".repeat(32),architecture:"nrf52"}');
+  assert.equal(ui.evaluate('firmwareBoardAssessment(pkg).status'),'match');
+  assert.equal(ui.evaluate('verificationRecord(pkg).family'),'unknown');
+  ui.evaluate('state.device.model="WisCore RAK4631 Board"');
+  assert.equal(ui.evaluate('verificationModelMatches(verificationRecord(pkg),{model,publicKey:"11".repeat(32)})'),true);
+  assert.equal(ui.evaluate('verificationModelMatches(verificationRecord(pkg),{model,publicKey:"22".repeat(32)})'),false);
+});
+
 test('a stock T-Echo USB port can restart into DFU without a backup or physical reset',async()=>{
-  const ui=await tEchoWithoutBackupWorkbench();
+  const ui=await nativeNrfWithoutBackupWorkbench();
   ui.evaluate('state.bluetooth={device:{role:"companion",model:"LilyGo T-Echo"},link:{connected:true},backup:null};');
   ui.context.choose=async(title,detail)=>{
-    assert.match(title,/Restart the T-Echo into USB DFU/);
-    assert.match(detail,/USB port belongs to your T-Echo/);
+    assert.match(title,/Restart the LilyGo T-Echo into USB DFU/);
+    assert.match(detail,/USB port belongs to your LilyGo T-Echo/);
     ui.calls.push('confirm-restart');return 'continue';
   };
   ui.context.touch1200=async(port,mode)=>{
@@ -4884,7 +4967,7 @@ test('a stock T-Echo USB port can restart into DFU without a backup or physical 
 });
 
 test('a BLE-only T-Echo can reach the USB restart choice without opening Advanced',async()=>{
-  const ui=await tEchoWithoutBackupWorkbench();
+  const ui=await nativeNrfWithoutBackupWorkbench();
   ui.elements.get('skip-backup').checked=false;
   await ui.elements.get('skip-backup').onchange();
   ui.context.choose=async(title,detail)=>{
@@ -4901,19 +4984,23 @@ test('a BLE-only T-Echo can reach the USB restart choice without opening Advance
   assert.equal(ui.evaluate('state.nrfPrepareResume.skipped'),true);
 });
 
-test('T-Echo software restart requires an application update and a current USB confirmation',async()=>{
-  for(const scenario of ['cancel','changed-port','bootloader-update','other-variant']){
-    const ui=await tEchoWithoutBackupWorkbench();
+test('native software restart requires an application update and a current USB confirmation',async()=>{
+  for(const scenario of ['cancel','changed-port','bootloader-update','changed-variant','other-usb']){
+    const ui=await nativeNrfWithoutBackupWorkbench();
     ui.context.touch1200=async()=>ui.calls.push('touch');
     ui.context.choose=async()=>{
       ui.calls.push('confirm-restart');
       if(scenario==='changed-port')ui.serialEvents.disconnect({port:ui.port});
+      if(scenario==='changed-variant')ui.evaluate('state.items[0].hardware="LilyGo T-Echo Lite";$("hardware").value="LilyGo T-Echo Lite";');
       return scenario==='cancel'?'stop':'continue';
     };
     if(scenario==='bootloader-update')ui.context.pkg.mode=5;
-    if(scenario==='other-variant')ui.evaluate('state.items[0].hardware="LilyGo T-Echo Lite";$("hardware").value="LilyGo T-Echo Lite";');
+    if(scenario==='other-usb'){
+      ui.port.getInfo=()=>({usbVendorId:0x239a,usbProductId:0x1234});
+      ui.context.confirm=async(_title,_detail,_warning,token)=>{assert.equal(token,'USE NRF DFU PORT');return false;};
+    }
     await ui.elements.get('flash').onclick();
-    assert.equal(ui.calls.includes('confirm-restart'),['cancel','changed-port'].includes(scenario),scenario);
+    assert.equal(ui.calls.includes('confirm-restart'),['cancel','changed-port','changed-variant'].includes(scenario),scenario);
     assert.equal(ui.calls.includes('touch'),false,scenario);
     assert.equal(ui.evaluate('state.nrfPrepareResume'),null,scenario);
     assert.equal(ui.evaluate('state.plan'),null,scenario);

@@ -6,13 +6,14 @@ import {canonicalHardware} from './hardware-aliases.js';
 import {detectBoard,pagerHardwareForChip} from './board-detection.js';
 import {detectMeshtasticBoard} from './meshtastic-boards.js';
 import {genericNrfEraseIntent} from './generic-nrf-erase.js';
+import {rakUsbTargets} from './nrf-usb-ids.js';
 
 const normalize=value=>typeof value==='string'&&value.length<=256?canonicalHardware(value).trim().toLowerCase().replace(/[\s_-]+/g,' '):'';
 const unique=values=>[...new Set(values)].sort();
 const encode=value=>new TextEncoder().encode(value);
 const tags=new Map([
   ['t1000e',['Seeed Studio SenseCAP T1000-E']],
-  ['RAK4631',['RAK WisBlock / WisMesh (RAK 4631)']],
+  ...rakUsbTargets.map(([,tag,hardware])=>[tag,[hardware]]),
   ['RAK_4631',['RAK WisBlock / WisMesh (RAK 4631)']],
   ['RAK3401',['RAK WisMesh 1W Booster (3401 + 13302)']],
   ['RAK_3401',['RAK WisMesh 1W Booster (3401 + 13302)']],
@@ -56,16 +57,13 @@ const embeddedModels=new Map([
   ['Seeed Tracker T1000-E',['Seeed Studio SenseCAP T1000-E']],
   ['Seeed Xiao-nrf52',['Seeed Studio Xiao nRF52 WIO']],
   ['Seeed Wio WM1110',['Seeed Studio Wio WM1110']],
-  ['RAK 4631',['RAK WisBlock / WisMesh (RAK 4631)']],
-  ['WisCore RAK4631 Board',['RAK WisBlock / WisMesh (RAK 4631)']],
+  ...rakUsbTargets.map(([model,,hardware])=>[model,[hardware]]),
   ['RAK 3401',['RAK WisMesh 1W Booster (3401 + 13302)']],
   ['WisCore RAK3401 Board',['RAK WisMesh 1W Booster (3401 + 13302)']],
   ['Heltec T096',['Heltec Mesh Node T096']],
   ['Heltec V4 OLED',['Heltec v4']],['Heltec V4.2 OLED',['Heltec v4']],['Heltec V4.3 OLED',['Heltec v4']],
   ['Heltec V4.2 none detected',['Heltec v4']],['Heltec V4.3 none detected',['Heltec v4']],
   ['Station G2',['UnitEng Station G2']],['Station G3 ESP32',['UnitEng/BQ Voyage Station G3']],
-  ['GAT562 30S Mesh Kit',['GAT-IoT GAT562 30s']],['GAT562 EVB Pro',['GAT-IoT GAT562 EVB Pro']],
-  ['GAT562 Mesh Tracker Pro',['GAT-IoT GAT562 Tracker']],['GAT562 Mesh Watch 13',['GAT-IoT GAT562 Mesh Watch13']],
 ]);
 function exactItems(items){return Array.isArray(items)?items.filter(item=>item?.project==='MeshCore'&&typeof item.hardware==='string'&&item.hardware.length<=256):[];}
 function exactNames(value,items){
