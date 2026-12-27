@@ -171,19 +171,35 @@ function espImage(bytes,start,end,isLocal){
   const checksumOffset=Math.ceil((offset+1)/16)*16-1;
   return {start,end:start+length,limit:Infinity,provisioned,segments,checksumOffset:start+checksumOffset,hasHash:data[23]===1,chipId:v.getUint16(12,true),footer};
 }
+// Shared checks and repacking for the two application customizers. Always
+// inspect the final ZIP again before handing its bytes to the flash workflow.
+export function applicationZip(name,bytes,pkg=inspectFirmware(name,bytes)){
+  if(forbidden.test(name)||pkg.architecture!=='nrf52'||pkg.kind!=='application'||pkg.erase||pkg.destructive||pkg.expert||pkg.mode!==4||pkg.sdSize!==0||pkg.blSize!==0)reject('Only an ordinary nRF52 application ZIP can customize radio defaults.');
+  if(pkg.dfuVersion!==0.5)reject('Signed DFU images cannot customize radio defaults.');
+  const files=checkedZip(bytes,{maxEntries:4,maxExpanded:2<<20});
+  if(Object.keys(files).some(name=>forbidden.test(name)))reject('Component or signed ZIP entries cannot customize radio defaults.');
+  const manifest=JSON.parse(text(files['manifest.json'])),entry=manifest.manifest.application;
+  if(signatureMetadata(manifest))reject('Signed or embedded-bootloader ZIPs cannot customize radio defaults.');
+  if(embeddedMota(pkg.payload))reject('Embedded mOTA containers cannot be customized.');
+  return {files,manifest,entry,pkg};
+}
+
+export function repackApplication({files,manifest,entry},payload){
+  files[entry.bin_file]=payload;
+  const init=files[entry.dat_file].slice(),v=view(init),at=10+v.getUint16(8,true)*2,crc=crc16(payload);
+  v.setUint16(at,crc,true);files[entry.dat_file]=init;
+  if(entry.init_packet_data&&Object.hasOwn(entry.init_packet_data,'firmware_crc16'))entry.init_packet_data.firmware_crc16=crc;
+  files['manifest.json']=encode(JSON.stringify(manifest));
+  return zipSync(files,{level:6,mtime:new Date(2000,0,1)});
+}
+
 function inspectSource(name,bytes){
   if(typeof name!=='string'||forbidden.test(name))reject('Bootloader, SoftDevice, recovery, erase, signed, and expert images cannot customize radio defaults.');
   const pkg=inspectFirmware(name,bytes);
   let files,manifest,entry,image,footer;
   const payload=pkg.payload;
   if(pkg.architecture==='nrf52'){
-    if(pkg.kind!=='application'||pkg.erase||pkg.destructive||pkg.expert||pkg.mode!==4||pkg.sdSize!==0||pkg.blSize!==0)reject('Only an ordinary nRF52 application ZIP can customize radio defaults.');
-    if(pkg.dfuVersion!==0.5)reject('Signed DFU images cannot customize radio defaults.');
-    // inspectFirmware has already validated the optional fourth entry, FONT-LICENSE.txt.
-    files=checkedZip(bytes,{maxEntries:4,maxExpanded:2<<20});
-    if(Object.keys(files).some(name=>forbidden.test(name)))reject('Component or signed ZIP entries cannot customize radio defaults.');
-    manifest=JSON.parse(text(files['manifest.json']));entry=manifest.manifest.application;
-    if(signatureMetadata(manifest))reject('Signed or embedded-bootloader ZIPs cannot customize radio defaults.');
+    ({files,manifest,entry}=applicationZip(name,bytes,pkg));
   }else if(pkg.architecture==='esp32'){
     if(pkg.expert)reject('Bootloader and expert ESP32 images cannot customize radio defaults.');
   }else reject('This firmware format does not support editable radio defaults.');
@@ -215,7 +231,7 @@ function inspectSource(name,bytes){
     }else image=espImage(bytes,0,bytes.length,isLocal);
     if(!image.segments.some(containsMarker))reject('Radio-default block is outside the ESP32 application segments.');
   }
-  if(embeddedMota(payload))reject('Embedded mOTA containers cannot customize radio defaults, even when renamed as an ordinary application.');
+  if(image&&embeddedMota(payload))reject('Embedded mOTA containers cannot customize radio defaults, even when renamed as an ordinary application.');
   const local=isLocal?localImage(payload,offset,image,footer):null;
   if(image?.provisioned&&!local)reject('Unexpected ESP32 provisioning record.');
   const settings=local?decodeBlock(local.block,0):decodeBlock(payload,offset);
@@ -241,10 +257,7 @@ export function customizeRadioDefaults(name,bytes,settings,{expectedSourceSha256
   if(changed&&info.pkg.architecture==='nrf52'){
     const payload=info.local?provisionedPayload(info,block):info.payload.slice();
     if(!info.local){payload.set(block,info.offset);repairEndf(payload,0,info.footer);}
-    info.files[info.entry.bin_file]=payload;
-    const init=info.files[info.entry.dat_file].slice(),v=view(init),at=10+v.getUint16(8,true)*2,crc=crc16(payload);v.setUint16(at,crc,true);info.files[info.entry.dat_file]=init;
-    if(info.entry.init_packet_data&&Object.hasOwn(info.entry.init_packet_data,'firmware_crc16'))info.entry.init_packet_data.firmware_crc16=crc;
-    info.files['manifest.json']=encode(JSON.stringify(info.manifest));output=zipSync(info.files,{level:6,mtime:new Date(2000,0,1)});
+    output=repackApplication(info,payload);
   }else if(changed&&info.local){
     output=provisionedPayload(info,block);
   }else if(changed){

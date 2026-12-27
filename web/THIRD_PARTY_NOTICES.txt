@@ -2,6 +2,16 @@ Meshfirmware browser workbench
 Source: https://github.com/mikecarper/meshfirmware/tree/main/web
 Repository license: LGPL-2.1 (see repository LICENSE).
 
+src/mplus8.bin is the extended 8 px regular bitmap subset generated
+from M+ TESTFLIGHT 063 by MeshCore's generate_message_fonts.py.
+
+M+ FONTS                                Copyright (C) 2002-2017 M+ FONTS PROJECT
+
+These fonts are free software.
+Unlimited permission is granted to use, copy, and distribute them, with
+or without modification, either commercially or noncommercially.
+THESE FONTS ARE PROVIDED "AS IS" WITHOUT WARRANTY.
+
 Runtime dependencies are pinned in package.json / pnpm-lock.yaml:
   @probe-web/client 0.6.0 - probe-web contributors - MIT OR Apache-2.0
     Copyright (c) 2019 probe-rs. Distributed under the MIT option.

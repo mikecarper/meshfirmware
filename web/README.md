@@ -244,6 +244,20 @@ checks the board and image but cannot verify who built a local file.
   existing backup. Recovery bridges and signed-only templates have separate
   controls in Advanced options.
 
+### Choose an nRF52 display font
+
+1. Select an application under **Choose firmware manually** or open a local Legacy DFU ZIP.
+2. Open **Advanced options & troubleshooting → Display font**. Check the selected build if it has not been downloaded yet.
+3. Choose M+ Regular or a local TTF or OTF. Select a character set and paste extra letters if needed. Font files stay in your browser. Use a typeface you can legally embed.
+4. Choose **Preview font**. Edit the sample text to check names and accents. The preview shows the actual one-bit pixels and byte usage. If the selection is too large, reduce the character set.
+5. Select **Use font for flashing**. Save the ZIP or continue the normal flash workflow. Choose radio settings after the font. **Restore original build** returns to the original bytes before flashing.
+
+The loader requires a display-enabled MeshCore nRF52 application with the font descriptor. It excludes older builds, screenless builds, signed images, bootloaders, erasers and recovery packages. It checks the application and staging boundaries in the layout footer. Plain Legacy DFU builds use the smaller portable application region. A new font changes the application hash. Keep the customized ZIP as the exact base for delta updates. A later firmware install replaces that font.
+
+Most displays use eight-row bitmaps at the driver's current scale. The full selection contains 1,026 characters and takes 11,288 bytes. ASCII alone takes 1,048 bytes. MeshPocket Full Companion includes 718 characters per size with frequency hopping enabled. Its loader replaces both M+ sizes in place. The loader can narrow a replacement face by up to 25% to fit, and shows the amount in the preview. Extra characters must be printable BMP characters available in the font. Text shaping, emoji sequences and bidirectional layout are unsupported.
+
+To regenerate the bundled `src/mplus8.bin`, run MeshCore's `tools/meshpocket_map/generate_message_fonts.py` with the additional option `--web-bitmap /path/to/web/src/mplus8.bin`. The license is in `THIRD_PARTY_NOTICES.txt`.
+
 ### Download an nRF52 application ZIP
 
 Under **Choose firmware manually**, select the exact board, role and build.

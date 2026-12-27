@@ -360,6 +360,31 @@
           </details>
         </div>
         <p id="selection-link-status" class="hint" role="status" aria-live="polite"></p><div id="selection-link-fallback" class="selection-link-fallback" hidden><label for="selection-link-text">Copy this selection link</label><textarea id="selection-link-text" rows="3" readonly spellcheck="false" aria-describedby="selection-link-status"></textarea></div>
+        <details id="display-font" class="radio-defaults" hidden>
+          <summary>Display font · optional</summary>
+          <p class="hint">Choose a font before applying radio settings. Conversion stays in this browser. A different font changes the LoRa update base. Save the customized ZIP for future updates.</p>
+          <button id="font-check" type="button" class="secondary" data-lock>Load &amp; check selected build</button>
+          <p id="font-status" class="hint" role="status" aria-live="polite"></p>
+          <div id="font-editor" hidden>
+            <div class="radio-defaults-fields">
+              <div><label for="font-source">Typeface</label><select id="font-source" data-lock><option value="stock">M+ Regular</option><option value="local">Local TTF or OTF</option></select></div>
+              <div><label for="font-subset">Character set</label><select id="font-subset" data-lock><option value="all">Latin, Greek and Cyrillic</option><option value="latin">Extended Latin</option><option value="basic">Latin-1</option><option value="ascii">Printable ASCII</option></select></div>
+              <div id="font-local" hidden><label for="font-file">Font file</label><input type="file" id="font-file" accept=".ttf,.otf" data-lock></div>
+              <div><label for="font-extra">Extra characters</label><input id="font-extra" maxlength="512" placeholder="Paste any extra letters here" data-lock></div>
+            </div>
+            <p class="hint">Use a font you have permission to embed. Missing letters keep their included glyph where available. Complex shaping and right-to-left layout are unsupported.</p>
+            <button id="font-preview" type="button" class="secondary" data-lock>Preview font</button>
+            <div id="font-preview-panel" hidden>
+              <label for="font-sample">Sample text</label>
+              <input id="font-sample" maxlength="120" value="Aleš · Αθήνα · Привіт · 123" data-lock>
+              <canvas id="font-canvas" role="img" aria-label="Bitmap preview of the sample text"></canvas>
+              <p class="hint" id="font-usage" role="status"></p>
+              <button id="font-use" type="button" data-lock>Use font for flashing</button>
+            </div>
+            <button id="font-save" type="button" class="secondary" hidden data-lock>Save customized ZIP</button>
+            <button id="font-restore" type="button" class="secondary" hidden data-lock>Restore original build</button>
+          </div>
+        </details>
         <details id="radio-defaults" class="radio-defaults">
           <summary>Radio &amp; MediaMesh settings · optional</summary>
           <p id="radio-settings-method" class="hint">Editable builds can carry factory defaults. Other builds receive settings over USB after startup verification. MediaMesh settings are applied after flashing.</p>

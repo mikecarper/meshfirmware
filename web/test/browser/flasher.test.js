@@ -151,6 +151,38 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
+test('nRF52 display preview, ZIP download and restore stay local', {timeout:20000}, async t=>{
+  const {page,verifyTraffic}=await openSite(t);
+  const payload=Buffer.alloc(1024);
+  payload.write('MCDISPLAYFONT01',256);
+  const source=Buffer.from(legacyZip(payload,'application'));
+  await visit(page);
+  await page.locator('#firmware-choices > summary').click();
+  await page.locator('#provider').selectOption('Custom');
+  await page.locator('#firmware-file').setInputFiles({
+    name:'screen.zip',mimeType:'application/zip',buffer:source
+  });
+  await page.locator('#advanced-options > summary').click();
+  await page.locator('#display-font > summary').click();
+  await page.locator('#font-preview').click();
+  await page.locator('#font-use').waitFor();
+  assert.match(await page.locator('#font-usage').textContent(),/1026 characters/);
+  await page.locator('#font-subset').selectOption('ascii');
+  assert.ok(await page.locator('#font-use').isHidden());
+  await page.locator('#font-extra').fill('Ω');
+  await page.locator('#font-preview').click();
+  await page.locator('#font-use').click();
+  const file=await downloadFrom(page,'#font-save');
+  const pkg=nrfPackage(file.name,file.bytes);
+  assert.equal(pkg.payload.length,1024+96*11);
+  assert.equal(Buffer.from(pkg.payload).readUInt32LE(276),96);
+  assert.equal(await page.locator('#image-sha').textContent(),pkg.sha256);
+  await page.locator('#font-restore').click();
+  await page.locator('#font-save').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#image-sha').textContent(),createHash('sha256').update(source).digest('hex'));
+  verifyTraffic();
+});
+
 test('radio presets keep the LoRa base intact in a downloaded V2 application ZIP', {timeout:20000}, async t=>{
   const {page,verifyTraffic}=await openSite(t);
   const payload=Buffer.alloc(1024),tail=payload.length-56;
@@ -1307,7 +1339,8 @@ test('built flasher keeps advanced controls out of the default desktop and phone
     assert.equal(await page.locator('#dfu-boot-menu').isHidden(), true);
     assert.ok(await page.locator('#usb-dfu-details').isHidden());
     assert.ok(await page.locator('#ble-dfu-details').isHidden());
-    for (const summary of await page.locator('#advanced-options details:not(#dfu-boot-menu,#usb-dfu-details,#ble-dfu-details) > summary').all()) {
+    assert.ok(await page.locator('#display-font').isHidden());
+    for (const summary of await page.locator('#advanced-options details:not(#dfu-boot-menu,#usb-dfu-details,#ble-dfu-details,#display-font) > summary').all()) {
       assert.equal(await summary.isVisible(), true, await summary.textContent());
     }
     for (const id of ['load-bootloader', 'dfu-key-install', 'dfu-key-sign', 'dfu-key-recover', 'read-bootloader-info', 'download-bluetooth-update', 'erase-file', 'dfu-boot-current', 'dfu-boot-A', 'dfu-boot-B']) {

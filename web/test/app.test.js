@@ -38,6 +38,8 @@ import {isWadamesh,wadameshDisplayAssessment,WADAMESH_STARTUP_NOTICE} from '../s
 import {isWadameshProtocolProfile,isWadameshTakTouchProfile} from '../src/wadamesh-profile.js';
 import {prepareWadameshConfig,applyWadameshConfig} from '../src/wadamesh-config.js';
 import {inspectRadioDefaults,customizeRadioDefaults} from '../src/radio-defaults.js';
+import {displayFontInfo,loadBundledFont,makeDisplayFont,applyDisplayFont} from '../src/display-font.js';
+import {rasterizeFont,previewFont} from '../src/font-raster.js';
 import {createPostFlashSettingsPlan,applyPostFlashSettings} from '../src/post-flash-settings.js';
 import {createPostFlashCompanionRequest} from '../src/post-flash-companion.js';
 import {MigrationApproval} from '../src/migration-approval.js';
@@ -96,6 +98,7 @@ function workbench({pending=null,recovery=null,espRecovery=null,verification=nul
   context.quickHotspotUrl=quickHotspotUrl;context.postFlashBleAdvice=postFlashBleAdvice;context.createNrfActivationCheck=()=>null;context.captureNrfDfuEvidence=captureNrfDfuEvidence;context.nrfDfuEvidenceCurrent=nrfDfuEvidenceCurrent;
   Object.assign(context,{isRecommendedBuild,recommendedBuild,isPreviewVersion,latestStableFirmwareVersion,firmwareReleaseUrl});
   context.inspectRadioDefaults=inspectRadioDefaults;context.customizeRadioDefaults=customizeRadioDefaults;
+  Object.assign(context,{displayFontInfo,loadBundledFont,makeDisplayFont,applyDisplayFont,rasterizeFont,previewFont});
   context.browserTimezonePresetSuggestions=browserTimezonePresetSuggestions;
   context.ipLocationPresetSuggestions=ipLocationPresetSuggestions;
   context.subscribeIpLocation = listener => { publishIpLocation = listener; };

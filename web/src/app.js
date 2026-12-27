@@ -62,6 +62,8 @@ import { xiaoInstalledStatus, xiaoInfoProfile, xiaoBootloaderItem } from './xiao
 import { postFlashBleAdvice } from './post-flash-advice.js';
 import { createNrfActivationCheck, nrfApplicationVersion } from './nrf-activation.js';
 import { inspectRadioDefaults, customizeRadioDefaults } from './radio-defaults.js';
+import { displayFontInfo, loadBundledFont, makeDisplayFont, applyDisplayFont } from './display-font.js';
+import { rasterizeFont, previewFont } from './font-raster.js';
 import { resolveCustomFirmwareName } from './custom-firmware.js';
 import {isWadamesh,wadameshDisplayAssessment,WADAMESH_STARTUP_NOTICE} from './wadamesh.js';
 import {isWadameshProtocolProfile,isWadameshTakTouchProfile} from './wadamesh-profile.js';
@@ -196,6 +198,7 @@ function useFactoryDefaults(inspection){
 }
 function syncRadioDefaultsControls(){
   const draft=state.radioDefaults,locked=radioDefaultsLocked(),supported=radioSettingsAvailable(),editable=useFactoryDefaults(draft?.inspection);
+  syncFontControls(draft,locked);
   $('radio-defaults').hidden=wadameshSelected();
   $('radio-defaults-load').disabled=state.busy||locked||(!state.pkg&&!$('artifact').value);
   $('radio-defaults-editor').hidden=!supported;
@@ -4513,6 +4516,7 @@ async function verifyApplication({automaticApproval=null,automaticReconnect=fals
   if(!automaticApproval&&!automaticReconnect)$(canRestoreBootloaderBackup()?'bootloader-backup':'quick-settings').scrollIntoView?.({behavior:'smooth',block:'start'});
 }
 function invalidateFirmwareSelection() {
+  resetFontEditor();
   // Invalidate before fetch, file I/O or validation can fail. A failed attempt
   // to replace an image must never leave the preceding write plan usable.
   revokeMigrationAutomation('Automatic migration approval revoked because the selected firmware changed.');
@@ -4618,6 +4622,10 @@ async function loadFirmware(name, bytes, item = null,{allowModeSync=true}={}) {
   }
   const pkg = inspectFirmware(name,bytes);
   state.radioDefaults={name,bytes:bytes.slice(),sourceSha256:hash(bytes),verifiedSourceSha256:expected||null,inspection:null,appliedSettings:null,dirty:false,provenance:null};
+  if(pkg.architecture==='nrf52'&&pkg.kind==='application'&&!pkg.destructive){
+    try{state.radioDefaults.fontInfo=displayFontInfo(pkg);}
+    catch(error){state.radioDefaults.fontError=error.message;}
+  }
   if(local)state.localFirmware={bytes:state.radioDefaults.bytes,bluetoothItem:localBluetoothItem(pkg,$('hardware').value)};
   state.pkg = pkg;state.item=item;state.backupApproved=null; $('image-name').textContent = pkg.name; $('image-kind').textContent = pkg.kind; $('image-size').textContent = size(bytes.length); $('image-sha').textContent = pkg.sha256;refreshFirmwareWarnings();
   let customModeNotice='';
@@ -5462,6 +5470,103 @@ $('show-older-builds').onchange=()=>operation(async()=>{
   filterCatalog('version',{preserveArtifact:true});updateFirmwareSelectionSummary();
 });
 $('artifact').onchange = () => operation(async()=>{await clearFirmwareSelection({catalogChange:true});updateDownload();updateFirmwareSelectionSummary();controls();});
+// Treat the result as a new local application. USB and Bluetooth both use
+// the validated bytes, never a re-download of the catalog's original ZIP.
+function resetFontEditor(){
+  $('font-preview-panel').hidden=true;
+  $('font-file').value='';$('font-extra').value='';
+  $('font-source').value='stock';$('font-subset').value='all';
+  $('font-status').textContent='';
+}
+function syncFontControls(draft,locked){
+  const item=state.items[Number($('artifact').value)];
+  const available=state.pkg?state.pkg.architecture==='nrf52'&&state.pkg.kind==='application'&&!state.pkg.destructive:
+    $('artifact').value!==''&&item?.architecture==='nrf52'&&item.action==='flash';
+  $('display-font').hidden=!available;
+  if(!available)return;
+  const info=draft?.fontInfo,pocket=info?.kind==='pocket';
+  const blocked=locked||draft?.dirty||draft?.postFlashPlan||draft?.provenance;
+  $('font-check').hidden=!!draft;
+  $('font-check').disabled=state.busy||locked;
+  $('font-editor').hidden=!info;
+  $('font-status').textContent=blocked?'Finish the device operation or clear custom radio settings before editing fonts.':
+    draft?.fontError||(!draft?'Check the application ZIP to see which fonts fit.':
+      draft.fontOriginal?'Custom font included. The original ZIP is still available in this session.':
+      pocket?'M+ Regular is already included at both sizes. Choose a local typeface to replace it.':
+      'This build has '+info.capacity.toLocaleString()+' bytes available for a scalable bitmap font.');
+  if(!info)return;
+  if(pocket){
+    $('font-source').value='local';
+    if($('font-subset').value==='ascii')$('font-subset').value='basic';
+  }
+  $('font-subset').querySelector('[value="ascii"]').disabled=pocket;
+  $('font-local').hidden=$('font-source').value!=='local';
+  for(const id of ['font-source','font-subset','font-file','font-extra','font-preview','font-use','font-restore','font-save'])
+    $(id).disabled=!!(state.busy||blocked||(pocket&&id==='font-source'));
+  $('font-save').hidden=$('font-restore').hidden=!draft.fontOriginal;
+}
+function fontSelection(){
+  const draft=state.radioDefaults;
+  if(!draft?.fontInfo||radioDefaultsLocked()||draft.dirty||draft.postFlashPlan||draft.provenance||
+     state.pkg?.sha256!==draft.sourceSha256||hash(draft.bytes)!==draft.sourceSha256)
+    fail('Check the current display build before customizing.');
+  return draft;
+}
+const fontOperation=callback=>operation(callback,{scrollNextStep:false,resumeWorkflow:false});
+$('font-check').onclick=()=>fontOperation(fetchSelectedFirmware);
+for(const id of ['font-source','font-subset','font-file','font-extra'])$(id).oninput=()=>{
+  if(state.radioDefaults)state.radioDefaults.fontPreview=null;
+  $('font-preview-panel').hidden=true;
+  syncFontControls(state.radioDefaults,radioDefaultsLocked());
+};
+$('font-sample').oninput=()=>{
+  const preview=state.radioDefaults?.fontPreview;
+  if(preview)previewFont($('font-canvas'),preview.faces,$('font-sample').value);
+};
+$('font-preview').onclick=()=>fontOperation(async()=>{
+  const draft=fontSelection(),info=draft.fontInfo;
+  draft.fontPreview=null;
+  $('font-preview-panel').hidden=true;
+  const options={subset:$('font-subset').value,extra:$('font-extra').value};
+  const file=$('font-file').files[0],local=$('font-source').value==='local';
+  const stock=info.kind==='bitmap'?await loadBundledFont():null;
+  const build=raster=>makeDisplayFont(info,stock,raster,options);
+  const preview=local?await rasterizeFont(file,build):build(null);
+  if(fontSelection()!==draft)fail('The selected build changed during conversion.');
+  draft.fontPreview=preview;
+  $('font-sample').oninput();
+  $('font-usage').textContent=preview.faces.map(f=>f.used.toLocaleString()+' / '+f.capacity.toLocaleString()+' bytes').join(' · ')+
+    ' · '+preview.count+' characters'+(preview.fallback?' · '+preview.fallback+' from the original font':'')+
+    (preview.fit?' · '+preview.fit:'');
+  $('font-preview-panel').hidden=false;
+});
+$('font-use').onclick=()=>fontOperation(async()=>{
+  const draft=fontSelection();
+  if(!draft.fontPreview)fail('Preview this font before applying it.');
+  const result=applyDisplayFont(draft.name,draft.bytes,draft.sourceSha256,draft.fontPreview);
+  const original=draft.fontOriginal||{name:draft.name,bytes:draft.bytes,sha256:draft.sourceSha256,
+    expected:draft.verifiedSourceSha256,item:state.localFirmware?null:state.item};
+  setAutomaticSha('');
+  await loadFirmware('custom-font-'+original.name,result.bytes,null,{allowModeSync:false});
+  if(state.pkg?.sha256!==result.pkg.sha256)fail('The customized ZIP could not be selected.');
+  state.radioDefaults.fontOriginal=original;
+  setAutomaticSha(state.pkg.sha256,state.pkg.name);
+  log('Display font applied locally. Original SHA-256 '+original.sha256+'. New SHA-256 '+state.pkg.sha256+'.');
+  notice('Font applied. Save this ZIP or continue flashing. No device data has been written.');
+});
+$('font-restore').onclick=()=>fontOperation(async()=>{
+  const original=fontSelection().fontOriginal;
+  if(!original||hash(original.bytes)!==original.sha256)fail('Select the original firmware again.');
+  setAutomaticSha(original.expected||'',original.name);
+  await loadFirmware(original.name,original.bytes,original.item,{allowModeSync:false});
+  notice('Original firmware restored. No device data has been written.');
+});
+$('font-save').onclick=()=>fontOperation(async()=>{
+  const draft=fontSelection();
+  if(!draft.fontOriginal)fail('Apply the font before saving the ZIP.');
+  download(draft.name,draft.bytes);
+});
+
 $('radio-defaults-load').onclick=()=>operation(inspectSelectedRadioDefaults);
 $('radio-defaults-apply').onclick=()=>operation(applyRadioDefaults);
 $('radio-defaults-usb').onchange=editRadioDefaults;
