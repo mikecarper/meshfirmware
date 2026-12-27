@@ -246,8 +246,8 @@ checks the board and image but cannot verify who built a local file.
 
 ### Choose an nRF52 display font
 
-1. Select an application under **Choose firmware manually** or open a local Legacy DFU ZIP.
-2. Open **Advanced options & troubleshooting → Display font**. Check the selected build if it has not been downloaded yet.
+1. [Open the font loader](https://mikecarper.github.io/meshfirmware/#display-font) and choose a local Legacy DFU application ZIP.
+2. For a catalog build, select the application under **Choose firmware manually**, then open **Advanced options & troubleshooting → Display font** and check the selected build.
 3. Choose M+ Regular or a local TTF or OTF. Select a character set and paste extra letters if needed. Font files stay in your browser. Use a typeface you can legally embed.
 4. Choose **Preview font**. Edit the sample text to check names and accents. The preview shows the actual one-bit pixels and byte usage. If the selection is too large, reduce the character set.
 5. Select **Use font for flashing**. Save the ZIP or continue the normal flash workflow. Choose radio settings after the font. **Restore original build** returns to the original bytes before flashing.

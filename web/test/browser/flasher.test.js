@@ -151,6 +151,40 @@ async function downloadFrom(page, selector) {
   return {name: file.suggestedFilename(), bytes: await readFile(await file.path())};
 }
 
+test('display font link opens the loader on a fresh visit and accepts only compatible ZIPs', {timeout:20000}, async t=>{
+  const address=new URL('#display-font',site);
+  const {page,verifyTraffic}=await openSite(t,address);
+  await page.setViewportSize({width:390,height:844});
+  await visit(page,address);
+  const panel=page.locator('#display-font');
+  const picker=page.locator('#font-zip');
+  await picker.waitFor({state:'visible',timeout:3000});
+  assert.ok(await panel.evaluate(p=>p.open&&p.closest('#advanced-options').open));
+  assert.ok(await picker.evaluate(p=>p.getBoundingClientRect().top>=0&&p.getBoundingClientRect().bottom<=innerHeight));
+  assert.ok(await page.locator('#font-check').isHidden());
+  assert.ok(await page.locator('#font-editor').isHidden());
+  const provider=await page.locator('#provider').inputValue();
+  const payload=Buffer.alloc(1024);
+  const chooseZip=()=>picker.setInputFiles({name:'screen.zip',mimeType:'application/zip',buffer:Buffer.from(legacyZip(payload,'application'))});
+  await chooseZip();
+  await page.locator('#font-zip-error').waitFor({state:'visible',timeout:3000});
+  assert.equal(await page.locator('#provider').inputValue(),provider);
+  assert.ok(await page.locator('#font-editor').isHidden());
+  await page.locator('#display-font > summary').click();
+  await page.goto(new URL('#advanced-options',site).href);
+  await panel.waitFor({state:'hidden',timeout:3000});
+  await page.goBack();
+  await picker.waitFor({state:'visible',timeout:3000});
+  payload.write('MCDISPLAYFONT01',256);
+  await chooseZip();
+  await page.locator('#font-preview').click({timeout:3000});
+  await page.locator('#font-use').waitFor({timeout:3000});
+  assert.equal(await page.locator('#provider').inputValue(),'Custom');
+  assert.ok(await picker.isHidden());
+  assert.match(await page.locator('#font-usage').textContent(),/1026 characters/);
+  verifyTraffic();
+});
+
 test('nRF52 display preview, ZIP download and restore stay local', {timeout:20000}, async t=>{
   const {page,verifyTraffic}=await openSite(t);
   const payload=Buffer.alloc(1024);

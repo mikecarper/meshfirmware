@@ -363,6 +363,12 @@
         <details id="display-font" class="radio-defaults" hidden>
           <summary>Display font · optional</summary>
           <p class="hint">Choose a font before applying radio settings. Conversion stays in this browser. A different font changes the LoRa update base. Save the customized ZIP for future updates.</p>
+          <div id="font-start" hidden>
+            <label for="font-zip">Choose an nRF52 display firmware ZIP</label>
+            <input type="file" id="font-zip" accept=".zip" data-lock aria-describedby="font-zip-help">
+            <p id="font-zip-help" class="hint">Use a MeshCore application with font support for your board. You can preview and save the new ZIP without connecting a radio.</p>
+            <p id="font-zip-error" role="alert" hidden></p>
+          </div>
           <button id="font-check" type="button" class="secondary" data-lock>Load &amp; check selected build</button>
           <p id="font-status" class="hint" role="status" aria-live="polite"></p>
           <div id="font-editor" hidden>

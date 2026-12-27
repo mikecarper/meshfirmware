@@ -633,6 +633,13 @@ function revealPanel(id) {
 }
 function openLinkedPanel() {
   const id=window.location?.hash?.slice(1);
+  if(id==='display-font'){
+    revealPanel(id);
+    syncFontControls(state.radioDefaults,radioDefaultsLocked());
+    $(id).scrollIntoView?.({block:'start'});
+    return;
+  }
+  if(!$('display-font').hidden)syncFontControls(state.radioDefaults,radioDefaultsLocked());
   // Leave visibility to the browser capability and connection checks.
   if(id==='bluetooth-dfu-modes')$('bluetooth-dfu-modes').open=true;
   // Only known tool links are expanded; arbitrary fragments are not selectors.
@@ -5473,6 +5480,7 @@ $('artifact').onchange = () => operation(async()=>{await clearFirmwareSelection(
 // Treat the result as a new local application. USB and Bluetooth both use
 // the validated bytes, never a re-download of the catalog's original ZIP.
 function resetFontEditor(){
+  $('font-zip-error').hidden=true;
   $('font-preview-panel').hidden=true;
   $('font-file').value='';$('font-extra').value='';
   $('font-source').value='stock';$('font-subset').value='all';
@@ -5482,14 +5490,17 @@ function syncFontControls(draft,locked){
   const item=state.items[Number($('artifact').value)];
   const available=state.pkg?state.pkg.architecture==='nrf52'&&state.pkg.kind==='application'&&!state.pkg.destructive:
     $('artifact').value!==''&&item?.architecture==='nrf52'&&item.action==='flash';
-  $('display-font').hidden=!available;
-  if(!available)return;
+  const linked=window.location?.hash==='#display-font';
+  $('display-font').hidden=!available&&!linked;
   const info=draft?.fontInfo,pocket=info?.kind==='pocket';
   const blocked=locked||draft?.dirty||draft?.postFlashPlan||draft?.provenance;
-  $('font-check').hidden=!!draft;
+  $('font-start').hidden=!linked||!!info||!!blocked;
+  $('font-zip').disabled=state.busy||$('font-start').hidden;
+  $('font-check').hidden=!available||!!draft;
   $('font-check').disabled=state.busy||locked;
   $('font-editor').hidden=!info;
   $('font-status').textContent=blocked?'Finish the device operation or clear custom radio settings before editing fonts.':
+    !available?(state.pkg||$('artifact').value?'The selected firmware does not support display fonts.':''):
     draft?.fontError||(!draft?'Check the application ZIP to see which fonts fit.':
       draft.fontOriginal?'Custom font included. The original ZIP is still available in this session.':
       pocket?'M+ Regular is already included at both sizes. Choose a local typeface to replace it.':
@@ -5513,6 +5524,27 @@ function fontSelection(){
   return draft;
 }
 const fontOperation=callback=>operation(callback,{scrollNextStep:false,resumeWorkflow:false});
+$('font-zip').onchange=()=>fontOperation(async()=>{
+  const input=$('font-zip'),file=input.files[0];
+  input.value='';
+  if(!file||radioDefaultsLocked()||$('font-start').hidden)return;
+  const message=$('font-zip-error');
+  message.hidden=true;
+  try{
+    if(!/\.zip$/i.test(file.name)||file.size>(64<<20))fail('Choose an application ZIP up to 64 MiB.');
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    // Validate before switching providers so an incompatible ZIP leaves the current selection intact.
+    displayFontInfo(inspectFirmware(file.name,bytes));
+    if(radioDefaultsLocked()||$('font-start').hidden)return;
+    $('provider').value='Custom';
+    await changeCatalogSelection('provider');
+    clearAutomaticSha(file.name);
+    await loadFirmware(file.name,bytes);
+  }catch(error){
+    message.textContent=error.message;
+    message.hidden=false;
+  }
+});
 $('font-check').onclick=()=>fontOperation(fetchSelectedFirmware);
 for(const id of ['font-source','font-subset','font-file','font-extra'])$(id).oninput=()=>{
   if(state.radioDefaults)state.radioDefaults.fontPreview=null;
@@ -5842,7 +5874,8 @@ $('load-recovery').onclick=()=>operation(async()=>{
   const loaded=recoveryPackage(catalog,id,bundle);setAutomaticSha(loaded.profile.sha256,loaded.name);await loadFirmware(loaded.name,loaded.bytes);state.loadedRecovery={...loaded.profile,version:catalog.version};$('image-warning').textContent=[...state.pkg.warnings,recoveryWarning].join(' ');
   notice(`Verified OTAFIX ${catalog.version} R_${id} ZIP loaded for installed identity ${loaded.profile.installedIdentity}. No device commands were sent. ${recoveryWarning}`);
 });
-for (const id of ['project','provider','hardware','role','version']) $(id).onchange = () => operation(async()=>{
+for (const id of ['project','provider','hardware','role','version']) $(id).onchange = () => operation(()=>changeCatalogSelection(id));
+async function changeCatalogSelection(id){
   await clearFirmwareSelection({catalogChange:true});state.manualSelections[id]=$(id).value;
   if(id==='hardware'&&currentApplicationEvidence()&&!rememberPagerVariant({storage:localStorage,device:state.device,hardware:$(id).value,items:state.items}))forgetPagerVariant({storage:localStorage,device:state.device});
   if(id==='project'||id==='provider'){for(const next of ['hardware','role','version'])delete state.manualSelections[next];}
@@ -5861,7 +5894,7 @@ for (const id of ['project','provider','hardware','role','version']) $(id).oncha
   // The previous application's role can be stale during a DFU handoff.
   const manualDfuBuild=state.handoff&&id==='role'&&isRecommendedBuild(state.items[$('artifact').value]);
   if($('auto-detect-board').checked&&!manualDfuBuild)applyAutomaticSelections();else updateFirmwareSelectionSummary();
-});
+}
 for(const [id,mode]of [['install-mode-update','update'],['install-mode-install','install']])$(id).onchange=()=>$(id).checked?operation(()=>setInstallMode(mode)):undefined;
 async function fetchSelectedFirmware(){
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null; if (!item) fail('Choose an artifact.');
@@ -7847,6 +7880,7 @@ window.addEventListener('click',event=>{
   // A same-fragment link does not emit hashchange; reopen a tool even if the
   // user collapsed it after the previous visit.
   const link=event.target?.closest?.('a[href^="#"]'),id=link?.getAttribute('href')?.slice(1);
+  if(id==='display-font'&&window.location?.hash==='#display-font')openLinkedPanel();
   if(['firmware-choices','backups','console','capabilities','advanced-options','reader-books','pet-tracking','check-uf2'].includes(id))revealPanel(id);
 });
 if(state.migration) notice('A partition migration is pending in this browser. Keep power connected, select its original firmware and the same device. Application commands are blocked until final verification.');
