@@ -84,7 +84,7 @@ If USB disconnects after a DFU check, **Copy support report** keeps the last
 reading in this tab as a disconnected snapshot. Copy it before selecting
 another radio.
 
-[OTAFIX 2.4.24](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.24)
+[OTAFIX 2.4.22](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.22)
 reports image size and CRC32 over USB DFU and Secure Bluetooth when the
 bootloader is idle and knows the image length. The report also includes
 reset flags, consecutive startup faults and DFU entry
@@ -208,15 +208,11 @@ the bootloader. Follow the prompts to reinstall the application and restore
 its settings if needed.
 
 Back up your settings before copying a standalone bootloader UF2. On a
-single-bank nRF52840 already running [OTAFIX 2.4.24](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.24),
+single-bank nRF52840 already running [OTAFIX 2.4.22](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.22),
 the bootloader can use application flash when no separate 40 KiB slot fits.
 Keep the matching firmware handy in case you need to reinstall it.
 
-For RAK3401 Auto and Heltec T096, the flasher selects the board-specific
-`-bl.zip` for OTAFIX 2.4.24. Keep S140 6.1.1 installed. If using a Nordic
-DFU tool, choose that same bootloader-only ZIP.
-
-To update a standard OTAFIX 2.4.16 through 2.4.23 bootloader to 2.4.24
+To update a standard OTAFIX 2.4.16 through 2.4.21 bootloader to 2.4.22
 over Bluetooth, open the flasher in Bluefy, connect the radio and choose
 **Update bootloader**. The flasher tries to save a settings backup, then
 asks you to select the named DFU device. If the backup fails, you can cancel
@@ -269,6 +265,10 @@ Open **Advanced options & troubleshooting** and then **Manual downloads**.
 Supported MeshCore and Keymind Cascade builds offer two
 downloads without connecting the radio. Both use the same verified firmware.
 
+Standard OTAFIX accepts unsigned application ZIPs in both modes. Match the
+ZIP to the active DFU mode. The optional [signed-only edition](#signed-only-otafix)
+requires the owner's signature in both modes.
+
 | Flashing method | Choose |
 | --- | --- |
 | Nordic's Android app in dual-service mode (standard OTAFIX 2.4.13–2.4.20 or `start ota secure` on updated radios) | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
@@ -292,9 +292,10 @@ release mirror when missing. Always use the exact board. Legacy metadata
 cannot encode a Secure hardware ID. Back up settings before flashing.
 Signed, recovery, standalone SoftDevice and erase packages are unsupported.
 
-Keep the ZIP intact. Standard OTAFIX accepts either format without a signing
-key on its matching service. If Nordic reports `INVALID OBJECT` on standard
-OTAFIX, check that you chose the Nordic app ZIP. For USB drag-and-drop, use
+Keep the ZIP intact. If Nordic reports `INVALID OBJECT` at the start of a
+Legacy application update on standard OTAFIX 2.4.22, wait for the radio
+to reappear, reconnect and retry the same ZIP once. If it fails again,
+check the DFU mode against the table above. For USB drag-and-drop, use
 the board's UF2.
 
 T114 builds with the MeshFontProduction9 font include `FONT-LICENSE.txt`
@@ -1231,11 +1232,11 @@ bounds checks. Forced transfers still do not prove that the image will boot.
 
 ### Signed-only OTAFIX
 
-Standard OTAFIX 2.4.24 has no matching signed-only templates. The latest
+Standard OTAFIX 2.4.22 has no matching signed-only templates. The latest
 [signed-only release is 2.4.18](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.18).
 When matching templates are available, select the exact nRF52840 board
 and open **Signed-only OTAFIX bootloader**.
-For command-line use, see [otafix_bootloader.py](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.24/tools/otafix_bootloader.py).
+For command-line use, see [otafix_bootloader.py](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.22/tools/otafix_bootloader.py).
 
 Generate a P-256 key and keep the downloaded PEM somewhere safe, or import a
 P-256 PKCS#8 private key or SPKI public key PEM. The browser retains an imported
