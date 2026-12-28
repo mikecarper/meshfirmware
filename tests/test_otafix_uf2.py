@@ -131,6 +131,19 @@ class BootloaderUpdate(unittest.TestCase):
             tool.run(check)
             return out.getvalue()
 
+    def test_t096_upgrade_requires_exact_standalone_zip_from_2_4_23(self):
+        loader = tool.Loader("heltec_t096", (2, 4, 16), 182)
+        self.manifest.update(version="2.4.23", tag="v0.11.0-OTAFIX2.4.23")
+        prefix = "heltec_t096_bootloader-" + self.manifest["tag"]
+        self.profile["files"]["zip"]["name"] = prefix + "_s140_6.1.1.zip"
+        for wrong in (None, "R_" + prefix + "-bl.zip", prefix + "_s140_6.1.1.zip"):
+            if wrong:
+                self.profile["files"]["bootloaderZip"] = {"name": wrong}
+            with self.assertRaisesRegex(ValueError, "bootloader-only"):
+                tool.target(self.manifest, loader)
+        self.profile["files"]["bootloaderZip"] = {"name": prefix + "-bl.zip"}
+        self.assertEqual(tool.target(self.manifest, loader), self.profile)
+
     def test_only_the_selected_drive_receives_the_verified_bootloader(self):
         other = tool.Drive(self.root / "missing", 0x239A0071, "usb-2")
         text = self.guided(["2", "UPDATE"], [[other, self.drive], [self.drive, other]])

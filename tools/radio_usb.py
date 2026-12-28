@@ -264,10 +264,13 @@ def serial_update(port, report, check_only):
         return
     profile, _, image = uf2.download(release, manifest, expected, loader)
     data = serial_package(release, profile, loader, image)
-    print("Verified combined serial package. This replaces the SoftDevice and requires reinstalling firmware.")
+    preserve = "bootloaderZip" in profile.get("files", {})
+    print("Verified bootloader-only package. The installed S140 stays in place." if preserve else
+          "Verified combined serial package. This replaces the SoftDevice and requires reinstalling firmware.")
     if check_only:
         return
-    print("Back up settings first and keep power connected. Use USB UF2 to preserve the application.")
+    print("Back up settings first and keep power connected." +
+          ("" if preserve else " Use USB UF2 to preserve the application."))
     confirm = "REINSTALL " + loader.board
     if input(f"Type {confirm} for {port.label} [Enter cancels]: ").strip() != confirm:
         return
@@ -275,11 +278,11 @@ def serial_update(port, report, check_only):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder, "serial.zip")
         path.write_bytes(data)
-        print("Programming combined serial package. Keep power connected...")
+        print("Programming serial package. Keep power connected...")
         worker = "import sys;sys.path.insert(0,sys.argv.pop(1));import radio_usb;radio_usb.serial_send()"
         subprocess.run([sys.executable, "-I", "-c", worker, str(Path(__file__).parent), str(path),
                         json.dumps(asdict(port)), json.dumps(asdict(report))], timeout=240, check=True)
-    print("Serial transfer finished. Use Install/update firmware to reinstall the application.")
+    print("Serial transfer finished." + ("" if preserve else " Use Install/update firmware to reinstall the application."))
     verify(port.serial, expected, loader.board)
 
 

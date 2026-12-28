@@ -220,6 +220,12 @@ def target(manifest, loader):
     stack, _ = STACKS[loader.fwid]
     if profile["files"]["zip"]["name"] != f"{board}_bootloader-{manifest['tag']}_s140_{stack}.zip":
         raise ValueError("The installed SoftDevice does not match this bootloader.")
+    if board in {"heltec_t096", "wiscore_rak3401_auto"} and version(manifest["version"]) >= (2, 4, 23):
+        if (stack != "6.1.1" or profile["files"].get("bootloaderZip", {}).get("name")
+                != f"{board}_bootloader-{manifest['tag']}-bl.zip"):
+            raise ValueError("Missing exact bootloader-only upgrade for the installed S140.")
+    elif "bootloaderZip" in profile["files"]:
+        raise ValueError("Unexpected bootloader-only ZIP for this release profile.")
     return profile
 
 

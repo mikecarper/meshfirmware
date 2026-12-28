@@ -161,19 +161,29 @@ def usb_report(link):
 
 def serial_package(release, profile, loader, image):
     stack = uf2.STACKS[loader.fwid][0]
-    name = f"{loader.board}_bootloader-{release['tag_name']}_s140_{stack}.zip"
-    data = uf2.asset(release, name, profile["files"]["zip"])
+    prefix = f"{loader.board}_bootloader-{release['tag_name']}"
+    preserve = "bootloaderZip" in profile["files"]
+    name = prefix + ("-bl.zip" if preserve else f"_s140_{stack}.zip")
+    data = uf2.asset(release, name, profile["files"]["bootloaderZip" if preserve else "zip"])
+    kind = "bootloader" if preserve else "softdevice_bootloader"
+    stem = prefix if preserve else "sd_bl"
+    bin_file, dat_file = stem + ".bin", stem + ".dat"
     with zipfile.ZipFile(io.BytesIO(data)) as package:
-        require(sorted(package.namelist()) == ["manifest.json", "sd_bl.bin", "sd_bl.dat"] and
-                all(i.file_size <= 1 << 20 for i in package.infolist()), "Expected a combined serial DFU ZIP.")
+        require(sorted(package.namelist()) == sorted(["manifest.json", bin_file, dat_file]) and
+                all(i.file_size <= 1 << 20 for i in package.infolist()), "Unexpected serial DFU ZIP files.")
         manifest = json.loads(package.read("manifest.json"))["manifest"]
-        record = manifest["softdevice_bootloader"]
-        binary = package.read("sd_bl.bin")
+        require(set(manifest) == {"dfu_version", kind} and manifest["dfu_version"] == 0.5,
+                "Unexpected serial DFU package type.")
+        record = manifest[kind]
+        binary = package.read(bin_file)
         init = struct.pack("<HHIHHH", 82, 52840, 0xFFFFFFFF, 1, 0xFFFE, binascii.crc_hqx(binary, 0xFFFF))
-        require(set(manifest) == {"dfu_version", "softdevice_bootloader"} and manifest["dfu_version"] == 0.5 and
-                package.read("sd_bl.dat") == init and
-                record["bin_file"] == "sd_bl.bin" and record["dat_file"] == "sd_bl.dat" and
-                record["bl_size"] == len(image) == 40960 and record["sd_size"] == len(binary) - len(image)
-                and binary.endswith(image) and hashlib.sha256(binary[:-len(image)]).hexdigest() == STACK_DIGEST[loader.fwid],
-                "Serial ZIP does not match the verified bootloader and installed SoftDevice.")
+        require(package.read(dat_file) == init and record["bin_file"] == bin_file and record["dat_file"] == dat_file
+                and len(image) == 40960 and binary.endswith(image), "Serial ZIP does not match the verified bootloader.")
+        if preserve:
+            require(binary == image and "sd_size" not in record and "bl_size" not in record,
+                    "Expected a bootloader-only ZIP without a SoftDevice.")
+        else:
+            require(record["bl_size"] == len(image) and record["sd_size"] == len(binary) - len(image)
+                    and hashlib.sha256(binary[:-len(image)]).hexdigest() == STACK_DIGEST[loader.fwid],
+                    "Serial ZIP does not match the installed SoftDevice.")
     return data

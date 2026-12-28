@@ -141,6 +141,27 @@ class USB(unittest.TestCase):
             usb.run("recover", "usb", False, cli.choose, lambda *_: "A", True)
         start.assert_not_called()
 
+    def test_bootloader_only_package_checks_image_and_crc(self):
+        tag = "v0.11.0-OTAFIX2.4.23"
+        loader = REPORT.loader(0x239A0071)
+        stem = loader.board + "_bootloader-" + tag
+        profile = {"files": {"bootloaderZip": {"name": stem + "-bl.zip"}}}
+        for image, corrupt in [(IMAGE, False), (IMAGE, True), (bytes(40960), False), (b"stack" + IMAGE, False)]:
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                record = {"bin_file": stem + ".bin", "dat_file": stem + ".dat"}
+                archive.writestr("manifest.json", json.dumps({"manifest": {"dfu_version": 0.5, "bootloader": record}}))
+                archive.writestr(record["bin_file"], image)
+                crc = binascii.crc_hqx(image, 0xFFFF) ^ int(corrupt)
+                archive.writestr(record["dat_file"], struct.pack("<HHIHHH", 82, 52840, 0xFFFFFFFF, 1, 0xFFFE, crc))
+            with patch.object(uf2, "asset", return_value=data.getvalue()) as asset:
+                if corrupt or image != IMAGE:
+                    with self.assertRaises(ValueError):
+                        dfu.serial_package({"tag_name": tag}, profile, loader, IMAGE)
+                else:
+                    self.assertEqual(dfu.serial_package({"tag_name": tag}, profile, loader, IMAGE), data.getvalue())
+                    asset.assert_called_once_with({"tag_name": tag}, stem + "-bl.zip", profile["files"]["bootloaderZip"])
+
     def test_combined_package_requires_stack_crc_and_exact_bootloader(self):
         stack = b"fixture"
         loader = REPORT.loader(0x239A0071)
