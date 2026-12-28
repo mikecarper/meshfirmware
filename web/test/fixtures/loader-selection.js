@@ -24,7 +24,7 @@ export function loaderSnapshot(version='2.4.16'){
     return {id,label:'Heltec '+model.toUpperCase(),meshcoreHardware:[id],storage:'internal',
       deviceName:model.toUpperCase()+'_DFU',files:{zip:{name,url:download+name,size:128,sha256:String(index+1).repeat(64)}}};
   });
-  if(version==='2.4.23'){
+  if(['2.4.23','2.4.24'].includes(version)){
     const name='heltec_t096_bootloader-'+tag+'-bl.zip';
     profiles[0].files.bootloaderZip={name,url:download+name,size:42000,sha256:'3'.repeat(64)};
   }

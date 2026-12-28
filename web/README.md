@@ -84,7 +84,7 @@ If USB disconnects after a DFU check, **Copy support report** keeps the last
 reading in this tab as a disconnected snapshot. Copy it before selecting
 another radio.
 
-[OTAFIX 2.4.23](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.23)
+[OTAFIX 2.4.24](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.24)
 reports image size and CRC32 over USB DFU and Secure Bluetooth when the
 bootloader is idle and knows the image length. The report also includes
 reset flags, consecutive startup faults and DFU entry
@@ -208,15 +208,15 @@ the bootloader. Follow the prompts to reinstall the application and restore
 its settings if needed.
 
 Back up your settings before copying a standalone bootloader UF2. On a
-single-bank nRF52840 already running [OTAFIX 2.4.23](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.23),
+single-bank nRF52840 already running [OTAFIX 2.4.24](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/v0.11.0-OTAFIX2.4.24),
 the bootloader can use application flash when no separate 40 KiB slot fits.
 Keep the matching firmware handy in case you need to reinstall it.
 
 For RAK3401 Auto and Heltec T096, the flasher selects the board-specific
-`-bl.zip` for OTAFIX 2.4.23. Keep S140 6.1.1 installed. If using a Nordic
+`-bl.zip` for OTAFIX 2.4.24. Keep S140 6.1.1 installed. If using a Nordic
 DFU tool, choose that same bootloader-only ZIP.
 
-To update a standard OTAFIX 2.4.16 through 2.4.22 bootloader to 2.4.23
+To update a standard OTAFIX 2.4.16 through 2.4.23 bootloader to 2.4.24
 over Bluetooth, open the flasher in Bluefy, connect the radio and choose
 **Update bootloader**. The flasher tries to save a settings backup, then
 asks you to select the named DFU device. If the backup fails, you can cancel
@@ -936,7 +936,7 @@ selections. The usual backup, device checks and flash confirmation still apply.
 
    This identifies the installed loader. Check the physical board separately
    when selecting application firmware. If detection fails, select hardware
-   manually. For OTAFIX 2.4.15 through 2.4.23, **Read INFO_UF2.TXT** also checks
+   manually. For OTAFIX 2.4.15 through 2.4.24, **Read INFO_UF2.TXT** also checks
    the exact model, Board-ID, USB interface and SoftDevice. Signed-only,
    recovery, busy or conflicting live reports suppress automatic selection.
 
@@ -1231,11 +1231,11 @@ bounds checks. Forced transfers still do not prove that the image will boot.
 
 ### Signed-only OTAFIX
 
-Standard OTAFIX 2.4.23 has no matching signed-only templates. The latest
+Standard OTAFIX 2.4.24 has no matching signed-only templates. The latest
 [signed-only release is 2.4.18](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/releases/tag/S_v0.11.0-OTAFIX2.4.18).
 When matching templates are available, select the exact nRF52840 board
 and open **Signed-only OTAFIX bootloader**.
-For command-line use, see [otafix_bootloader.py](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.23/tools/otafix_bootloader.py).
+For command-line use, see [otafix_bootloader.py](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.24/tools/otafix_bootloader.py).
 
 Generate a P-256 key and keep the downloaded PEM somewhere safe, or import a
 P-256 PKCS#8 private key or SPKI public key PEM. The browser retains an imported
