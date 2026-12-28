@@ -115,7 +115,7 @@ export function selectMirrorSources(catalog){
   // A connected board can select a profile with no application-picker entry.
   // Mirror every profile ZIP and its signing template when available.
   for(const profile of catalog.bootloaderCatalog?.manifest?.profiles||[]){
-    for(const asset of [profile.files?.zip,profile.files?.keyTemplate])
+    for(const asset of [profile.files?.zip,profile.files?.bootloaderZip,profile.files?.keyTemplate])
       if(asset)add(reference(asset.url,'bootloader',0,asset));
   }
   const bundle=catalog.recoveryCatalog?.bundle;if(bundle)add(reference(bundle.url,'recovery',0,bundle));

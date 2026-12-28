@@ -4010,7 +4010,7 @@ function firmwareDowngradeWarning(pkg=state.pkg,item=state.item) {
 }
 function refreshFirmwareWarnings() {
   const pkg=state.pkg;
-  $('image-warning').textContent=pkg&&!completedFirmwareSelection()?.verified?[...pkg.warnings,radioDefaultsSummary(),firmwareDowngradeWarning(pkg),...(selectedBootloader(pkg)?[bootloaderReinstallWarning]:[]),...(selectedRecovery(pkg)?[recoveryWarning]:[])].filter(Boolean).join(' '):'';
+  $('image-warning').textContent=pkg&&!completedFirmwareSelection()?.verified?[...pkg.warnings,radioDefaultsSummary(),firmwareDowngradeWarning(pkg),...(selectedBootloader(pkg)?[bootloaderReinstallWarning(selectedBootloader(pkg))]:[]),...(selectedRecovery(pkg)?[recoveryWarning]:[])].filter(Boolean).join(' '):'';
 }
 function verificationRecord(pkg,{requiresStorageLayout=false}={}) {
   const identity=payloadFirmwareIdentity(pkg);
@@ -4072,8 +4072,8 @@ function completeNrfTransfer(pkg){
       backup.applicationName===application.name&&backup.applicationUrl===application.url&&
       backup.hardware===canonicalHardware(application.hardware))saveBootloaderBackup({...backup,phase:'reinstall'});
     clearAutomaticSha();invalidateFirmwareSelection();$('artifact').value=String(applicationIndex);updateDownload();updateFirmwareSelectionSummary({item:application});
-    state.port=null;state.handoff=true;$('port-status').textContent='Select same DFU radio';
-    notice('Bootloader DFU transfer completed; the installed version is not yet verified. Your application build remains selected. Choose the same radio\'s DFU port, then select Review & flash to reinstall the application. Nothing is flashed automatically.');
+    state.port=null;state.handoff=true;$('port-status').textContent=pkg.kind==='bootloader'?'Check the same radio':'Select same DFU radio';
+    notice(pkg.kind==='bootloader'?'Bootloader transfer completed. Reconnect the radio to check the version. If it stays in DFU, reinstall the selected application.':'Bootloader DFU transfer completed; the installed version is not yet verified. Your application build remains selected. Choose the same radio\'s DFU port, then select Review & flash to reinstall the application. Nothing is flashed automatically.');
   }
 }
 function requestAutomaticVerification(){
@@ -4848,7 +4848,9 @@ $('copy-chrome').onclick=async()=>{
     field.select();
   }
 };
-const bootloaderReinstallWarning='Over USB, this combined SoftDevice/bootloader DFU ZIP requires reinstalling the exact compatible application afterward. Settings may be lost. The flasher automatically downloads a backup when it can read the running radio.';
+const bootloaderReinstallWarning=info=>(info?.localName?info.bootloaderOnly:info?.url?.endsWith('-bl.zip'))
+  ?'This ZIP updates only the bootloader. Check that S140 6.1.1 is installed and back up settings first.'
+  :'Over USB, this combined SoftDevice/bootloader DFU ZIP requires reinstalling the exact compatible application afterward. Settings may be lost. The flasher automatically downloads a backup when it can read the running radio.';
 const recoveryWarning='Temporary allow-all recovery bridge: choose the CURRENTLY INSTALLED bootloader profile, not the physical target board. It retains that installed identity and relaxes board/version checks. Install the normal bootloader for the actual physical board next, then its compatible application. Plan for application/settings loss; do not leave this bridge installed.';
 function selectedBootloader(pkg){const info=state.item?.bootloaderInfo;return info&&pkg.kind!=='application'&&pkg.sha256===info.sha256&&pkg.name===(info.localName||new URL(info.url).pathname.split('/').pop())?info:null;}
 function selectedRecovery(pkg){if(!pkg||pkg.architecture!=='nrf52'||pkg.kind==='application')return null;if(state.loadedRecovery?.sha256===pkg.sha256)return state.loadedRecovery;const profile=state.recoveryCatalog?.profiles.find(p=>p.sha256===pkg.sha256);return profile?{...profile,version:state.recoveryCatalog.version}:null;}
@@ -4942,8 +4944,8 @@ function updateBootloaderBackupPanel(){
   $('restore-bootloader-backup').disabled=state.busy||!ready;
   $('discard-bootloader-backup').disabled=state.busy;
   if(!backup){$('bootloader-backup-status').textContent='';return;}
-  const next={prepared:'Finish the bootloader update, then reinstall the selected application.',
-    reinstall:`Select the same radio’s DFU port and reinstall ${backup.applicationName}.`,
+  const next={prepared:backup.bootloaderOnly?'Finish the update and check whether the application starts.':'Finish the bootloader update, then reinstall the selected application.',
+    reinstall:backup.bootloaderOnly?'Check the running application and settings. Reinstall only if the radio stays in DFU.':`Select the same radio’s DFU port and reinstall ${backup.applicationName}.`,
     verify:'Reconnect the same radio’s application USB port and verify startup.',
     restore:ready?'Restore the saved settings to this radio.':'Connect the same radio’s running Companion over USB to restore its settings.'};
   $('bootloader-backup-status').textContent=
@@ -5197,6 +5199,7 @@ function updateDetectedLoader(){
   bluetooth.hidden=!ble||!d.device?.gatt;
   button.textContent=ble?'Download USB bootloader ZIP':'Load bootloader update';
   help.textContent=ble?'A radio in DFU cannot back up settings. Confirm the physical board and keep the matching application ready.':
+    info.url?.endsWith('-bl.zip')?bootloaderReinstallWarning(info):
     'Confirm the physical board and back up settings first. After the USB bootloader update, reinstall the application.';
 }
 async function detectedBluetoothZip(d){
@@ -5227,7 +5230,7 @@ $('detected-loader-bluetooth').onclick=()=>operation(async()=>{
 function updateBootloaderSource() {
   const item = $('artifact').value?state.items[Number($('artifact').value)]:null,board=standardBootloaderItem(),info=board?.bootloaderInfo,urls=board?.architecture==='nrf52'?(info?[info.url]:[]):board?.bootloader||[];
   $('bootloader-source').replaceChildren(...urls.map(url=>new Option(`${info?(info.cached?'Last verified ':'')+'OTAFIX '+info.version+' · ':''}${new URL(url).pathname.split('/').pop()}`,url)));
-  $('bootloader-detail').textContent=info?`${info.cached?'Latest release could not be checked; using our last verified stable':'Our stable'} OTAFIX ${info.version} · ${info.profile}. SHA-256 is checked before loading. ${info.profile.startsWith('xiao_nrf52840_ble')?'This matches the installed bootloader, not proof of the physical module. Confirm the board and same device. ':''}${bootloaderReinstallWarning}`:item?.hardware==='Seeed Studio Xiao nRF52 WIO'?'XIAO and Sense share an application; read the running repeater or matching DFU INFO_UF2.TXT to identify the installed loader. Confirm the physical board. Application updates remain available.':item?.bootloaderUnavailable||'Select exact hardware or a firmware artifact for its board-specific bootloader recommendation; conflicting profiles require an explicit artifact.';
+  $('bootloader-detail').textContent=info?`${info.cached?'Latest release could not be checked; using our last verified stable':'Our stable'} OTAFIX ${info.version} · ${info.profile}. SHA-256 is checked before loading. ${info.profile.startsWith('xiao_nrf52840_ble')?'This matches the installed bootloader, not proof of the physical module. Confirm the board and same device. ':''}${bootloaderReinstallWarning(info)}`:item?.hardware==='Seeed Studio Xiao nRF52 WIO'?'XIAO and Sense share an application; read the running repeater or matching DFU INFO_UF2.TXT to identify the installed loader. Confirm the physical board. Application updates remain available.':item?.bootloaderUnavailable||'Select exact hardware or a firmware artifact for its board-specific bootloader recommendation; conflicting profiles require an explicit artifact.';
 }
 function updateDownload() {
   updateArtifactRelease();
@@ -5625,7 +5628,7 @@ async function loadBootloaderFirmware(){
     if(loadedBluetoothBootloader()){
       $('progress').hidden=$('progress-label').hidden=true;
       notice('');
-    }else if(info)notice(`Our stable OTAFIX ${info.version} loaded and SHA-256 verified. ${bootloaderReinstallWarning}`);
+    }else if(info)notice(`Our stable OTAFIX ${info.version} loaded and SHA-256 verified. ${bootloaderReinstallWarning(info)}`);
   }catch(error){revealPanel('image-details');revealPanel('custom-firmware');throw new Error(error.message+' If this exact build is not hosted and the source blocks fetching, download the bootloader ZIP and choose it locally.');}
 }
 $('load-bootloader').onclick=()=>operation(loadBootloaderFirmware);
@@ -5676,7 +5679,7 @@ async function loadLocalBootloader(board,{pkg,bytes,info}){
   await loadFirmware(pkg.name,bytes,{hardware:board.hardware,architecture:'nrf52',name:pkg.name,bootloaderInfo:info},{allowModeSync:false});
   if(state.pkg?.sha256!==pkg.sha256||selectedBootloader(state.pkg)!==info)fail('The selected bootloader changed. Check the ZIP again.');
   $('custom-bootloader-file').value='';
-  notice('Custom OTAFIX '+info.version+' loaded. '+bootloaderReinstallWarning);
+  notice('Custom OTAFIX '+info.version+' loaded. '+bootloaderReinstallWarning(info));
 }
 $('custom-bootloader-file').onchange=()=>{
   updateCustomBootloaderControls();
@@ -5694,7 +5697,7 @@ $('custom-bootloader-update').onclick=()=>operation(async()=>{
   const {board,source,transport,session}=route,port=state.port,generation=state.generation;
   const bytes=new Uint8Array(await file.arrayBuffer()),pkg=inspectFirmware(file.name,bytes);
   const {version,packet}=prepareCustomBootloader(pkg,source,transport);
-  const info={...source,version,sha256:pkg.sha256,size:bytes.length,localName:pkg.name};
+  const info={...source,version,sha256:pkg.sha256,size:bytes.length,localName:pkg.name,bootloaderOnly:pkg.kind==='bootloader'};
   const custom={source,info,bytes,pkg,packet};
   const assertCurrent=()=>{
     const current=customBootloaderRoute();
@@ -5709,7 +5712,7 @@ $('custom-bootloader-update').onclick=()=>operation(async()=>{
     return updateBluetoothBootloader(context,custom);
   }
   if(!await confirm('Use custom OTAFIX '+version+' over USB?',board.hardware+'\n'+customBootloaderLabel(custom),
-    'Only use a ZIP from a source you trust. '+bootloaderReinstallWarning,'USE CUSTOM BOOTLOADER',{detailLines:true,primaryAction:true}))return chooserCancelled;
+    'Only use a ZIP from a source you trust. '+bootloaderReinstallWarning(info),'USE CUSTOM BOOTLOADER',{detailLines:true,primaryAction:true}))return chooserCancelled;
   assertCurrent();
   if(route.backup)return prepareUsbBootloaderUpdate(custom);
   await loadLocalBootloader(board,custom);
@@ -5859,7 +5862,7 @@ async function prepareUsbBootloaderUpdate(custom=null){
     progress(0,message);
     throw new Error(message,{cause:error});
   }
-  saveBootloaderBackup({phase:'prepared',bootloaderSha:pkg.sha256,hardware:canonicalHardware(application.hardware),
+  saveBootloaderBackup({phase:'prepared',bootloaderSha:pkg.sha256,bootloaderOnly:pkg.kind==='bootloader',hardware:canonicalHardware(application.hardware),
     applicationName:application.name,applicationUrl:application.url,archive:backup.archive});
   downloadSettingsBackup(backup);
   state.backupApproved={sha256:pkg.sha256,port,publicKey:identity,sourceFirmware:'bootloader-shortcut'};
@@ -6419,7 +6422,7 @@ async function flashPreparedFirmware() {
   if(mergedBackup?.snapshotMac!==undefined&&mergedBackup.snapshotMac!==romMac)fail('The downloaded backup belongs to a different chip. Nothing was erased.');
   const token = mergedBackup?'MERGED COMPANION BACKUP':pkg.expert ? `WRITE 0x${plan.addresses[0].toString(16)}` : pkg.destructive||plan.erasePkg ? 'WIPE WITHOUT BACKUP' : 'FLASH';
   const slotDetail=slots?.canSelect&&slotPreference!=='auto'?'\nESP32 application slot · '+slotOption.label:'';
-  const detail = `${pkg.name}\nSHA-256 ${pkg.sha256}\nBoard check: ${boardCheck.reason}\n${radioDefaultsSummary() ? radioDefaultsSummary()+'\nSource SHA-256 '+state.radioDefaults.sourceSha256+'\n':''}${plan.mac ? 'Verified chip MAC ' + plan.mac : plan.uf2Info || 'Physical board identity is not independently verified.'}${slotDetail}${selectedBootloader(pkg)?(selectedBootloader(pkg).localName?'\nCustom OTAFIX ':'\nOur OTAFIX ')+selectedBootloader(pkg).version+' · '+selectedBootloader(pkg).profile+'\n'+bootloaderReinstallWarning:''}${plan.erasePkg?'\nERASE FIRST: '+plan.erasePkg.name+'\nSHA-256 '+plan.erasePkg.sha256+'\n'+plan.erasePkg.warnings.join(' '):''}`;
+  const detail = `${pkg.name}\nSHA-256 ${pkg.sha256}\nBoard check: ${boardCheck.reason}\n${radioDefaultsSummary() ? radioDefaultsSummary()+'\nSource SHA-256 '+state.radioDefaults.sourceSha256+'\n':''}${plan.mac ? 'Verified chip MAC ' + plan.mac : plan.uf2Info || 'Physical board identity is not independently verified.'}${slotDetail}${selectedBootloader(pkg)?(selectedBootloader(pkg).localName?'\nCustom OTAFIX ':'\nOur OTAFIX ')+selectedBootloader(pkg).version+' · '+selectedBootloader(pkg).profile+'\n'+bootloaderReinstallWarning(selectedBootloader(pkg)):''}${plan.erasePkg?'\nERASE FIRST: '+plan.erasePkg.name+'\nSHA-256 '+plan.erasePkg.sha256+'\n'+plan.erasePkg.warnings.join(' '):''}`;
   const providerWarning=wadameshSelected()?(pkg.merged?'Wadamesh TAK standalone installation: this flasher erases the whole chip, including identity, contacts, channels and settings. After startup, configure supported radio/MediaMesh settings in Step 5 or on the device. ':'Wadamesh TAK application update: continue only if this radio already has the matching Wadamesh partition layout. Fitting app slots alone do not prove filesystem compatibility. No Keymind partition expansion or automatic USB settings will run. '):'';
   const bluetoothApproval=state.backupApproved?.sourceFirmware==='meshcore-bluetooth'&&state.backupApproved.port===state.port&&state.backupApproved.sha256===pkg.sha256?state.backupApproved:null;
   const handoffWarning=bluetoothApproval?`Confirm this USB DFU port belongs to the Bluetooth radio (identity ${bluetoothApproval.publicKey.slice(0,12)}). `

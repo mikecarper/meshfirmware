@@ -113,14 +113,14 @@ run_radio_cli() {
     fi
     launcher="$(cat <<'PY_OTAFIX_UF2'
 import concurrent.futures, hashlib, pathlib, runpy, sys, tempfile, urllib.request
-base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/813e5d7ee017183397fa7662306128adfd3cde1b/tools/'
+base = 'https://raw.githubusercontent.com/mikecarper/meshfirmware/2c8287ae44e87c44fe5a69c08ddd6946c7b53aa1/tools/'
 pins = {
     'radio_cli.py': '476891b86cdd78d4046430fcbf557ce07f3e1bdd00fefd10afa9ed0603366a03',
-    'radio_usb.py': '29617b8ce9f13cb1afd3a77b3ef6676200ef8e047abe36c3e46883a92aa6cd33',
+    'radio_usb.py': 'e44afeb2815f333d471d1b55ac4252001afbd76447c1d79a2ff8889d5033b95c',
     'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
-    'radio_dfu.py': '81e61edb94de022588ca5c0a73a8397271629fa7365d0df1690a260be0a9cca0',
+    'radio_dfu.py': 'd1ac3a2160ae7709a80aba0c0278695f3931e35b17aaa5a03ae4d83580f7a9cf',
     'radio_hint.py': '386dd96c8ba0f8cccfb8a8b1ca6c19dcde99c5f4b44fb7ba1282d4abb50f691a',
-    'otafix_uf2.py': '537510c70c7958e67309781ec2cb46ad45716c3a411090cb595bc78e07221246',
+    'otafix_uf2.py': 'e5648edc7c182655a90b2236a6ab014cb6eda2519d17eff4e4277a1e86982c35',
     'otafix_boot_app.py': 'c01f77f5feb595d495165d065db44dc225b1e6fcc967b8c5952e38ab9ceb4f2e',
     'meshcore_backup.py': '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7',
     'meshcore_restore.py': 'a9afe04b321cfc34c3fedf03eaad094aec1b6ccf07bac62045dcb651e91265b9',

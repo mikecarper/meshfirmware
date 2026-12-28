@@ -8,6 +8,29 @@ import {getCatalog} from '../src/catalog.js';
 
 const tag='v0.11.0-OTAFIX2.4.13',root=`https://github.com/${BOOTLOADER_REPOSITORY}`,download=`${root}/releases/download/${tag}/`,checkedAt='2026-10-27T05:00:00.000Z';
 const clone=value=>structuredClone(value);
+test('2.4.23 selects only verified stack-preserving upgrades on the two resident S140 profiles',()=>{
+  const snapshot=JSON.parse(JSON.stringify(fixture()).replaceAll('2.4.13','2.4.23'));
+  const {manifest,release}=snapshot;
+  for(const id of ['heltec_t096','wiscore_rak3401_auto']){
+    const add=suffix=>{
+      const name=id+'_bootloader-'+manifest.tag+suffix,url=root+'/releases/download/'+manifest.tag+'/'+name;
+      const sha256='e'.repeat(64),size=41234;
+      release.assets.push({name,browser_download_url:url,size,digest:'sha256:'+sha256});
+      return {name,url,size,sha256};
+    };
+    const files={zip:add('_s140_6.1.1.zip'),bootloaderZip:add('-bl.zip')};
+    manifest.profiles.push({id,label:id,meshcoreHardware:[id],deviceName:id,storage:'internal',files});
+    const [result]=applyBootloaderCatalog([item(id)],snapshot);
+    assert.deepEqual(result.bootloader,[files.bootloaderZip.url]);
+    assert.equal(result.bootloaderInfo.url,files.bootloaderZip.url);
+    assert.equal(validateBootloaderSnapshot(snapshot).manifest.profiles.at(-1).files.zip.url,files.zip.url);
+    for(const invalid of [undefined,files.zip,{...files.bootloaderZip,sha256:'f'.repeat(64)}]){
+      const bad=clone(snapshot);
+      bad.manifest.profiles.at(-1).files.bootloaderZip=invalid;
+      assert.throws(()=>validateBootloaderSnapshot(bad));
+    }
+  }
+});
 function fixture(){
   const profiles=[['t1000_e','t1000e','T1KE_DFU'],['heltec_mesh_tower_v2_sdcard','Heltec_tower_v2_sdcard','TOWER_V2_OTA']].map(([id,hardware,deviceName])=>({id,label:id,meshcoreHardware:[hardware],deviceName,storage:'internal',files:{zip:{name:`${id}_bootloader-${tag}_s140_7.3.0.zip`,url:`${download}${id}_bootloader-${tag}_s140_7.3.0.zip`,size:192834,sha256:'b'.repeat(64)},uf2:{name:'unused.uf2'},hex:{name:'unused.hex'}}}));
   const manifest={schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version:'2.4.13',releaseUrl:`${root}/releases/tag/${tag}`,prerelease:false,profiles,unavailableProfiles:[{id:'heltec_mesh_tower_v2',label:'Historical internal-only Tower',meshcoreHardware:['Heltec_tower_v2'],reason:'Retired profile: local migration required.'},{id:'thinknode_m4',label:'ThinkNode M4',meshcoreHardware:['ThinkNode_M4'],reason:'No qualified board-specific bootloader is available.'}]};

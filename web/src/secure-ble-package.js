@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { zipSync } from 'fflate';
 import { assessBootloaderVersion } from './bootloader-version.js';
+import { preservesS140 } from './bootloader-catalog.js';
 import { crc32, fail, hash } from './firmware.js';
 import { matchesOtafixBoardId } from './board-detection.js';
 
@@ -28,6 +29,13 @@ const recoveryStorage = new Map([
 const sharedHardware = new Set(['gat562','wio_tracker_l1','wiscore_rak4631_auto',
   'xiao_nrf52840_ble','xiao_nrf52840_ble_sense','promicro_nrf52840']);
 
+function stackVersion(id, url) {
+  const name = String(url || '').split('/').pop();
+  const standalone = /^([a-z0-9_]+)_bootloader-(?:v?\d+\.\d+\.\d+-)?OTAFIX(\d+\.\d+\.\d+)-bl\.zip$/.exec(name);
+  if (standalone && standalone[1] === id && preservesS140(id, standalone[2])) return '6.1.1';
+  return /_s140_([\d.]+)\.zip$/.exec(name)?.[1];
+}
+
 // Only use verified catalog entries. A USB ID, advertising name or similar
 // model never decides between installed profiles (including both RAK builds).
 export function resolveDfuProfile(report, manifest, recovery, items = []) {
@@ -39,7 +47,7 @@ export function resolveDfuProfile(report, manifest, recovery, items = []) {
   if (ids.length !== 1) return null;
   const id = ids[0], profile = profiles.find(p => p.id === id);
   const compatible = url => {
-    const version = /_s140_([\d.]+)\.zip$/.exec(url || '')?.[1];
+    const version = stackVersion(id, url);
     return stacks.has(version) && stacks.get(version).fwid === report.fwid;
   };
   // Bits 4–7 describe optional slot, bank and RAM features. The low
@@ -60,7 +68,7 @@ export function resolveDfuProfile(report, manifest, recovery, items = []) {
 
 export function secureBleTarget(info) {
   if (!/^[a-z0-9_]+$/.test(info?.profile || '') || !info.deviceName) return null;
-  const version = /_s140_([\d.]+)\.zip$/.exec(info.url || '')?.[1];
+  const version = stackVersion(info.profile, info.url);
   const stack = stacks.get(version);
   if (!stack) return null;
   const hardwareVersion = profileId(info.profile);
@@ -139,12 +147,27 @@ export function nordicPacketZip({command, image, component = 'application'}, fon
   }, {level:0, mtime:new Date(1980, 0, 1)});
 }
 
-// OTAFIX publishes a combined Legacy ZIP. Secure self-update may send only
-// the exact padded bootloader. Never transmit the bundled SoftDevice.
+// Secure self-update sends only the exact padded bootloader.
 export function prepareSecureBootloader(pkg, info) {
   if (!info?.version || !/^[a-f0-9]{64}$/.test(info.sha256) || pkg?.sha256 !== info.sha256)
     fail('Expected the verified OTAFIX bootloader ZIP for this board.');
+  if (pkg.kind === 'bootloader') {
+    const result = standaloneBootloader(pkg, info);
+    if (result.version !== info.version) fail('Bootloader does not match the stable release.');
+    return result.packet;
+  }
   return imagePacket(combinedBootloader(pkg), info, info.version).packet;
+}
+
+function standaloneBootloader(pkg, info) {
+  if (pkg.architecture !== 'nrf52' || pkg.mode !== 2 || pkg.dfuVersion !== 0.5 || pkg.erase ||
+      pkg.sdSize !== 0 || pkg.appSize !== 0 || pkg.blSize !== 0xa000 || pkg.payload?.length !== pkg.blSize)
+    fail('Expected a bootloader-only DFU ZIP.');
+  const result = standardBootloaderImage(pkg.payload, info);
+  if (!preservesS140(info.profile, result.version) || result.packet.target.fwid !== 0xb6 ||
+      !new TextDecoder('latin1').decode(pkg.payload).includes('MOTASD06'))
+    fail('Unexpected bootloader-only ZIP for this board.');
+  return result;
 }
 
 // The combined ZIP replaces S140 over USB. Only the bootloader portion
@@ -162,13 +185,16 @@ export function checkS140(stack, target) {
 export function prepareCustomBootloader(pkg, info, transport) {
   if (!['usb','bluetooth'].includes(transport) || pkg?.dfuVersion !== 0.5 || pkg.erase || /^(R_|S_)/i.test(pkg.name))
     fail('Choose a standard OTAFIX bootloader ZIP. Recovery and signed-only builds use separate tools.');
+  if (pkg.kind === 'bootloader') return standaloneBootloader(pkg, info);
   const result = standardBootloaderImage(combinedBootloader(pkg), info);
+  if (transport === 'usb' && preservesS140(info.profile, result.version))
+    fail('Use the bootloader-only ZIP to keep S140 in place.');
   if (transport === 'usb') checkS140(pkg.payload.subarray(0,pkg.sdSize), result.packet.target);
   return result;
 }
 
 // A standalone DFU image must pass the same checks as the bootloader part
-// of a local combined ZIP. USB installation still requires a combined ZIP.
+// of a local combined ZIP.
 export function standardBootloaderImage(source, info) {
   const result = imagePacket(source, info, null);
   const {image} = result.packet;

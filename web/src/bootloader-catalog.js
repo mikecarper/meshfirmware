@@ -9,6 +9,12 @@ const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const text=(value,max=256)=>typeof value==='string'&&value.trim()&&value.length<=max;
 const assetFields=asset=>({name:asset.name,browser_download_url:asset.browser_download_url,size:asset.size,digest:asset.digest});
 
+export function preservesS140(id,version) {
+  if(!['heltec_t096','wiscore_rak3401_auto'].includes(id))return false;
+  const [major,minor,patch]=String(version).split('.').map(Number);
+  return major>2||major===2&&(minor>4||minor===4&&patch>=23);
+}
+
 function releaseInfo(release) {
   if(!release||release.draft!==false||release.prerelease!==false||typeof release.tag_name!=='string'||!/^(?:v?[0-9]+\.[0-9]+\.[0-9]+-)?OTAFIX[0-9]+\.[0-9]+\.[0-9]+$/.test(release.tag_name)||release.html_url!==`${github}/releases/tag/${release.tag_name}`||!Array.isArray(release.assets)||release.assets.length>4096)fail('Expected the published stable OTAFIX release, never a recovery or prerelease tag.');
   return {tag:release.tag_name,version:release.tag_name.split('OTAFIX')[1],releaseUrl:release.html_url};
@@ -39,18 +45,27 @@ export function validateBootloaderSnapshot(snapshot) {
     for(const name of profile.meshcoreHardware){if(typeof name!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(name)||aliases.has(name))fail('Ambiguous OTAFIX hardware mapping.');aliases.add(name);}
     return {id:profile.id,label:profile.label,meshcoreHardware:[...profile.meshcoreHardware]};
   };
-  const profiles=manifest.profiles.map(profile=>{
-    const identity=profileIdentity(profile),file=profile.files?.zip,prefix=`${profile.id}_bootloader-${tag}_s140_`;
-    if(!text(profile.deviceName,32)||!/^[A-Za-z0-9_-]+$/.test(profile.deviceName)||!['internal','qspi','sd','adaptive'].includes(profile.storage)||!file||typeof file.name!=='string'||!file.name.startsWith(prefix)||!/^[0-9]+\.[0-9]+\.[0-9]+\.zip$/.test(file.name.slice(prefix.length))||!sha(file.sha256))fail('Invalid normal OTAFIX serial DFU ZIP metadata.');
+  const verifiedZip=file=>{
+    if(!sha(file.sha256))fail('Invalid OTAFIX ZIP digest.');
     const matches=release.assets.filter(asset=>asset.name===file.name);
     if(matches.length!==1)fail('OTAFIX normal DFU ZIP is missing or ambiguous in the release.');
     const asset=checkedAsset(matches[0],tag,4<<20);
     if(file.url!==asset.browser_download_url||file.size!==asset.size||`sha256:${file.sha256}`!==asset.digest)fail('OTAFIX DFU ZIP differs from the uploaded release asset.');
     assets.push(assetFields(asset));
+    return {name:file.name,url:file.url,size:file.size,sha256:file.sha256};
+  };
+  const profiles=manifest.profiles.map(profile=>{
+    const identity=profileIdentity(profile),file=profile.files?.zip,prefix=`${profile.id}_bootloader-${tag}_s140_`;
+    if(!text(profile.deviceName,32)||!/^[A-Za-z0-9_-]+$/.test(profile.deviceName)||!['internal','qspi','sd','adaptive'].includes(profile.storage)||!file||typeof file.name!=='string'||!file.name.startsWith(prefix)||!/^[0-9]+\.[0-9]+\.[0-9]+\.zip$/.test(file.name.slice(prefix.length)))fail('Invalid normal OTAFIX serial DFU ZIP metadata.');
+    const files={zip:verifiedZip(file)};
+    if(preservesS140(profile.id,version)){
+      const bl=profile.files.bootloaderZip;
+      if(file.name!==prefix+'6.1.1.zip'||bl?.name!==`${profile.id}_bootloader-${tag}-bl.zip`)fail('Expected the exact bootloader-only ZIP for S140 6.1.1.');
+      files.bootloaderZip=verifiedZip(bl);
+    }else if(profile.files.bootloaderZip)fail('Unexpected bootloader-only ZIP.');
     const templateName=`${profile.id}_bootloader-${tag}-secure-template.bin`;
     const templates=companion?.assets.filter(entry=>entry.name===templateName)||[];
     if(companion&&templates.length!==1)fail('Missing or ambiguous signed-only bootloader template.');
-    const files={zip:{name:file.name,url:file.url,size:file.size,sha256:file.sha256}};
     if(templates.length===1){
       const template=checkedAsset(templates[0],companionTag,40960);
       if(template.size!==40960)fail('Invalid signed-only bootloader template size.');
@@ -90,7 +105,7 @@ function updatedNotice(item,replacement=null){
 }
 
 export function profileDownload(verified,profile,hardwareId) {
-  const {manifest}=verified,file=profile.files.zip;
+  const {manifest}=verified,file=profile.files.bootloaderZip||profile.files.zip;
   return {bootloader:[file.url],bootloaderInfo:{version:manifest.version,tag:manifest.tag,profile:profile.id,hardwareId,label:profile.label,deviceName:profile.deviceName,storage:profile.storage,url:file.url,sha256:file.sha256,size:file.size,...(profile.files.keyTemplate?{keyTemplate:profile.files.keyTemplate}:{}),releaseUrl:manifest.releaseUrl,checkedAt:verified.checkedAt,cached:verified.cached}};
 }
 
@@ -103,7 +118,7 @@ export function applyBootloaderCatalog(items,snapshot=null,{unavailableReason}={
     if(!manifest)return {...base,...updatedNotice(item),bootloader:[],bootloaderUnavailable:unavailableReason||'The latest OTAFIX release could not be verified and no verified cached release is available. Automatic bootloader recommendations are disabled; application firmware remains available.'};
     const evidence=hardwareEvidence(item,aliases),profile=evidence.profile;
     if(!profile?.files?.zip)return {...base,...updatedNotice(item),bootloader:[],bootloaderUnavailable:evidence.reason||profile.reason};
-    const file=profile.files.zip;
+    const file=profile.files.bootloaderZip||profile.files.zip;
     return {...base,...updatedNotice(item,file.url),...profileDownload(verified,profile,evidence.hardwareId)};
   });
 }

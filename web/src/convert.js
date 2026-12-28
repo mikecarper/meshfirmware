@@ -45,14 +45,14 @@ async function inspect(file) {
     $('board').value = detected?.id || '';
     $('save').textContent = secure ? 'Download Legacy DFU ZIP' : 'Download Nordic Secure DFU ZIP';
     $('bootloader-info').hidden = !bootloader;
-    $('rebuild').hidden = !bootloader || secure || legacyOnly || !!stack;
+    $('rebuild').hidden = !bootloader || secure || legacyOnly || (!!stack && !current.bootloaderOnly);
     if (bootloader) {
       const {fwid, stackVersion} = detected.target;
       if (stack) stacks.set(fwid, stack);
-      const legacyLabel = 'Download Legacy ZIP with S140 ' + stackVersion;
+      const legacyLabel = current.bootloaderOnly ? 'Download Legacy bootloader-only ZIP' : 'Download Legacy ZIP with S140 ' + stackVersion;
       if (secure || legacyOnly) $('save').textContent = legacyLabel;
       $('rebuild').textContent = legacyLabel;
-      const details = legacyOnly
+      const details = current.bootloaderOnly ? 'Both formats keep the installed S140 ' + stackVersion + ' in place.' : legacyOnly
         ? 'Legacy DFU only. ' + (stack ? 'Your ZIP already includes S140 ' + stackVersion + '.' : 'The ZIP will include S140 ' + stackVersion + '.')
         : secure ? 'The Legacy ZIP includes your bootloader and S140 ' + stackVersion + '.'
         : 'Secure DFU sends only the bootloader. The radio needs S140 ' + stackVersion + ' and an older standard OTAFIX version (2.4.16 or later).';
@@ -84,7 +84,7 @@ async function save(rebuild = false) {
   const source = current, id = $('board').value;
   try {
     let stack;
-    if (source.bootloader && (source.secure || source.legacyOnly || rebuild)) {
+    if (source.bootloader && !source.bootloaderOnly && (source.secure || source.legacyOnly || rebuild)) {
       const {target} = source.detected;
       stack = stacks.get(target.fwid);
       if (!stack) {

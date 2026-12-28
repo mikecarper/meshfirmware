@@ -6,6 +6,7 @@ import { matchesOtafixBoardId } from './board-detection.js';
 import { checkS140, nordicPacketZip, nordicReleaseZip, secureBleTarget, standardBootloaderImage } from './secure-ble-package.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { bootloaderRegion } from './bootloader-uf2.js';
+import { preservesS140 } from './bootloader-catalog.js';
 import legacy from './legacy-bootloaders.json' with {type:'json'};
 
 export const maxZipBytes = 4 << 20;
@@ -45,9 +46,9 @@ function secureHeader(dat) {
   return {version:uint32(8), hardware:uint32(16)};
 }
 
-function legacyZip(image, version, fwid, {notice, stack} = {}) {
-  const kind = stack ? 'softdevice_bootloader' : 'application';
-  const revision = stack ? 52840 : 0xffff;
+function legacyZip(image, version, fwid, {notice, stack, bootloaderOnly} = {}) {
+  const kind = stack ? 'softdevice_bootloader' : bootloaderOnly ? 'bootloader' : 'application';
+  const revision = stack || bootloaderOnly ? 52840 : 0xffff;
   const payload = stack ? new Uint8Array(stack.length + image.length) : image;
   if (stack) {
     payload.set(stack);
@@ -179,9 +180,11 @@ function inspectBootloader(name, options, image, {pkg, dat, uf2 = false} = {}) {
     if (pkg.sdSize) checkS140(pkg.payload.subarray(0, pkg.sdSize), target);
   }
   const base = id + '_bootloader-' + (legacyOnly ? '' : 'OTAFIX') + version;
-  const combinedName = 'legacy_' + base + '_s140_' + target.stackVersion + '.zip';
+  const bootloaderOnly = !legacyOnly && preservesS140(id, version);
+  const combinedName = 'legacy_' + base + (bootloaderOnly ? '-bl.zip' : '_s140_' + target.stackVersion + '.zip');
   const includedStack = pkg?.sdSize ? pkg.payload.slice(0, pkg.sdSize) : null;
   function combinedZip(stack = includedStack) {
+    if (bootloaderOnly) return legacyZip(image, 0xffffffff, 0xfffe, {bootloaderOnly});
     checkS140(stack, target);
     // Match the nRF52840 release init packet. The version is embedded in
     // the bootloader, and the package supplies its own SoftDevice.
@@ -189,7 +192,7 @@ function inspectBootloader(name, options, image, {pkg, dat, uf2 = false} = {}) {
   }
   return {
     bootloader:true, secure, legacyOnly, uf2, version, detected, options:[detected], size:image.length,
-    stack:includedStack,
+    stack:includedStack, bootloaderOnly,
     outputName:secure || legacyOnly ? combinedName : base + '-secure-dfu.zip', combinedName, combinedZip,
     convert(profile, stack) {
       if (profile !== id) fail('Use the exact board profile for this bootloader.');

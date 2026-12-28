@@ -56,8 +56,9 @@ function legacyZip(kind, payload, init, version, sizes = {}) {
 
 export function personalizeBootloader(template, zip, publicKey, expectedDevice) {
   const pkg = nrfPackage('original.zip', zip);
-  if (pkg.kind !== 'softdevice_bootloader' || pkg.blSize !== imageSize || pkg.dfuVersion !== 0.5)
-    fail('The verified release DFU ZIP must carry the matching SoftDevice and bootloader.');
+  const standalone = pkg.kind === 'bootloader' && new TextDecoder('latin1').decode(pkg.payload).includes('MOTASD06');
+  if ((!standalone && pkg.kind !== 'softdevice_bootloader') || pkg.blSize !== imageSize || pkg.dfuVersion !== 0.5)
+    fail('The verified release DFU ZIP must carry the matching bootloader.');
   const identity = bootloaderIdentity(template);
   const original = pkg.payload.subarray(pkg.sdSize);
   bootloaderIdentity(original);
@@ -80,7 +81,8 @@ export function installationZip({image, pkg}) {
   const payload = concatBytes(pkg.payload.subarray(0, pkg.sdSize), image);
   const init = pkg.init.slice();
   view(init).setUint16(init.length - 2, crc16(payload), true);
-  return legacyZip(pkg.kind, payload, init, 0.5, {sd_size: pkg.sdSize, bl_size: pkg.blSize});
+  const sizes = pkg.sdSize ? {sd_size: pkg.sdSize, bl_size: pkg.blSize} : {};
+  return legacyZip(pkg.kind, payload, init, 0.5, sizes);
 }
 
 export async function signApplicationZip(pkg, privateKey) {
