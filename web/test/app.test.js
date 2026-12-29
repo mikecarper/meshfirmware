@@ -3271,15 +3271,15 @@ test('an older INFO file selects the matching update but cannot override a live 
     assert.equal(get('detected-loader-action').hidden,live);
   }
 });
-test('2.4.22 INFO_UF2 agrees with an installed USB profile without suggesting a reinstall',async()=>{
-  const ui=await loaderWorkbench('2.4.22'),get=id=>ui.elements.get(id);
+for(const [patch,version] of [[22,'2.4.22'],[25,'2.4.25']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
+  const ui=await loaderWorkbench(version),get=id=>ui.elements.get(id);
   const raw=heltecReport('t114');
-  raw.info[9]=22;
+  raw.info[9]=patch;
   ui.context.readUsbLoader=async()=>decodedReport(raw);
   await get('select-port').onclick();
-  ui.context.chooseBootloaderInfoFile=async()=>({text:bootloaderInfoText('v0.11.0-OTAFIX2.4.22').replace('S140 6.1.1','S140 0x00B6')});
+  ui.context.chooseBootloaderInfoFile=async()=>({text:bootloaderInfoText('v0.11.0-OTAFIX'+version).replace('S140 6.1.1','S140 0x00B6')});
   await get('read-bootloader-info').onclick();
-  assert.match(get('detected-loader-status').textContent,/USB.*T114.*2\.4\.22 is up to date/);
+  assert.match(get('detected-loader-status').textContent,new RegExp(`USB.*T114.*${version.replaceAll('.','\\.')} is up to date`));
   assert.equal(get('detected-loader-action').hidden,true);
   assert.equal(ui.evaluate('state.pkg'),null);
 });
