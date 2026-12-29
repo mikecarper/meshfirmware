@@ -3271,7 +3271,7 @@ test('an older INFO file selects the matching update but cannot override a live 
     assert.equal(get('detected-loader-action').hidden,live);
   }
 });
-for(const [patch,version] of [[22,'2.4.22'],[25,'2.4.25']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
+for(const [patch,version] of [[22,'2.4.22'],[24,'2.4.24'],[25,'2.4.25']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
   const ui=await loaderWorkbench(version),get=id=>ui.elements.get(id);
   const raw=heltecReport('t114');
   raw.info[9]=patch;

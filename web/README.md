@@ -265,6 +265,10 @@ Open **Advanced options & troubleshooting** and then **Manual downloads**.
 Supported MeshCore and Keymind Cascade builds offer two
 downloads without connecting the radio. Both use the same verified firmware.
 
+Standard OTAFIX accepts unsigned application ZIPs in both modes. Match the
+ZIP to the active DFU mode. The optional [signed-only edition](#signed-only-otafix)
+requires the owner's signature in both modes.
+
 | Flashing method | Choose |
 | --- | --- |
 | Nordic's Android app in dual-service mode (standard OTAFIX 2.4.13–2.4.20 or `start ota secure` on updated radios) | **Nordic app ZIP (Secure DFU)** ending in `-secure-dfu.zip` |
@@ -288,9 +292,10 @@ release mirror when missing. Always use the exact board. Legacy metadata
 cannot encode a Secure hardware ID. Back up settings before flashing.
 Signed, recovery, standalone SoftDevice and erase packages are unsupported.
 
-Keep the ZIP intact. Standard OTAFIX accepts either format without a signing
-key on its matching service. If Nordic reports `INVALID OBJECT` on standard
-OTAFIX, check that you chose the Nordic app ZIP. For USB drag-and-drop, use
+Keep the ZIP intact. If Nordic reports `INVALID OBJECT` at the start of a
+Legacy application update on standard OTAFIX 2.4.22, wait for the radio
+to reappear, reconnect and retry the same ZIP once. If it fails again,
+check the DFU mode against the table above. For USB drag-and-drop, use
 the board's UF2.
 
 T114 builds with the MeshFontProduction9 font include `FONT-LICENSE.txt`
@@ -932,7 +937,7 @@ selections. The usual backup, device checks and flash confirmation still apply.
 
    This identifies the installed loader. Check the physical board separately
    when selecting application firmware. If detection fails, select hardware
-   manually. For OTAFIX 2.4.15 through 2.4.22, **Read INFO_UF2.TXT** also checks
+   manually. For OTAFIX 2.4.15 through 2.4.24, **Read INFO_UF2.TXT** also checks
    the exact model, Board-ID, USB interface and SoftDevice. Signed-only,
    recovery, busy or conflicting live reports suppress automatic selection.
 

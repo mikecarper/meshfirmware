@@ -7,7 +7,7 @@ import {canonicalHardware} from './hardware-aliases.js';
 // board.h, including inherited headers and the factory identities reviewed in
 // bootloader-info.js. The full union is retained before catalog intersection:
 // provider/role filtering must not turn a shared USB ID into board proof.
-// Source: https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.22/src/boards
+// Source: https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/v0.11.0-OTAFIX2.4.24/src/boards
 // Additional factory/current source headers: gat562_mesh_watch13, meshtiny,
 // muzi_base, nano_g2_ultra, lilygo_techo_card, lilygo_t_impulse_plus,
 // heltec_mesh_solar and meshtracker_x1. These are hints, not bootloader offers.
