@@ -108,6 +108,25 @@ test('2.4.24 T096 uses the bootloader-only ZIP and recognizes both INFO_UF2 vers
   }
 });
 
+test('installed 2.4.23 and 2.4.24 T096 loaders skip downgrades and upgrade directly to 2.4.25',()=>{
+  for(const patch of [23,24]){
+    const report=heltecReport('t096');
+    report.info[9]=patch;
+    const installed=reportedLoader(decodedReport(report),'239a:0071');
+    assert.deepEqual(installed,{id:'heltec_t096',version:'2.4.'+patch,fwid:0xb6});
+    const info={model:'HT-n5262G',boardId:'HT-n5262G',softDevice:'S140 0x00B6'};
+    for(const version of ['v0.11.0-OTAFIX2.4.'+patch,'BL_0x0204'+patch.toString(16)+'FF']){
+      assert.deepEqual(fileLoader({...info,version},'239a:0071'),installed);
+    }
+    const stable=selectLoader(loaderSnapshot('2.4.22'),installed);
+    assert.equal(stable.assessment.status,'newer');
+    assert.equal(stable.assessment.offerUpdate,false);
+    const next=selectLoader(loaderSnapshot('2.4.25'),installed);
+    assert.equal(next.assessment.offerUpdate,true);
+    assert.match(next.item.bootloaderInfo.url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.25-bl\.zip$/);
+  }
+});
+
 function dfuPort(replies){
   let rx;
   return {writes:[],closed:false,async open({baudRate}){assert.equal(baudRate,115200);},async setSignals(){},

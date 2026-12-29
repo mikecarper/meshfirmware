@@ -3248,6 +3248,26 @@ test('an available USB update goes through the existing verified load only after
   assert.deepEqual(ui.calls,['chooser','profile']);
   assert.equal(ui.evaluate('state.plan'),null);
 });
+for(const patch of [23,24]) test(`installed T096 2.4.${patch} skips 2.4.22 and loads only the selected 2.4.25 bootloader ZIP`,async()=>{
+  const raw=heltecReport('t096');
+  raw.info[9]=patch;
+  for(const version of ['2.4.22','2.4.25']){
+    const ui=await loaderWorkbench(version),get=id=>ui.elements.get(id);
+    ui.context.readUsbLoader=async()=>decodedReport(raw);
+    const loaded=[];
+    ui.context.boundedFetch=async(url,{expectedSha256})=>{loaded.push([url,expectedSha256]);return new Uint8Array(42000);};
+    ui.context.loadFirmware=async(name,bytes,item)=>loaded.push(item.bootloaderInfo.profile);
+    await get('select-port').onclick();
+    assert.deepEqual(loaded,[]);
+    assert.equal(get('detected-loader-action').hidden,version==='2.4.22');
+    if(version==='2.4.22')continue;
+    const url=get('bootloader-source').value;
+    assert.match(url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.25-bl\.zip$/);
+    await get('detected-loader-action').onclick();
+    assert.deepEqual(loaded,[[url,'3'.repeat(64)],'heltec_t096']);
+    assert.equal(ui.evaluate('state.plan'),null);
+  }
+});
 test('disabling automatic setup or switching USB devices mid-query leaves no loader offer',async()=>{
   const ui=await loaderWorkbench(),get=id=>ui.elements.get(id);
   get('auto-detect-board').checked=false;
@@ -3271,7 +3291,7 @@ test('an older INFO file selects the matching update but cannot override a live 
     assert.equal(get('detected-loader-action').hidden,live);
   }
 });
-for(const [patch,version] of [[22,'2.4.22'],[24,'2.4.24'],[25,'2.4.25']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
+for(const [patch,version] of [[22,'2.4.22'],[23,'2.4.23'],[24,'2.4.24'],[25,'2.4.25']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
   const ui=await loaderWorkbench(version),get=id=>ui.elements.get(id);
   const raw=heltecReport('t114');
   raw.info[9]=patch;
