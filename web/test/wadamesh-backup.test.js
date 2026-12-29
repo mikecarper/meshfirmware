@@ -35,7 +35,7 @@ function device(p,{repeat=0,pathMode=0,stuckRepeat=false,stuckPath=false,cliVers
       case 23:return Buffer.from(p.privateKey,'hex');
       case 31:return Buffer.from(channels[bytes[1]],'hex');
       case 32:channels[bytes[1]]=hex(Uint8Array.from([18,...bytes.subarray(1)]));break;
-      case 9:{const row=Uint8Array.from([3,...bytes.subarray(1),0,0,0,0]),id=hex(row.subarray(1,33)),at=contacts.findIndex(raw=>raw.slice(2,66)===id);if(at<0)contacts.push(hex(row));else contacts[at]=hex(row);break;}
+      case 9:{const row=Uint8Array.from([3,...bytes.subarray(1)]),id=hex(row.subarray(1,33)),at=contacts.findIndex(raw=>raw.slice(2,66)===id);if(at<0)contacts.push(hex(row));else contacts[at]=hex(row);break;}
       case 8:self.set(bytes.subarray(1),58);break;
       case 14:self.set(bytes.subarray(1,9),36);break;
       case 12:self[2]=bytes[1];break;

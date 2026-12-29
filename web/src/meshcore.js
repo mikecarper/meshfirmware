@@ -533,7 +533,7 @@ export class MeshCore {
     }
     for(const [index,row]of contactWrites.entries()){
       progress(.4+index/Math.max(1,contactWrites.length)*.3,`Restoring contact ${index+1}/${contactWrites.length}`);
-      await this.request([9,...row.subarray(1,144)],0);
+      await this.request([9,...row.subarray(1)],0);
     }
     if(contactWrites.length){
       const observed=new Map((await this.contacts({maxContacts:capacity})).map(row=>[bytesToHex(row.subarray(1,33)),row]));
@@ -676,9 +676,13 @@ export class MeshCore {
       progress(i / Math.max(1,p.channels.length) * .4,`Restoring channel ${i + 1}`);
     }
     if(restoreContacts){
-      for (const [i,row] of contactRows.entries()) { await this.request([9,...unhex(row).subarray(1,144)],0); progress(.4 + i / Math.max(1,contactRows.length) * .3,'Restoring contacts'); }
-      const currentContacts = new Map((await this.contacts({maxContacts:targetContactCapacity})).map(row => [bytesToHex(row.subarray(1,33)),bytesToHex(row.subarray(0,144))]));
-      if (contactRows.some(row => currentContacts.get(row.slice(2,66)) !== row.slice(0,288))) fail('Contact readback failed.');
+      for (const [i,row] of contactRows.entries()) {
+        // A native record always includes the four-byte lastmod field.
+        await this.request([9,...unhex(row).subarray(1)],0);
+        progress(.4 + i / Math.max(1,contactRows.length) * .3,'Restoring contacts');
+      }
+      const currentContacts = new Map((await this.contacts({maxContacts:targetContactCapacity})).map(row => [bytesToHex(row.subarray(1,33)),bytesToHex(row)]));
+      if (contactRows.some(row => currentContacts.get(row.slice(2,66)) !== row)) fail('Contact readback failed.');
     }
     const writeOther=Object.keys(otherLabels).some(include);
     if(restoreSettings){

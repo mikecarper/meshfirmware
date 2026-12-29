@@ -102,6 +102,7 @@ test('app config restores supplied contact and node settings while keeping unrel
   assert.deepEqual([...self.subarray(44,48)],[1,2,19,1]);
   assert.equal(self.readInt32LE(36),-47500000);
   assert.equal(items[0][35],65);
+  assert.equal(items[0].readUInt32LE(144),1234568);
   assert.equal(items[0].subarray(100,106).toString(),'\u65e5\u672c');
 });
 test('a merged Companion install needs an intact backup of the detected private identity',()=>{
@@ -259,6 +260,42 @@ test('selective Companion import compares privately and writes only chosen value
   }
 });
 
+test('app restore distinguishes an omitted timestamp from an explicit zero',async()=>{
+  const p=payload(),core=new MeshCore({}),contact={name:'Test',public_key:'42'.repeat(32),
+    type:1,flags:0,latitude:'0',longitude:'0'};
+  core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>Buffer.from(p.info,'hex');
+  for(const extra of [{},{last_modified:0}]){
+    const records=[];
+    core.contacts=async()=>records;
+    core.request=async command=>{
+      assert.equal(command[0],9);
+      assert.equal(command.length,extra.last_modified==null?144:148);
+      const row=Buffer.alloc(148);
+      row.writeUInt32LE(42,144);row.set(command);row[0]=3;
+      records.push(row);
+      return Uint8Array.of(0);
+    };
+    const archive=await parseBackup(JSON.stringify({contacts:[{...contact,...extra}]}));
+    await core.restoreAppConfig(archive);
+    assert.equal(records[0].readUInt32LE(144),extra.last_modified??42);
+  }
+});
+test('native import detects a timestamp-only change and verifies it after writing',async()=>{
+  const p=payload(),core=new MeshCore({}),live=Buffer.alloc(148);
+  live.set([3,1]);live[33]=1;live.writeUInt32LE(42,144);
+  const saved=Buffer.from(live);saved.writeUInt32LE(0,144);
+  p.contacts=[hex(saved)];
+  core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>Buffer.from(p.info,'hex');
+  core.contacts=async()=>[live];core.channels=async()=>[Buffer.from(p.channels[0],'hex')];
+  const archive=sealBackup(p),diff=await core.compareRestore(archive);
+  assert.equal(diff.rows.find(row=>row.id==='contact-0').same,false);
+  core.request=async command=>{
+    assert.equal(command[0],9);
+    assert.deepEqual(command.slice(1),[...saved.subarray(1)]);
+    return Uint8Array.of(0);
+  };
+  await assert.rejects(core.restore(archive,{fields:['contact-0']}),/Contact readback failed/);
+});
 test('selective native import merges chosen channels and contacts and leaves the other slots alone',async()=>{
   const p=payload(),core=new MeshCore({}),info=Buffer.from(p.info,'hex'),calls=[];
   const channels=['Local',''].map((name,i)=>{
@@ -268,7 +305,7 @@ test('selective native import merges chosen channels and contacts and leaves the
     const b=Buffer.alloc(50);b.set([18,i]);b.set(enc(name),2);b.fill(i+1,34);return hex(b);
   });
   p.contacts=['Alice','Bob'].map((name,i)=>{
-    const b=Buffer.alloc(148);b.set([3,i+1]);b[33]=1;b.set(enc(name),100);return hex(b);
+    const b=Buffer.alloc(148);b.set([3,i+1]);b[33]=1;b.set(enc(name),100);b.writeUInt32LE(0xf1234567,144);return hex(b);
   });
   info[3]=2;p.info=hex(info);const archive=sealBackup(p),contacts=[];
   core.self=async()=>Buffer.from(p.self,'hex');core.info=async()=>info;
@@ -277,7 +314,7 @@ test('selective native import merges chosen channels and contacts and leaves the
     calls.push(command[0]);
     if(command[0]===32)channels[command[1]]=Buffer.from([18,...command.slice(1)]);
     if(command[0]===31)return channels[command[1]];
-    if(command[0]===9)contacts.push(Buffer.from([3,...command.slice(1),0,0,0,0]));
+    if(command[0]===9)contacts.push(Buffer.from([3,...command.slice(1)]));
   };
   const diff=await core.compareRestore(archive);
   assert.deepEqual(calls,[]);

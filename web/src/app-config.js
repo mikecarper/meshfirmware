@@ -44,8 +44,8 @@ function parseContacts(rows){
       type:integer(row.type,0,255,'contact type'),flags:integer(row.flags,0,255,'contact flags'),
       latitude:coordinate(row.latitude,90,'contact latitude'),longitude:coordinate(row.longitude,180,'contact longitude'),
       last_advert:integer(row.last_advert??0,0,0xffffffff,'contact last advert'),
-      last_modified:integer(row.last_modified??0,0,0xffffffff,'contact last modified'),
       path_hash_mode:integer(row.path_hash_mode??0,0,2,'contact path hash mode'),out_path:row.out_path??null};
+    if(row.last_modified!=null)contact.last_modified=integer(row.last_modified,0,0xffffffff,'contact last modified');
     if(contact.out_path!==null){
       const path=contact.out_path;
       const width=contact.path_hash_mode+1;
@@ -54,7 +54,7 @@ function parseContacts(rows){
       contact.out_path=path.toLowerCase();
     }
     if(row.custom_name!=null)contact.custom_name=boundedText(row.custom_name,1024,`${label} nickname`);
-    if(!contacts.has(key)||contacts.get(key).last_modified<=contact.last_modified)contacts.set(key,contact);
+    if(!contacts.has(key)||(contacts.get(key).last_modified??0)<=(contact.last_modified??0))contacts.set(key,contact);
   }
   return [...contacts.values()];
 }
@@ -158,7 +158,8 @@ export function planAppChannels(channels,existing){
 }
 
 export function appContactRecord(contact){
-  const row=new Uint8Array(148),fields=view(row);
+  // A missing timestamp requests the device clock. An explicit zero is a saved value.
+  const row=new Uint8Array(contact.last_modified==null?144:148),fields=view(row);
   row[0]=3;
   row.set(hexToBytes(contact.public_key),1);
   row.set([contact.type,contact.flags],33);
@@ -172,7 +173,7 @@ export function appContactRecord(contact){
   fields.setUint32(132,contact.last_advert,true);
   fields.setInt32(136,Math.round(Number(contact.latitude)*1e6),true);
   fields.setInt32(140,Math.round(Number(contact.longitude)*1e6),true);
-  fields.setUint32(144,contact.last_modified,true);
+  if(contact.last_modified!=null)fields.setUint32(144,contact.last_modified,true);
   return row;
 }
 
@@ -187,5 +188,5 @@ export function appContactMatches(actual,expected){
   return actual.length===148&&byteEqual(actual.subarray(1,36),expected.subarray(1,36))&&
     byteEqual(actual.subarray(36,36+pathLength(actual)),expected.subarray(36,36+pathLength(expected)))&&
     byteEqual(nameBytes(actual.subarray(100,132)),nameBytes(expected.subarray(100,132)))&&
-    byteEqual(actual.subarray(132,144),expected.subarray(132,144));
+    byteEqual(actual.subarray(132,expected.length),expected.subarray(132));
 }

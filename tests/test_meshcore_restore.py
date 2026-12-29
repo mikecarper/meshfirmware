@@ -50,6 +50,58 @@ def archive():
     }
 
 
+class ContactRestoreTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.row = dict(public_key="a5" * 32, type=1, flags=2, out_path_len=1,
+                        out_path_hash_mode=1, out_path="aabb", adv_name="Bench",
+                        last_advert=123, adv_lat=1.234567, adv_lon=-7.654321,
+                        lastmod=0xf1234567)
+
+    def test_contact_command_includes_both_timestamps(self):
+        b = restore.contact_command(self.row)
+        self.assertEqual(len(b), 148)
+        self.assertEqual(b[:36], bytes([9]) + bytes.fromhex("a5" * 32) + bytes([1, 2, 65]))
+        self.assertEqual(b[36:100], bytes.fromhex("aabb") + bytes(62))
+        self.assertEqual(b[100:132], b"Bench" + bytes(27))
+        self.assertEqual(int.from_bytes(b[132:136], "little"), 123)
+        self.assertEqual(int.from_bytes(b[136:140], "little", signed=True), 1234567)
+        self.assertEqual(int.from_bytes(b[140:144], "little", signed=True), -7654321)
+        self.assertEqual(b[144:], bytes.fromhex("674523f1"))
+        flood = dict(self.row, out_path_len=-1, out_path_hash_mode=-1, out_path="", lastmod=0)
+        self.assertEqual(restore.contact_command(flood)[35:100], bytes([255]) + bytes(64))
+        self.assertEqual(restore.contact_command(flood)[144:], bytes(4))
+
+    def test_contact_inventory_uses_normalized_keys_without_mutating_archive(self):
+        source = dict(self.row, public_key="0x" + self.row["public_key"].upper())
+        expected = {self.row["public_key"]: self.row}
+        self.assertEqual(restore.contact_inventory([source]), expected)
+        self.assertEqual(restore.contact_inventory(expected), expected)
+        self.assertTrue(source["public_key"].startswith("0x"))
+        with self.assertRaises(restore.RestoreError):
+            restore.contact_inventory([source, self.row])
+
+    def test_contact_command_rejects_truncation(self):
+        for invalid in (dict(lastmod=1 << 32), dict(adv_name="x" * 33), dict(out_path="aa" * 65)):
+            with self.assertRaises(restore.RestoreError):
+                restore.contact_command(dict(self.row, **invalid))
+
+    async def test_restore_checks_lastmod_on_readback(self):
+        key = self.row["public_key"]
+        goal = {key: self.row}
+        wrong = {key: dict(self.row, lastmod=42)}
+        for original in ({}, wrong):
+            commands = SimpleNamespace(get_contacts=mock.AsyncMock(side_effect=[
+                event("contacts", original), event("contacts", wrong)]))
+            with mock.patch.object(restore, "write_contact") as send:
+                with self.assertRaisesRegex(restore.RestoreError, "differing"):
+                    await restore.restore_contacts(commands, goal)
+                send.assert_awaited_once_with(commands, self.row)
+        commands = SimpleNamespace(get_contacts=mock.AsyncMock(return_value=event("contacts", goal)))
+        with mock.patch.object(restore, "write_contact") as send:
+            await restore.restore_contacts(commands, goal)
+            send.assert_not_awaited()
+
+
 class RestoreSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_different_model_needs_new_hardware_choice(self):
         commands = Commands()

@@ -9,6 +9,7 @@ import asyncio
 import hmac
 import json
 import re
+import struct
 import sys
 import time
 from pathlib import Path
@@ -228,14 +229,77 @@ async def ensure_usb_logging_off(commands):
             raise RestoreError("USB logging did not verify as off")
 
 
+def contact_command(row):
+    # meshcore's add_contact/update_contact end after GPS. The optional
+    # lastmod word keeps the device from substituting its current clock.
+    length = row["out_path_len"]
+    packed = 255 if length == -1 else (row["out_path_hash_mode"] << 6) | length
+    path = bytes.fromhex(row["out_path"])
+    name = row["adv_name"].encode("utf-8")
+    if len(path) > 64 or len(name) > 32:
+        raise RestoreError("Contact path or name exceeds the Companion record size")
+    try:
+        return struct.pack("<B32sBBB64s32sIiiI", 9, bytes.fromhex(row["public_key"]),
+                           row["type"], row["flags"], packed, path, name, row["last_advert"],
+                           round(row["adv_lat"] * 1e6), round(row["adv_lon"] * 1e6), row["lastmod"])
+    except struct.error as exc:
+        raise RestoreError("Contact data exceeds the Companion wire format") from exc
+
+
+def contact_inventory(data):
+    # Native archives allow either a list or a map of contacts.
+    contacts = {}
+    for row in data if isinstance(data, list) else data.values():
+        key = row["public_key"].strip().lower().removeprefix("0x")
+        if key in contacts:
+            raise RestoreError("Multiple contact records have the same public key")
+        normalized = dict(row, public_key=key, out_path=row["out_path"].lower())
+        contact_command(normalized)  # Check every record before the first write.
+        contacts[key] = normalized
+    return contacts
+
+
+async def write_contact(commands, row):
+    from meshcore.events import EventType
+
+    await write(commands, "send", "Contact", contact_command(row), [EventType.OK, EventType.ERROR])
+
+
+async def restore_contacts(commands, desired_contacts):
+    fields = ("public_key", "type", "flags", "out_path_len", "out_path_hash_mode",
+              "out_path", "adv_name", "last_advert", "adv_lat", "adv_lon", "lastmod")
+    existing = check_event(await commands.get_contacts(), "contacts", "Contact inventory")
+    if not isinstance(existing, dict):
+        raise RestoreError("Target contacts could not be read")
+    changed = 0
+    for key, row in desired_contacts.items():
+        live = existing.get(key)
+        if live and all(live.get(field) == row.get(field) for field in fields):
+            continue
+        await write_contact(commands, row)
+        changed += 1
+        if changed % 20 == 0:
+            print(f"Contacts written: {changed}")
+    refreshed = check_event(await commands.get_contacts(), "contacts", "Contact verification")
+    missing = [key for key in desired_contacts if key not in refreshed]
+    if missing:
+        raise RestoreError(f"Contact verification failed for {len(missing)} records")
+    differing = sum(any(refreshed[key].get(field) != row.get(field) for field in fields)
+                    for key, row in desired_contacts.items())
+    if differing:
+        raise RestoreError(f"Contact verification found {differing} differing records")
+    print(f"Contacts present: {len(desired_contacts)}; written: {changed}")
+
+
 async def apply(client, backup, *, replace_identity=False, new_hardware=False):
     sections = backup["sections"]
     status = await inspect(client, backup, new_hardware=new_hardware)
     expected = backup["source"]["node"]["public_key"]
     commands = client.commands
+    if not status["same_key"] and not replace_identity:
+        raise RestoreError("Target public key differs; rerun with explicit identity replacement")
+    desired_contacts = contact_inventory(sections["contacts"]["data"])
     if not status["same_key"]:
-        if not replace_identity:
-            raise RestoreError("Target public key differs; rerun with explicit identity replacement")
         key = bytes.fromhex(sections["identity_private_key"]["data"]["private_key"])
         await write(commands, "import_private_key", "Identity", key)
         current = check_event(await commands.send_appstart(), "self_info", "Identity verification")
@@ -261,32 +325,7 @@ async def apply(client, backup, *, replace_identity=False, new_hardware=False):
             raise RestoreError(f"Channel {idx} failed verification")
     print(f"Channels verified: {len(channels)}")
 
-    desired_contacts = sections["contacts"]["data"]
-    existing = check_event(await commands.get_contacts(), "contacts", "Contact inventory")
-    if not isinstance(existing, dict):
-        raise RestoreError("Target contacts could not be read")
-    changed = 0
-    for key, row in desired_contacts.items():
-        live = existing.get(key)
-        fields = ("public_key", "type", "flags", "out_path_len", "out_path_hash_mode",
-                  "out_path", "adv_name", "last_advert", "adv_lat", "adv_lon")
-        if live and all(live.get(field) == row.get(field) for field in fields):
-            continue
-        await write(commands, "add_contact" if live is None else "update_contact", "Contact", dict(row))
-        changed += 1
-        if changed % 20 == 0:
-            print(f"Contacts written: {changed}")
-    refreshed = check_event(await commands.get_contacts(), "contacts", "Contact verification")
-    missing = [key for key in desired_contacts if key not in refreshed]
-    if missing:
-        raise RestoreError(f"Contact verification failed for {len(missing)} records")
-    stable_fields = ("public_key", "type", "flags", "out_path_len", "out_path_hash_mode",
-                     "out_path", "adv_name", "adv_lat", "adv_lon")
-    differing = sum(any(refreshed[key].get(field) != row.get(field) for field in stable_fields)
-                    for key, row in desired_contacts.items())
-    if differing:
-        raise RestoreError(f"Contact verification found {differing} differing records")
-    print(f"Contacts present: {len(desired_contacts)}; written: {changed}")
+    await restore_contacts(commands, desired_contacts)
 
     saved = sections["self_info"]["data"]
     live = check_event(await commands.send_appstart(), "self_info", "Settings read")
