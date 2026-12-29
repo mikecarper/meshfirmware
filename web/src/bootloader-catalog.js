@@ -10,9 +10,16 @@ const text=(value,max=256)=>typeof value==='string'&&value.trim()&&value.length<
 const assetFields=asset=>({name:asset.name,browser_download_url:asset.browser_download_url,size:asset.size,digest:asset.digest});
 
 export function preservesS140(id,version) {
-  if(!['heltec_t096','wiscore_rak3401_auto'].includes(id))return false;
   const [major,minor,patch]=String(version).split('.').map(Number);
-  return major>2||major===2&&(minor>4||minor===4&&patch>=23);
+  const first=['heltec_t096','wiscore_rak3401_auto'].includes(id)?23:25;
+  return major>2||major===2&&(minor>4||minor===4&&patch>=first);
+}
+
+// A bootloader-only ZIP has no SoftDevice filename suffix. Resolve the
+// stack from the exact profile and check the uploaded combined ZIP too.
+export function residentStack(id) {
+  return ['meshtracker_x1','minewsemi_mx25le01','sensecap_solar_p1','t1000_e',
+    'wio_tracker_l1','xiao_nrf52840_ble'].includes(id)?'7.3.0':'6.1.1';
 }
 
 function releaseInfo(release) {
@@ -60,7 +67,7 @@ export function validateBootloaderSnapshot(snapshot) {
     const files={zip:verifiedZip(file)};
     if(preservesS140(profile.id,version)){
       const bl=profile.files.bootloaderZip;
-      if(file.name!==prefix+'6.1.1.zip'||bl?.name!==`${profile.id}_bootloader-${tag}-bl.zip`)fail('Expected the exact bootloader-only ZIP for S140 6.1.1.');
+      if(file.name!==prefix+residentStack(profile.id)+'.zip'||bl?.name!==`${profile.id}_bootloader-${tag}-bl.zip`)fail('Expected the exact bootloader-only ZIP and matching S140 release.');
       files.bootloaderZip=verifiedZip(bl);
     }else if(profile.files.bootloaderZip)fail('Unexpected bootloader-only ZIP.');
     const templateName=`${profile.id}_bootloader-${tag}-secure-template.bin`;

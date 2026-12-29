@@ -8918,7 +8918,7 @@ pins = {
     'radio_ble.py': '27c97bb31f5dcf63e274eecd7b6472adb35a9d75053edb55c86b8263ca2e91b7',
     'radio_dfu.py': 'd1ac3a2160ae7709a80aba0c0278695f3931e35b17aaa5a03ae4d83580f7a9cf',
     'radio_hint.py': '386dd96c8ba0f8cccfb8a8b1ca6c19dcde99c5f4b44fb7ba1282d4abb50f691a',
-    'otafix_uf2.py': 'e5648edc7c182655a90b2236a6ab014cb6eda2519d17eff4e4277a1e86982c35',
+    'otafix_uf2.py': 'aa658f83ad544f774b09dc45ccfb6bb4084dba3c09305cfb9952d6561b58417d',
     'otafix_boot_app.py': 'c01f77f5feb595d495165d065db44dc225b1e6fcc967b8c5952e38ab9ceb4f2e',
     'meshcore_backup.py': '5183f5a250eb44380abb15801295a180dfe4d807b7705c54254a2d947db616f7',
     'meshcore_restore.py': 'a9afe04b321cfc34c3fedf03eaad094aec1b6ccf07bac62045dcb651e91265b9',

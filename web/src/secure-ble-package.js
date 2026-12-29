@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { zipSync } from 'fflate';
 import { assessBootloaderVersion } from './bootloader-version.js';
-import { preservesS140 } from './bootloader-catalog.js';
+import { preservesS140, residentStack } from './bootloader-catalog.js';
 import { crc32, fail, hash } from './firmware.js';
 import { matchesOtafixBoardId } from './board-detection.js';
 
@@ -32,7 +32,7 @@ const sharedHardware = new Set(['gat562','wio_tracker_l1','wiscore_rak4631_auto'
 function stackVersion(id, url) {
   const name = String(url || '').split('/').pop();
   const standalone = /^([a-z0-9_]+)_bootloader-(?:v?\d+\.\d+\.\d+-)?OTAFIX(\d+\.\d+\.\d+)-bl\.zip$/.exec(name);
-  if (standalone && standalone[1] === id && preservesS140(id, standalone[2])) return '6.1.1';
+  if (standalone && standalone[1] === id && preservesS140(id, standalone[2])) return residentStack(id);
   return /_s140_([\d.]+)\.zip$/.exec(name)?.[1];
 }
 
@@ -164,7 +164,7 @@ function standaloneBootloader(pkg, info) {
       pkg.sdSize !== 0 || pkg.appSize !== 0 || pkg.blSize !== 0xa000 || pkg.payload?.length !== pkg.blSize)
     fail('Expected a bootloader-only DFU ZIP.');
   const result = standardBootloaderImage(pkg.payload, info);
-  if (!preservesS140(info.profile, result.version) || result.packet.target.fwid !== 0xb6 ||
+  if (!preservesS140(info.profile, result.version) || result.packet.target.fwid !== stacks.get(residentStack(info.profile)).fwid ||
       !new TextDecoder('latin1').decode(pkg.payload).includes('MOTASD06'))
     fail('Unexpected bootloader-only ZIP for this board.');
   return result;

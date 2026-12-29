@@ -152,3 +152,14 @@ test('USB reader sends only two read-only queries, handles fragmented SLIP and c
   assert.equal(changed.writes.length,1);
   assert.ok(changed.closed);
 });
+
+test('2.4.25 XIAO bootloader-only ZIP requires the matching 7.3.0 stack',()=>{
+  const snapshot=xiaoBootloaderSnapshot({shared:true,version:'2.4.25'});
+  for (const version of ['2.4.22','2.4.23','2.4.24']) {
+    const installed={id:'xiao_nrf52840_ble',version,fwid:0x123};
+    const match=selectLoader(snapshot,installed);
+    assert.equal(match.assessment.offerUpdate,true);
+    assert.match(match.item.bootloaderInfo.url,/xiao_nrf52840_ble_bootloader-v0\.11\.0-OTAFIX2\.4\.25-bl\.zip$/);
+    assert.equal(selectLoader(snapshot,{...installed,fwid:0xb6}),null);
+  }
+});

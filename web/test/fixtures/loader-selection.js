@@ -25,8 +25,11 @@ export function loaderSnapshot(version='2.4.16'){
       deviceName:model.toUpperCase()+'_DFU',files:{zip:{name,url:download+name,size:128,sha256:String(index+1).repeat(64)}}};
   });
   if(['2.4.23','2.4.24','2.4.25'].includes(version)){
-    const name='heltec_t096_bootloader-'+tag+'-bl.zip';
-    profiles[0].files.bootloaderZip={name,url:download+name,size:42000,sha256:'3'.repeat(64)};
+    for(const [i,profile] of profiles.entries()){
+      if(i && version!=='2.4.25')continue;
+      const name=profile.id+'_bootloader-'+tag+'-bl.zip';
+      profile.files.bootloaderZip={name,url:download+name,size:42000,sha256:String(i+3).repeat(64)};
+    }
   }
   const manifest={schemaVersion:1,repository:BOOTLOADER_REPOSITORY,tag,version,releaseUrl,prerelease:false,profiles,unavailableProfiles:[]};
   const assets=[{name:'bootloader-manifest.json',browser_download_url:download+'bootloader-manifest.json',size:12345,digest:'sha256:'+'a'.repeat(64)},

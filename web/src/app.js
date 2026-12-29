@@ -4849,7 +4849,7 @@ $('copy-chrome').onclick=async()=>{
   }
 };
 const bootloaderReinstallWarning=info=>(info?.localName?info.bootloaderOnly:info?.url?.endsWith('-bl.zip'))
-  ?'This ZIP updates only the bootloader. Check that S140 6.1.1 is installed and back up settings first.'
+  ?'This ZIP updates only the bootloader. Check that the matching S140 version is installed and back up settings first.'
   :'Over USB, this combined SoftDevice/bootloader DFU ZIP requires reinstalling the exact compatible application afterward. Settings may be lost. The flasher automatically downloads a backup when it can read the running radio.';
 const recoveryWarning='Temporary allow-all recovery bridge: choose the CURRENTLY INSTALLED bootloader profile, not the physical target board. It retains that installed identity and relaxes board/version checks. Install the normal bootloader for the actual physical board next, then its compatible application. Plan for application/settings loss; do not leave this bridge installed.';
 function selectedBootloader(pkg){const info=state.item?.bootloaderInfo;return info&&pkg.kind!=='application'&&pkg.sha256===info.sha256&&pkg.name===(info.localName||new URL(info.url).pathname.split('/').pop())?info:null;}
