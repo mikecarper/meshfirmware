@@ -297,6 +297,7 @@
       <section id="dual-boot" class="bootloader-offer" aria-labelledby="dual-boot-title" hidden>
         <h3 id="dual-boot-title">Dual boot</h3>
         <p id="dual-boot-current"></p>
+        <button id="slot-adapt" type="button" class="secondary" data-lock hidden>Update slot list</button>
         <div id="slot-storage-actions" class="inline-actions" hidden>
           <button id="slot-storage-check" type="button" class="secondary" data-lock>Check storage</button>
           <button id="slot-storage-setup" type="button" class="primary" data-lock hidden>Reserve two slots</button>
@@ -310,6 +311,22 @@
           <strong id="boot-slot-B"></strong>
           <button id="save-slot-B" type="button" class="secondary" data-lock>Save running firmware to B</button>
           <button id="start-slot-B" type="button" class="secondary" data-lock>Restart into B</button>
+        </div>
+        <div id="mt-pair" hidden>
+          <strong>Another app in A, MeshCore in B</strong>
+          <p class="hint">Back up both apps first. Use OTAFIX 2.4.26 and a Full Companion with separate settings enabled.
+            Only use trusted firmware for this exact board that preserves the saved slots and settings area.
+            <a href="https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.26/docs/tracker-firmware-switching.md" target="_blank" rel="noopener noreferrer">Check the storage requirements</a>.</p>
+          <div id="mt-select">
+            <label id="mt-alpha"><input type="checkbox" id="mt-pin" checked data-lock>
+              Verify the original <a href="https://github.com/meshtastic/firmware/releases/download/v2.8.4.f14ced3/firmware-nrf52840-2.8.4.f14ced3.zip" target="_blank" rel="noopener noreferrer">Meshtastic Alpha</a>
+              file <code id="mt-filename"></code>. Clear for another compatible app.</label>
+            <label for="mt-uf2">Application-only UF2</label>
+            <input type="file" id="mt-uf2" accept=".uf2" data-lock>
+            <button type="button" id="mt-import" class="secondary" data-lock>Save app to A</button>
+          </div>
+          <button type="button" id="mt-remove" class="secondary" data-lock hidden>Remove A and its settings</button>
+          <p class="hint">Choose Restart into A to start the app. In idle USB DFU, select B to return. On boards with a DFU button, release it and tap four times within two seconds. Keep power connected while settings are copied.</p>
         </div>
       </section>
       <p id="install-mode-hint" class="hint" role="status" aria-live="polite" hidden>Update preserves settings. Erase &amp; new install deletes them.</p>

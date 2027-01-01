@@ -24,9 +24,9 @@ export function loaderSnapshot(version='2.4.16'){
     return {id,label:'Heltec '+model.toUpperCase(),meshcoreHardware:[id],storage:'internal',
       deviceName:model.toUpperCase()+'_DFU',files:{zip:{name,url:download+name,size:128,sha256:String(index+1).repeat(64)}}};
   });
-  if(['2.4.23','2.4.24','2.4.25'].includes(version)){
+  if(['2.4.23','2.4.24','2.4.25','2.4.26'].includes(version)){
     for(const [i,profile] of profiles.entries()){
-      if(i && version!=='2.4.25')continue;
+      if(i && ['2.4.23','2.4.24'].includes(version))continue;
       const name=profile.id+'_bootloader-'+tag+'-bl.zip';
       profile.files.bootloaderZip={name,url:download+name,size:42000,sha256:String(i+3).repeat(64)};
     }

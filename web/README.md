@@ -138,6 +138,39 @@ radio reports repeated startup failures, choose a known working build or an
 available saved slot. The flasher checks the reported profile and available
 startup options again before asking the radio to start a saved copy.
 
+### MeshCore and another application
+
+Use OTAFIX 2.4.26 with a **paired-capable Full Companion**. The loader
+alone does not set up a pair. An ordinary snapshot shares settings. The
+explicit import below gives the two apps separate internal settings.
+
+1. Back up identity, contacts, channels, settings and any images you need.
+   Keep the original installers offline and use stable power.
+2. Connect to MeshCore. In **Dual boot**, check storage and use
+   **Reserve two slots** if offered. **Update slot list** can move an
+   older compatible list to the current layout. Stop if either check fails.
+3. Choose **Save running firmware to B**. Check that B is active. Select
+   an application-only UF2 for this exact board and **Save app to A**.
+   Wait for verification, then **Restart into A**. The first start of A
+   has fresh settings. Further switches restore each app's settings.
+4. To return to MeshCore, enter USB DFU and choose B in the flasher.
+   On boards with a connected DFU button, release it after entering DFU
+   and tap four times within two seconds while idle. Keep power connected
+   and the same external storage installed throughout the switch.
+
+For X1 and T1000-E, the optional Meshtastic check verifies the original
+application UF2 from [2.8.4.f14ced3 Alpha](https://github.com/meshtastic/firmware/releases/tag/v2.8.4.f14ced3).
+Clearing it allows another trusted, compatible UF2. Only use the application
+for the installed SoftDevice, with the same start address as MeshCore and an
+end at or below 0xD3000 (exclusive). It must leave the external slots and
+MeshCore's files intact. The loader exchanges seven settings pages, with
+0xEA000-0xECFFF reserved for the other app's cache. Applications have full
+access to both storage devices. Never import a factory reset or combined
+image. **Remove A and its settings** removes the pair and deletes A's
+private settings and cache.
+
+See the [board list, storage map, DFU button sequences and recovery steps](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.26/docs/tracker-firmware-switching.md).
+
 ### Bluetooth connection
 
 In desktop Chrome or Edge, choose **Connect via Bluetooth**, select the radio,
@@ -1176,6 +1209,10 @@ The browser requires a fresh selected ROM session and chip identity before
 writing; no blind retry or 1200-baud fallback follows an uncertain handoff.
 
 ### Bluetooth updates with automatic fallback
+
+An automatic trial needs both slots. When using separate settings, export
+both apps' data, return to MeshCore in B and remove the pair before starting
+an update. Removing the pair deletes A's settings and cache.
 
 Connect to the running Full Companion and choose **Update Firmware**. When the installed app, bootloader, storage and selected build support a trial, the browser uses that same connection to back up settings and send the candidate to external storage. The radio keeps the running image in slot A and verifies the complete candidate in slot B before restarting. After a successful startup check it promotes the new build to A and keeps the previous build in B. A reset before the candidate confirms startup triggers recovery from A.
 

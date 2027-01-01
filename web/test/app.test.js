@@ -3248,10 +3248,10 @@ test('an available USB update goes through the existing verified load only after
   assert.deepEqual(ui.calls,['chooser','profile']);
   assert.equal(ui.evaluate('state.plan'),null);
 });
-for(const patch of [23,24]) test(`installed T096 2.4.${patch} skips 2.4.22 and loads only the selected 2.4.25 bootloader ZIP`,async()=>{
+for(const patch of [23,24,25]) test(`installed T096 2.4.${patch} skips 2.4.22 and loads only the selected 2.4.26 bootloader ZIP`,async()=>{
   const raw=heltecReport('t096');
   raw.info[9]=patch;
-  for(const version of ['2.4.22','2.4.25']){
+  for(const version of ['2.4.22','2.4.26']){
     const ui=await loaderWorkbench(version),get=id=>ui.elements.get(id);
     ui.context.readUsbLoader=async()=>decodedReport(raw);
     const loaded=[];
@@ -3262,7 +3262,7 @@ for(const patch of [23,24]) test(`installed T096 2.4.${patch} skips 2.4.22 and l
     assert.equal(get('detected-loader-action').hidden,version==='2.4.22');
     if(version==='2.4.22')continue;
     const url=get('bootloader-source').value;
-    assert.match(url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.25-bl\.zip$/);
+    assert.match(url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.26-bl\.zip$/);
     await get('detected-loader-action').onclick();
     assert.deepEqual(loaded,[[url,'3'.repeat(64)],'heltec_t096']);
     assert.equal(ui.evaluate('state.plan'),null);
@@ -3291,7 +3291,7 @@ test('an older INFO file selects the matching update but cannot override a live 
     assert.equal(get('detected-loader-action').hidden,live);
   }
 });
-for(const [patch,version] of [[22,'2.4.22'],[23,'2.4.23'],[24,'2.4.24'],[25,'2.4.25']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
+for(const [patch,version] of [[22,'2.4.22'],[23,'2.4.23'],[24,'2.4.24'],[25,'2.4.25'],[26,'2.4.26']]) test(`${version} INFO_UF2 agrees with an installed USB profile without suggesting a reinstall`,async()=>{
   const ui=await loaderWorkbench(version),get=id=>ui.elements.get(id);
   const raw=heltecReport('t114');
   raw.info[9]=patch;
@@ -8954,4 +8954,70 @@ test('DFU report selects a unique recovery bridge without overriding another por
     assert.equal(choice.value,'');
   }
   assert.equal(ui.evaluate('state.pkg'),null);assert.deepEqual(ui.calls,[]);
+});
+
+test('saving B exposes separate settings only on an explicit ready reply', async () => {
+  for (const mode of ['PAIR1 ready 26000', 'ERR unknown', 'PAIR1 ready 25000']) {
+    let saved = false;
+    const ui = await bluetoothWorkbench('meshcore', {slotReply(command) {
+      if (command === 'ota slots') return saved ? 'DUALBOOT1 active=B a=- b=12345678' : 'DUALBOOT1 active=- a=- b=-';
+      if (command === 'ota slot save B') { saved = true; return 'OK saved'; }
+      if (command === 'ota slots pair') return mode;
+      throw new Error(command);
+    }});
+    assert.equal(ui.elements.get('mt-pair').hidden, true);
+    await ui.elements.get('save-slot-B').onclick();
+    assert.equal(ui.calls.at(-1), 'ota slots pair');
+    assert.equal(ui.elements.get('mt-pair').hidden, !mode.endsWith('26000'));
+    assert.equal(ui.elements.get('mt-alpha').hidden, true);
+  }
+});
+
+test('existing app pairs hide save and import actions and offer a return to A', async () => {
+  const ui = await bluetoothWorkbench('meshcore', {slotReply: cmd => cmd === 'ota slots'
+    ? 'DUALBOOT1 active=B a=12345678 b=abcdabcd' : 'PAIR1 paired 27000'});
+  for (const id of ['mt-select','save-slot-A','save-slot-B','slot-adapt'])
+    assert.equal(ui.elements.get(id).hidden, true, id);
+  for (const id of ['mt-pair','mt-remove','start-slot-A'])
+    assert.equal(ui.elements.get(id).hidden, false, id);
+});
+
+test('a compatible layout change is offered without writing on connect', async () => {
+  const ui = await bluetoothWorkbench('meshcore', {slotReply: cmd => cmd === 'ota slots'
+    ? 'DUALBOOT1 unavailable layout' : 'PAIR1 ready 27000'});
+  assert.equal(ui.elements.get('slot-adapt').hidden, false);
+  assert.equal(ui.calls.includes('ota slots setup'), false);
+});
+
+test('the paired app importer rechecks both slots, verifies the result and leaves B running', async () => {
+  for (const stale of [false, true]) {
+    let changed = false, transferred = 0, paired = false;
+    const ui = await bluetoothWorkbench('meshcore', {slotReply(cmd) {
+      if (cmd === 'ota slots pair') return paired ? 'PAIR1 paired 26000' : 'PAIR1 ready 26000';
+      if (cmd === 'ota slots') return 'DUALBOOT1 active=B a=' +
+        (paired ? '12345678' : changed ? 'beef1234' : '-') + ' b=11111111';
+      throw new Error(cmd);
+    }});
+    ui.elements.get('mt-uf2').files = [{name:'exact-board.uf2',size:512,arrayBuffer:async()=>new ArrayBuffer(512)}];
+    ui.context.pairedAppImage = () => ({hash:'12345678'+'00'.repeat(28),digest:new Uint8Array(32),
+      image:new Uint8Array(256), pair:new Uint8Array(12)});
+    ui.context.choose = async () => { changed = stale; return 'save'; };
+    ui.context.MeshCore.prototype.request = async frame => {
+      assert.equal(frame[0], 0x4b);
+      if (frame[1] === 0x21) assert.equal(frame.length, 50);
+      else if (frame[1] === 0x22) transferred += frame.length - 6;
+      else { assert.equal(frame[1], 0x23); paired = true; }
+      return Uint8Array.of(0,frame[1],transferred,transferred>>8,0,0);
+    };
+    await ui.elements.get('mt-import').onclick();
+    const text=ui.elements.get('notice').textContent;
+    assert.equal(transferred, stale ? 0 : 256, text);
+    assert.equal(paired, !stale);
+    assert.equal(ui.calls.some(cmd=>cmd.startsWith('ota boot ')), false);
+    assert.match(text,stale ? /slots changed/ : /App saved in A/);
+    if (!stale) {
+      assert.equal(ui.elements.get('mt-remove').hidden, false);
+      await assert.rejects(ui.evaluate('tryCompanionSlotUpdate({device:state.bluetooth.device})'), /separate app/);
+    }
+  }
 });

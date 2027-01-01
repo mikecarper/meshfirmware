@@ -32,7 +32,7 @@ const usbCandidates = new Map([
   ['2886:1667', {hardware: ['Seeed Studio Wio Tracker L1 Pro', 'Seeed Studio Wio Tracker L1 E-Ink', 'Seeed WioTracker L1 1W'], profiles: ['wio_tracker_l1']}],
   ['4251:8695', {hardware: ['UnitEng Nano G2 Ultra'], profiles: ['nano_g2_ultra']}],
 ]);
-const reviewedProfileTags = new Set(['v0.11.0-OTAFIX2.4.12', 'v0.11.0-OTAFIX2.4.13', 'v0.11.0-OTAFIX2.4.14', 'v0.11.0-OTAFIX2.4.20', 'v0.11.0-OTAFIX2.4.21', 'v0.11.0-OTAFIX2.4.22', 'v0.11.0-OTAFIX2.4.23', 'v0.11.0-OTAFIX2.4.24', 'v0.11.0-OTAFIX2.4.25']);
+const reviewedProfileTags = new Set(['v0.11.0-OTAFIX2.4.12', 'v0.11.0-OTAFIX2.4.13', 'v0.11.0-OTAFIX2.4.14', 'v0.11.0-OTAFIX2.4.20', 'v0.11.0-OTAFIX2.4.21', 'v0.11.0-OTAFIX2.4.22', 'v0.11.0-OTAFIX2.4.23', 'v0.11.0-OTAFIX2.4.24', 'v0.11.0-OTAFIX2.4.25', 'v0.11.0-OTAFIX2.4.26']);
 const unique = values => [...new Set(values)].sort();
 const usbIdentity = info => [info?.usbVendorId, info?.usbProductId].every(value => Number.isInteger(value) && value >= 0 && value <= 65535)
   ? [info.usbVendorId, info.usbProductId].map(value => value.toString(16).padStart(4, '0')).join(':') : '';

@@ -49,7 +49,7 @@ import { recoverEspRomAfterSignalError, serialControlSignalError, tryNativeUsbFa
 import { MigrationApproval } from './migration-approval.js';
 import { assessBootloaderVersion } from './bootloader-version.js';
 import { canReadBootSlots, readBootSlots, parseBootSlots, canChangeBootSlot, changeBootSlot, checkSlotStorage, completeBootSlotReply } from './dual-boot.js';
-import { slotTrialImage, supportsBluetoothSlotTrial, sendBluetoothSlotTrial } from './bluetooth-slot-update.js';
+import { slotTrialImage, supportsBluetoothSlotTrial, sendBluetoothSlotTrial, trackerAlphaFile, pairedAppImage } from './bluetooth-slot-update.js';
 import { fetchFirmwareBytes } from './downloads.js';
 import { firmwareFilesLinks, firmwareReleaseUrl } from './firmware-links.js';
 import { selectionLink } from './selection-link.js';
@@ -1693,6 +1693,8 @@ function checkBackedUpAppSpace(pkg,backup,device){
 }
 
 async function tryCompanionSlotUpdate({link,device,candidate,pkg,current,beforeFinish,bluetooth=false}){
+  if(device.pairMode?.mode==='paired')
+    fail('A separate app is saved in A. Back up both apps and remove the pair in Dual boot before updating MeshCore.');
   if(!candidate&&!canReadBootSlots(device,pkg.architecture))return false;
   current();
   if(device.bootSlots?.unavailable==='layout')fail('The saved firmware uses a different storage layout. Reconnect with the original firmware before using these slots.');
@@ -6896,9 +6898,20 @@ function bootSlotCommand(link, device, command) {
     : new MeshCore(link, {timeoutMs}).cli(command);
 }
 
+async function readPairMode(link, device) {
+  const command = 'ota slots pair';
+  const raw = cleanCliReply(await bootSlotCommand(link, device, command), command);
+  const match = /^PAIR1 (ready|paired) (2[67]000)$/.exec(raw);
+  return match ? {mode:match[1], base:parseInt(match[2], 16)} : null;
+}
+
 async function probeBootSlots(link, device) {
   try {
     device.bootSlots = await readBootSlots(command => bootSlotCommand(link, device, command));
+    device.pairMode = null;
+    if (device.role === 'companion' && (device.bootSlots?.active === 'B' || device.bootSlots?.unavailable === 'layout')) {
+      try { device.pairMode = await readPairMode(link, device); } catch { /* Older slot firmware. */ }
+    }
   } catch {
     device.bootSlots = null;
   }
@@ -7058,6 +7071,19 @@ function updateDualBootControls() {
   $('dual-boot').hidden = !device;
   if (!device) return;
   const slots = device.bootSlots;
+  const canAdapt = slots?.unavailable === 'layout' && device.role === 'companion' && device.pairMode?.mode === 'ready';
+  $('slot-adapt').hidden = !canAdapt;
+  $('slot-adapt').disabled = state.busy;
+  if (!slots) { $('mt-pair').hidden = true; return; }
+  const alphaName = device.role === 'companion' && slots.active === 'B' ? trackerAlphaFile(device.model) : null;
+  const canPair = device.role === 'companion' && slots?.active === 'B' && device.pairMode;
+  $('mt-pair').hidden = !canPair;
+  $('mt-alpha').hidden = !alphaName;
+  $('mt-select').hidden = device.pairMode?.mode !== 'ready';
+  $('mt-remove').hidden = device.pairMode?.mode !== 'paired';
+  $('mt-remove').disabled = state.busy;
+  $('mt-filename').textContent = alphaName || '';
+  $('mt-import').disabled = state.busy;
   const layoutMismatch = slots.unavailable === 'layout';
   for (const slot of ['A', 'B']) $(`boot-slot-row-${slot}`).hidden = layoutMismatch || !!slots.storage;
   $('slot-storage-actions').hidden = !slots.storage;
@@ -7077,7 +7103,9 @@ function updateDualBootControls() {
     return;
   }
   if (layoutMismatch) {
-    $('dual-boot-current').textContent = 'These firmware slots were saved with a different flash layout. Reinstall the firmware that created them to use them again.';
+    $('dual-boot-current').textContent = canAdapt
+      ? 'The saved slots use a different journal location. Back up your settings first. The radio can check and update a compatible slot list.'
+      : 'These firmware slots were saved with a different flash layout. Reinstall the firmware that created them to use them again.';
     return;
   }
   const otherSlot = slots.active === 'A' ? 'B' : 'A';
@@ -7088,7 +7116,7 @@ function updateDualBootControls() {
     const occupied = slots[slot] !== '-';
     $(`boot-slot-${slot}`).textContent = `Slot ${slot} · ${occupied ? slots[slot] : 'Empty'}`;
     const save = $(`save-slot-${slot}`), start = $(`start-slot-${slot}`);
-    save.hidden = !canChangeBootSlot(slots, 'save', slot);
+    save.hidden = device.pairMode?.mode === 'paired' || !canChangeBootSlot(slots, 'save', slot);
     start.hidden = !canChangeBootSlot(slots, 'boot', slot);
     save.disabled = start.disabled = state.busy;
   }
@@ -7121,7 +7149,92 @@ async function handleBootSlot(action, slot) {
       notice(action === 'check' ? 'Checking external storage…' : 'Reserving firmware slots…');
       return checkSlotStorage({action, expected, current, observed, send:command => bootSlotCommand(link,device,command)});
     }
-    return changeBootSlot({
+    if (action === 'adapt') {
+      if (expected.unavailable !== 'layout' || device.pairMode?.mode !== 'ready') fail('Reconnect and check the saved slots.');
+      if (await choose('Update the saved slot list?', 'Keep both images and move the slot list to the current layout if compatible. Back up settings before continuing.',
+           [['cancel','Cancel'],['adapt','Update slot list']]) !== 'adapt') return 'cancelled';
+      current();
+      const send = command => bootSlotCommand(link, device, command);
+      const mode = await readPairMode(link, device);
+      current();
+      if (mode?.mode !== 'ready' || mode.base !== device.pairMode.base || (await readBootSlots(send))?.unavailable !== 'layout')
+        fail('The slots changed. Reconnect and check both images.');
+      current();
+      const command = 'ota slots setup';
+      const result = cleanCliReply(await send(command), command);
+      current();
+      await probeBootSlots(link, device);
+      current();
+      observed(device.bootSlots);
+      if (!device.bootSlots?.active || !/^(?:OK journal ready$|SLOTSPACE1 state=owned )/.test(result))
+        fail('Could not verify the slot list. Reconnect with the firmware that saved it.');
+      notice('Slot list updated. Check both saved images before restarting.');
+      return 'adapted';
+    }
+    if (action === 'import-mt' || action === 'remove-pair') {
+      const mode = await readPairMode(link, device);
+      current();
+      if (!mode || mode.mode !== device.pairMode?.mode || mode.base !== device.pairMode.base || expected.active !== 'B') {
+        fail('Reconnect to a compatible Full Companion with MeshCore saved in B.');
+      }
+      const read = () => readBootSlots(command => bootSlotCommand(link,device,command));
+      if (action === 'remove-pair') {
+        if (mode.mode !== 'paired' || expected.A === '-') fail('No app pair is active.');
+        if (await choose('Remove A and its settings?', 'This deletes the saved entry for ' + expected.A +
+            ' and its private settings and cache. Back up the app first. MeshCore stays in B.',
+            [['cancel','Cancel'],['remove','Remove A and settings']]) !== 'remove') return 'cancelled';
+        current();
+        const command = 'ota slots unpair ' + expected.A + expected.B;
+        const reply = cleanCliReply(await bootSlotCommand(link,device,command), command);
+        current();
+        if (reply !== 'OK removed A') fail('The radio refused removal. Reconnect and check both slots.');
+        await probeBootSlots(link, device);
+        current();
+        observed(device.bootSlots);
+        notice('A and its settings were removed. Reconnect to check the slot layout.');
+        return 'removed';
+      }
+      if (mode.mode !== 'ready') fail('Back up and remove the existing pair first.');
+      const file = $('mt-uf2').files?.[0];
+      if (!file || file.size > 2 * (0xd3000 - mode.base)) fail('Select an application-only UF2 that fits this board.');
+      const pinned = !!trackerAlphaFile(device.model) && $('mt-pin').checked;
+      const candidate = pairedAppImage(device.model, new Uint8Array(await file.arrayBuffer()), expected, mode.base, pinned);
+      current();
+      if ([expected.A, expected.B].includes(candidate.hash.slice(0,8))) fail('That firmware is already saved.');
+      const replace = expected.A === '-' ? 'Slot A is empty.' : 'This replaces ' + expected.A + ' in A.';
+      const caution = candidate.known ? 'Verified Meshtastic alpha for this tracker.' :
+        'The board cannot be verified from the UF2. Confirm it is built for this exact model and preserves external storage and the reserved internal pages. Incompatible firmware can erase both apps and settings.';
+      if (await choose('Save app to A?', [device.model, file.name, candidate.image.length + ' bytes at 0x' + mode.base.toString(16),
+            'SHA-256 ' + candidate.hash, caution, replace, 'MeshCore stays in B. Keep power connected.'].join('\n'),
+          [['cancel','Cancel'],['save','Confirm compatibility and save']]) !== 'save') return 'cancelled';
+      current();
+      const fresh = await read();
+      current();
+      if (fresh?.active !== 'B' || fresh.A !== expected.A || fresh.B !== expected.B) fail('The slots changed. Reconnect and check both images.');
+      const radio = new MeshCore(link, {timeoutMs:10000});
+      const request = async (frame,code) => {
+        radio.timeoutMs = [0x21,0x23].includes(frame[1]) ? 300000 : 10000;
+        try { return await radio.request(frame,code); }
+        catch(error) {
+          if (error.meshcoreCommand === 0x4b) fail('The radio refused the import. Check the Dual Full build, OTAFIX 2.4.26 and free settings space. Reconnect and read the slots again.');
+          throw error;
+        }
+      };
+      await withFlashProgress(file.name,'Verifying MeshCore in B',async record => {
+        await sendBluetoothSlotTrial(candidate,{request,current,progress:(n,total)=>{
+          record(n,total);progress(n/total,'Saving app to A');
+        },beforeFinish:async()=>progress(1,'Verifying the saved image')});
+        const after = await read();
+        current();
+        device.pairMode = await readPairMode(link, device);
+        current(); observed(after);
+        if (device.pairMode?.mode !== 'paired' || after?.active !== 'B' || after.B !== expected.B || after.A !== candidate.hash.slice(0,8)) fail('Reconnect to check the saved images before restarting.');
+      },{keepOpen:false});
+      $('mt-uf2').value = '';
+      notice('App saved in A. Choose Restart into A. Select B from idle USB DFU to return to MeshCore.');
+      return 'imported';
+    }
+    const changed = await changeBootSlot({
       action, slot, expected, current, observed,
       confirmReplace: async () => (await choose(`Replace firmware in slot ${slot}?`,
         `The running firmware will replace image ${expected[slot]} saved in slot ${slot}.`,
@@ -7131,15 +7244,29 @@ async function handleBootSlot(action, slot) {
         return bootSlotCommand(link, device, command);
       },
     });
+    if (changed === 'saved' && slot === 'B' && device.role === 'companion') {
+      device.pairMode = null;
+      try { device.pairMode = await readPairMode(link, device); } catch { /* Older Companion. */ }
+      current();
+      updateDualBootControls();
+    }
+    return changed;
   };
   const result = await (port ? linkOperation(execute) : execute(session.link));
   if (result?.storage) notice(result.storage === 'owned' ? 'Firmware slots reserved.' : 'Storage check complete.');
-  if (result === 'saved') notice(`Running firmware saved to slot ${slot}.`);
+  if (result === 'saved') {
+    if (slot === 'B' && device.pairMode?.mode === 'ready') {
+      notice('MeshCore saved in B. Select a compatible application UF2 to save in A.');
+    } else notice(`Running firmware saved to slot ${slot}.`);
+  }
   if (result === 'rebooting') {
     observed(null);
     notice(`Restart requested for slot ${slot}. Reconnect once the radio starts.`);
   }
 }
+$('slot-adapt').onclick = () => operation(() => handleBootSlot('adapt'), {scrollNextStep:false});
+$('mt-remove').onclick = () => operation(() => handleBootSlot('remove-pair'), {scrollNextStep:false});
+$('mt-import').onclick = () => operation(() => handleBootSlot('import-mt'), {scrollNextStep:false});
 for (const action of ['check', 'setup']) {
   $(`slot-storage-${action}`).onclick = () => operation(() => handleBootSlot(action), {scrollNextStep:false});
 }

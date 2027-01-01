@@ -75,7 +75,7 @@ test('2.4.17 accepts the exact release tag and packed RAK4631 identity, keeping 
   const rak={model:'RAK4631',boardId:'4631A',version:'BL_0x020411FF',softDevice:'S140 0x00B6'};
   assert.deepEqual(fileLoader(rak,'239a:0029'),{id:'wiscore_rak4631_auto',version:'2.4.17',fwid:0xb6});
   assert.equal(fileLoader(rak,'239a:002a'),null);
-  for(const version of ['v0.11.0-OTAFIX2.4.20-preview.1','v0.11.0-OTAFIX2.4.26','R_0x020414FF','TEST_0x020414FF','BL_0x02041401','BL_0x02041AFF'])
+  for(const version of ['v0.11.0-OTAFIX2.4.20-preview.1','v0.11.0-OTAFIX2.4.27','R_0x020414FF','TEST_0x020414FF','BL_0x02041401','BL_0x02041BFF'])
     assert.equal(fileLoader({...rak,version},'239a:0029'),null,version);
   assert.equal(fileLoader({...info,model:'Seeed XIAO nRF52840',boardId:'nRF52840-SeeedXiaoSense-v1'},'2886:0045'),null);
 });
@@ -108,8 +108,8 @@ test('2.4.24 T096 uses the bootloader-only ZIP and recognizes both INFO_UF2 vers
   }
 });
 
-test('installed 2.4.23 and 2.4.24 T096 loaders skip downgrades and upgrade directly to 2.4.25',()=>{
-  for(const patch of [23,24]){
+test('installed 2.4.23 through 2.4.25 T096 loaders skip downgrades and upgrade directly to 2.4.26',()=>{
+  for(const patch of [23,24,25]){
     const report=heltecReport('t096');
     report.info[9]=patch;
     const installed=reportedLoader(decodedReport(report),'239a:0071');
@@ -121,9 +121,9 @@ test('installed 2.4.23 and 2.4.24 T096 loaders skip downgrades and upgrade direc
     const stable=selectLoader(loaderSnapshot('2.4.22'),installed);
     assert.equal(stable.assessment.status,'newer');
     assert.equal(stable.assessment.offerUpdate,false);
-    const next=selectLoader(loaderSnapshot('2.4.25'),installed);
+    const next=selectLoader(loaderSnapshot('2.4.26'),installed);
     assert.equal(next.assessment.offerUpdate,true);
-    assert.match(next.item.bootloaderInfo.url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.25-bl\.zip$/);
+    assert.match(next.item.bootloaderInfo.url,/heltec_t096_bootloader-v0\.11\.0-OTAFIX2\.4\.26-bl\.zip$/);
   }
 });
 
@@ -153,13 +153,13 @@ test('USB reader sends only two read-only queries, handles fragmented SLIP and c
   assert.ok(changed.closed);
 });
 
-test('2.4.25 XIAO bootloader-only ZIP requires the matching 7.3.0 stack',()=>{
-  const snapshot=xiaoBootloaderSnapshot({shared:true,version:'2.4.25'});
-  for (const version of ['2.4.22','2.4.23','2.4.24']) {
+for(const release of ['2.4.25','2.4.26']) test(release+' XIAO bootloader-only ZIP requires the matching 7.3.0 stack',()=>{
+  const snapshot=xiaoBootloaderSnapshot({shared:true,version:release});
+  for (const version of ['2.4.22','2.4.23','2.4.24','2.4.25']) {
     const installed={id:'xiao_nrf52840_ble',version,fwid:0x123};
     const match=selectLoader(snapshot,installed);
-    assert.equal(match.assessment.offerUpdate,true);
-    assert.match(match.item.bootloaderInfo.url,/xiao_nrf52840_ble_bootloader-v0\.11\.0-OTAFIX2\.4\.25-bl\.zip$/);
+    assert.equal(match.assessment.offerUpdate,version!==release);
+    assert.ok(match.item.bootloaderInfo.url.endsWith('xiao_nrf52840_ble_bootloader-v0.11.0-OTAFIX'+release+'-bl.zip'));
     assert.equal(selectLoader(snapshot,{...installed,fwid:0xb6}),null);
   }
 });

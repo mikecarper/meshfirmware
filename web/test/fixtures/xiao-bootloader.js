@@ -11,7 +11,7 @@ export function xiaoBootloaderSnapshot({shared=false,version=shared?'2.4.16':'2.
   ].map(([id,hardware,label,digest])=>{
     const name=`${id}_bootloader-${tag}_s140_7.3.0.zip`;
     const files={zip:{name,url:download+name,size:192834,sha256:digest.repeat(64)}};
-    if(version==='2.4.25'){
+    if(['2.4.25','2.4.26'].includes(version)){
       const loader=`${id}_bootloader-${tag}-bl.zip`;
       files.bootloaderZip={name:loader,url:download+loader,size:41600,sha256:'b'.repeat(64)};
     }
