@@ -73,3 +73,29 @@ test('official tracker alpha files match their board and exact payload', {skip:!
     assert.throws(() => pairedAppImage(model,bytes,slots,0x27000,true));
   }
 });
+
+test('Solo storage conflicts are limited to reviewed application payloads',async()=>{
+  const {soloStorageConflicts} = await import('../src/solo-storage-conflicts.js');
+  assert.equal(soloStorageConflicts.size,33);
+  for(const h of soloStorageConflicts) assert.match(h,/^[0-9a-f]{64}$/);
+  const bytes=uf2(), hash=pairedAppImage('Example',bytes,slots,0x27000).hash;
+  soloStorageConflicts.add(hash);
+  try {
+    assert.throws(()=>pairedAppImage('Example',bytes,slots,0x27000),/MeshCore-Solo.*reserved/);
+    bytes[100]^=1;
+    assert.notEqual(pairedAppImage('Example',bytes,slots,0x27000).hash,hash);
+  } finally { soloStorageConflicts.delete(hash); }
+});
+
+test('every reviewed stock Solo UF2 is refused before upload',{skip:!process.env.SOLO_RELEASE_DIR},async()=>{
+  const {readdirSync}=await import('node:fs');
+  for(const [tag,count] of [['v2.5.2',16],['v2.6.0-rc1',17]]){
+    const dir=join(process.env.SOLO_RELEASE_DIR,tag);
+    const files=readdirSync(dir).filter(name=>name.endsWith('.uf2'));
+    assert.equal(files.length,count);
+    for(const file of files){
+      const bytes=readFileSync(join(dir,file));
+      assert.throws(()=>pairedAppImage('Example',bytes,slots,bytes.readUInt32LE(12)),/MeshCore-Solo.*reserved/,file);
+    }
+  }
+});

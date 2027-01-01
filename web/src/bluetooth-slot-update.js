@@ -1,3 +1,4 @@
+import {soloStorageConflicts} from './solo-storage-conflicts.js';
 import {sha256} from '@noble/hashes/sha2.js';
 import {bytesToHex} from '@noble/hashes/utils.js';
 import {endfIdentity} from './board-safety.js';
@@ -135,7 +136,11 @@ export function pairedAppImage(model, uf2, slots, base, pinned = false) {
     throw new Error('The UF2 does not have valid application vectors.');
   }
   const digest = sha256(image);
+  const hash = bytesToHex(digest);
+  if (soloStorageConflicts.has(hash)) {
+    throw new Error('This MeshCore-Solo build uses the pages reserved for the other app. Saving it as a paired app risks losing both settings. Use a separate single-app installation.');
+  }
   const hashes = (slots.A === '-' ? '00000000' : slots.A) + slots.B;
   const pair = hashes.match(/../g).map(s => parseInt(s, 16));
-  return {image, digest, hash:bytesToHex(digest), pair:[...pair, ...word(base)], known:!!known};
+  return {image, digest, hash, pair:[...pair, ...word(base)], known:!!known};
 }

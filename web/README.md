@@ -171,6 +171,22 @@ private settings and cache.
 
 See the [board list, storage map, DFU button sequences and recovery steps](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/blob/v0.11.0-OTAFIX2.4.26/docs/tracker-firmware-switching.md).
 
+#### Stock MeshCore-Solo
+
+The 16 nRF52 UF2s in [Solo v2.5.2](https://github.com/MarekZegare4/MeshCore-Solo/releases/tag/v2.5.2)
+and the 17 in [v2.6.0-rc1](https://github.com/MarekZegare4/MeshCore-Solo/releases/tag/v2.6.0-rc1)
+fit below the journal. They cannot safely share this layout. Solo
+[allocates internal storage](https://github.com/MarekZegare4/MeshCore-Solo/blob/v2.6.0-rc1/platformio.ini#L116-L123)
+or [uses ExtraFS](https://github.com/MarekZegare4/MeshCore-Solo/blob/v2.6.0-rc1/examples/companion_radio/main.cpp#L66-L78)
+from 0xD4000 through 0xECFFF. That includes the saved settings and scratch
+page. Its [external flash driver](https://github.com/MarekZegare4/MeshCore-Solo/blob/v2.6.0-rc1/lib_nrf52/CustomLFS2/src/CustomLFS2_QSPIFlash.cpp#L376-L406)
+may migrate or format the shared volume.
+
+The separate-settings importer rejects these exact application hashes,
+even after a file rename. This check applies only to the paired import.
+Back up both projects and use a single-app installation for these builds.
+A different hash alone does not establish compatibility.
+
 ### Bluetooth connection
 
 In desktop Chrome or Edge, choose **Connect via Bluetooth**, select the radio,
